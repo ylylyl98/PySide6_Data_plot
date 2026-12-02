@@ -569,6 +569,36 @@ def _run_isolated():
             self.assertEqual(restarted._values["outK"], 30.)
             wait(lambda: not restarted._pending)
 
+        def test_loaded_measurement_stays_on_screen_until_the_next_group_is_ready(self):
+            import os
+            names = [f"{sample}_PL_{key}.csv" for sample in ("alpha", "beta") for key in ("KK", "KKp")]
+            paths = self.files(names)
+            for index, path in enumerate(paths):
+                os.utime(path, (1_700_000_000 + index // 2 * 100, 1_700_000_000 + index // 2 * 100))
+            self.bridge.setExperimentFolder(str(self.root))
+            wait(lambda: not self.bridge._pending and not self.bridge.snapshot["catalogBusy"])
+            self.loaded(paths[2:4])
+            settle = lambda: wait(lambda: not self.bridge._pending and not self.bridge.snapshot["busy"])
+            before = dict(self.bridge._cubes)
+            self.bridge.invoke("next-group")
+            # While the next group loads, the plot and its controls keep the
+            # previous measurement instead of going blank; export waits.
+            state = self.bridge.snapshot
+            self.assertTrue(state["busy"] and state["inspectionVisible"])
+            self.assertFalse(state["canExport"])
+            self.assertEqual(self.bridge._cubes, before)
+            settle()
+            self.assertEqual(dict(self.bridge._loaded_mapping), self.bridge._assignments)
+            self.assertTrue(all(self.bridge._cubes[key] is not before[key] for key in before))
+            self.assertTrue(self.bridge.snapshot["canExport"])
+            # A selection that cannot load leaves nothing stale behind.
+            Path(self.bridge._assignments["KK"]).unlink()
+            self.bridge.invoke("reload")
+            settle()
+            self.assertTrue(self.bridge.snapshot["error"])
+            self.assertFalse(self.bridge._cubes or self.bridge._derived)
+            self.assertFalse(self.bridge.snapshot["inspectionVisible"])
+
         def test_swap_stays_in_effect_across_groups_until_swapped_back_or_auto_detected(self):
             import os
             names = [f"{sample}_PL_{key}.csv" for sample in ("alpha", "beta") for key in ("KK", "KKp")]

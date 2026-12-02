@@ -154,12 +154,30 @@ def child(tmp):
         before = position()
         assert 'Group ' in before and ' of 2' in before, before
         key = Qt.Key_PageUp if 'Group 2' in before else Qt.Key_PageDown
+        # Stepping swaps the plot in place: the paired view keeps the workflow
+        # navigation hidden throughout instead of flashing it per load.
+        rail, seen = find('app_workflow_rail'), []
+        bridge.snapshotChanged.connect(lambda: seen.append(bridge.snapshot['railVisible']))
+        assert not bridge.snapshot['railVisible'] and not rail.isVisible()
         QTest.keyClick(window, key, Qt.AltModifier)
         wait(lambda: sorted(compare.snapshot['assignments'].values()) == sorted(samples['alpha']), 'shortcut steps group')
         wait(lambda: not compare.snapshot['busy'] and not compare._pending and bool(compare._cubes), 'shortcut load')
+        wait(lambda: bool(seen), 'shell published')
+        assert not any(seen), seen
+        # Once the user reopens the navigation it stays open across groups.
+        bridge.setRailVisible(True)
+        wait(lambda: rail.isVisible(), 'rail reopened')
+        del seen[:]
         QTest.keyClick(window, Qt.Key_PageDown if key == Qt.Key_PageUp else Qt.Key_PageUp, Qt.AltModifier)
         wait(lambda: sorted(compare.snapshot['assignments'].values()) == sorted(samples['beta']), 'shortcut steps back')
         wait(lambda: not compare.snapshot['busy'] and not compare._pending and bool(compare._cubes), 'shortcut load back')
+        wait(lambda: bool(seen), 'shell published again')
+        assert all(seen) and rail.isVisible(), seen
+        bridge.invoke('clear-files')
+        wait(lambda: not compare.snapshot['assignments'], 'cleared')
+        bridge.invoke('next-group')
+        wait(lambda: not compare.snapshot['busy'] and not compare._pending and bool(compare._cubes), 'reload after clear')
+        assert all(seen) and rail.isVisible(), seen
         # Color limits follow the Display section instead of leading the sidebar.
         display, colors_block = find('app_parameter_group_view'), find('color_range_sidebar')
         assert colors_block.mapToScene(colors_block.boundingRect().topLeft()).y() > display.mapToScene(display.boundingRect().topLeft()).y()

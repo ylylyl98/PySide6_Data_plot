@@ -348,6 +348,9 @@ class CompareBridge(QObject):
             return
         self._busy = False
         if error:
+            if kind == "load":
+                # Nothing on screen may outlive a selection that failed to load.
+                self._drop_loaded()
             self._message(error, error=True)
             return
         if kind == "load":
@@ -621,11 +624,9 @@ class CompareBridge(QObject):
         if self._load_cancel is not None:
             self._load_cancel.cancel()
         self._busy = False
-        self._cubes, self._derived, self._loaded_mapping = {}, {}, ()
-        self._product_cache = {}
-        self._clear_plot()
         keys = self._active_keys()
         if len(keys) < 2:
+            self._drop_loaded()
             self._message("Assign KK and KKp for VP." if self._values["view"] == "vp" else "Assign at least two visible Compare channels.")
             return
         from core.load_cancellation import LoadCancellation, load_scope
@@ -641,9 +642,17 @@ class CompareBridge(QObject):
                 if signatures != _fingerprints(name for _, name in mapping):
                     raise ValueError("A Compare source changed during loading. Reload the measurement.")
                 return cubes, mapping, signatures
+        # The measurement on screen stays until its replacement is ready, so
+        # stepping through groups swaps the plot instead of blanking the
+        # workspace and collapsing the sidebar for the length of each load.
         self._busy = True
         self._message("Loading Compare channels…")
         self._start(self._sequence, "load", load)
+
+    def _drop_loaded(self):
+        self._cubes, self._derived, self._loaded_mapping = {}, {}, ()
+        self._product_cache = {}
+        self._clear_plot()
 
     def _clear_selection(self):
         self._grouping_assign = False
