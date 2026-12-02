@@ -669,9 +669,10 @@ def group_compare_sources(
                 buckets.append([record])
                 continue
             bucket = buckets[-1]
-            low = min(item[2] for item in bucket)
-            candidate_low = min(low, record[2])
-            candidate_high = max(item[2] for item in bucket + [record])
+            # ``known`` is sorted by power, so the bucket's first entry is its
+            # minimum and the incoming record is the maximum.
+            candidate_low = bucket[0][2]
+            candidate_high = record[2]
             within_ratio = (
                 candidate_low == candidate_high
                 or (

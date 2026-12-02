@@ -84,6 +84,8 @@ jobs:
           tests.test_quick_source_catalog_actions
           tests.test_quick_source_catalog_stability
           tests.test_quick_source_catalog_status
+          tests.test_quick_compare_picker
+          tests.test_quick_compare_shell_picker
           tests.test_quick_catalog_refresh_regression
           tests.test_quick_catalog_clear_reopen
           tests.test_quick_catalog_idle_integration

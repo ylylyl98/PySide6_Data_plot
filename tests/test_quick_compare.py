@@ -496,6 +496,110 @@ def _run_isolated():
                 self.assertTrue(self.bridge.snapshot["sourceGroups"])
             self.assertTrue(all(group["modified"] > 0 for group in self.bridge._groups))
 
+        def test_previous_and_next_step_through_folder_groups_after_a_picker_selection(self):
+            import os
+            names = [f"{sample}_PL_{key}.csv" for sample in ("alpha", "beta", "gamma") for key in ("KK", "KKp")]
+            paths = self.files(names)
+            # Groups are listed newest first: gamma, beta, alpha.
+            for index, path in enumerate(paths):
+                os.utime(path, (1_700_000_000 + index // 2 * 100, 1_700_000_000 + index // 2 * 100))
+            self.bridge.setExperimentFolder(str(self.root))
+            wait(lambda: not self.bridge._pending and not self.bridge.snapshot["catalogBusy"])
+            # A picker selection narrows the candidates to the chosen files.
+            self.loaded(paths[2:4])
+            sample = lambda: {Path(name).name.split("_")[0] for name in self.bridge._assignments.values()}
+            self.assertEqual(sample(), {"beta"})
+            fields = self.fields()
+            self.assertEqual(fields["selectedGroup"]["type"], "summary")
+            self.assertNotIn("options", fields["selectedGroup"])
+            self.assertNotIn("historyFilter", fields)
+            self.assertNotIn("query", fields)
+            self.assertTrue(fields["next-group"]["enabled"] and fields["previous-group"]["enabled"])
+            # The sidebar reads in the order of work, and names what is loaded.
+            sections = [group["key"] for group in self.bridge.snapshot["parameterGroups"]]
+            self.assertEqual(sections[:5], ["data", "view", "axes", "background", "export"])
+            self.assertIn("Group 2 of 3", fields["selectedGroup"]["value"])
+            self.assertIn("KK: beta_PL_KK.csv\nKKp: beta_PL_KKp.csv", fields["assignment-summary"]["value"])
+            titles = {group["key"]: group["title"] for group in self.bridge.snapshot["parameterGroups"]}
+            self.assertEqual(titles["angles"], "Angle rules · In 0/45 · Out 0/45")
+            def step(action, expected):
+                self.bridge.invoke(action)
+                wait(lambda: not self.bridge._pending and not self.bridge.snapshot["busy"])
+                self.assertEqual(sample(), {expected}, self.bridge.snapshot["status"])
+            step("next-group", "alpha")
+            self.assertIn("alpha", self.fields()["selectedGroup"]["value"])
+            self.assertIn("Group 3 of 3", self.fields()["selectedGroup"]["value"])
+            step("next-group", "alpha")
+            self.assertIn("last measurement group", self.bridge.snapshot["status"])
+            step("previous-group", "beta")
+            step("previous-group", "gamma")
+            step("previous-group", "gamma")
+            self.assertIn("first measurement group", self.bridge.snapshot["status"])
+            # Files browsed in from outside the folder load as a one-off
+            # selection; stepping returns to the folder's own groups.
+            outside = self.files(["elsewhere/delta_PL_KK.csv", "elsewhere/delta_PL_KKp.csv"])
+            self.loaded(outside)
+            self.assertEqual(sample(), {"delta"})
+            step("next-group", "gamma")
+            self.assertFalse(any("delta" in name for group in self.bridge._groups for name in group["sources"]))
+            step("next-group", "beta")
+
+        def test_angle_rules_are_remembered_per_folder_and_as_the_default(self):
+            first, second, third = (self.root / name for name in ("first", "second", "third"))
+            for folder in (first, second, third):
+                folder.mkdir()
+            self.bridge.setExperimentFolder(str(first))
+            self.bridge.setParameter("outK", 24.)
+            self.bridge.setParameter("outKp", 69.)
+            self.bridge.setParameter("angleTolerance", 10.)
+            self.bridge.setExperimentFolder(str(second))
+            # A folder without its own rules starts from the last ones used.
+            self.assertEqual([self.bridge._values[key] for key in ("outK", "outKp", "angleTolerance")], [24., 69., 10.])
+            self.bridge.setParameter("outK", 30.)
+            wait(lambda: not self.bridge._pending)
+            self.settings.sync()
+            restarted = CompareBridge(settings=QSettings(self.settings.fileName(), QSettings.Format.IniFormat))
+            self.addCleanup(restarted.close)
+            self.assertEqual(restarted._values["outK"], 30.)
+            restarted.setExperimentFolder(str(first))
+            self.assertEqual([restarted._values[key] for key in ("inK", "inKp", "outK", "outKp", "angleTolerance")], [0., 45., 24., 69., 10.])
+            restarted.setExperimentFolder(str(second))
+            self.assertEqual(restarted._values["outK"], 30.)
+            restarted.setExperimentFolder(str(third))
+            self.assertEqual(restarted._values["outK"], 30.)
+            wait(lambda: not restarted._pending)
+
+        def test_swap_stays_in_effect_across_groups_until_swapped_back_or_auto_detected(self):
+            import os
+            names = [f"{sample}_PL_{key}.csv" for sample in ("alpha", "beta") for key in ("KK", "KKp")]
+            paths = self.files(names)
+            for index, path in enumerate(paths):
+                os.utime(path, (1_700_000_000 + index // 2 * 100, 1_700_000_000 + index // 2 * 100))
+            self.bridge.setExperimentFolder(str(self.root))
+            wait(lambda: not self.bridge._pending and not self.bridge.snapshot["catalogBusy"])
+            self.loaded(paths[2:4])
+            settle = lambda: wait(lambda: not self.bridge._pending and not self.bridge.snapshot["busy"])
+            channel = lambda key: Path(self.bridge._assignments[key]).name
+            self.assertEqual((channel("KK"), channel("KKp")), ("beta_PL_KK.csv", "beta_PL_KKp.csv"))
+            self.assertNotIn("swapped", self.fields()["assignment-summary"]["value"])
+            self.bridge.invoke("swap-kk")
+            settle()
+            self.assertEqual((channel("KK"), channel("KKp")), ("beta_PL_KKp.csv", "beta_PL_KK.csv"))
+            self.assertIn("swapped for every group", self.fields()["assignment-summary"]["value"])
+            self.bridge.invoke("next-group")
+            settle()
+            self.assertEqual((channel("KK"), channel("KKp")), ("alpha_PL_KKp.csv", "alpha_PL_KK.csv"))
+            self.bridge.invoke("auto-assign")
+            settle()
+            self.assertEqual((channel("KK"), channel("KKp")), ("alpha_PL_KK.csv", "alpha_PL_KKp.csv"))
+            self.assertNotIn("swapped", self.fields()["assignment-summary"]["value"])
+            self.bridge.invoke("swap-kk")
+            self.bridge.invoke("swap-kk")
+            settle()
+            self.bridge.invoke("previous-group")
+            settle()
+            self.assertEqual((channel("KK"), channel("KKp")), ("beta_PL_KK.csv", "beta_PL_KKp.csv"))
+
         def test_reload_refreshes_unfixed_regional_bounds_and_honors_fixed_values(self):
             self.loaded()
             self.bridge.setParameter("split", True)

@@ -16,6 +16,8 @@ from PySide6.QtCore import QObject, Property, QSettings, QTimer, QUrl, Signal, S
 
 
 CHANNELS = ("KK", "KKp", "KpK", "KpKp")
+# The four reference angles and the tolerance used to match filenames to them.
+_ANGLE_KEYS = ("inK", "inKp", "outK", "outKp", "angleTolerance")
 _PRESETS = {"kk": ("KK", "KKp"), "kpk": ("KpK", "KpKp"), "all": CHANNELS}
 
 
@@ -46,7 +48,7 @@ def _fingerprints(paths):
 
 
 def _catalog(folder, cancellation):
-    import json
+    from core.compare_groups import read_compare_records
     from core.pl_sources import list_pl_source_files
     from core.load_cancellation import load_scope, check_load_cancelled
     with load_scope(cancellation):
@@ -57,17 +59,7 @@ def _catalog(folder, cancellation):
             path = (root / name).resolve()
             if path.suffix.lower() in {".csv", ".xlsx"}:
                 files.append((str(path), path.stat().st_mtime_ns))
-        records = []
-        processed = root / "Processed Data"
-        if processed.is_dir():
-            for path in processed.rglob("*.metadata.json"):
-                check_load_cancelled()
-                try:
-                    record = json.loads(path.read_text(encoding="utf-8"))
-                    if isinstance(record, dict) and str(record.get("operation", record.get("workflow", ""))).casefold().startswith("compare/"):
-                        records.append(record)
-                except (OSError, ValueError, UnicodeError):
-                    continue
+        records = read_compare_records(root, check_load_cancelled)
         return dict(files=[name for name, _ in sorted(files, key=lambda item: (-item[1], item[0]))],
                     modified={name: stamp / 1e9 for name, stamp in files}, records=records)
 
@@ -95,6 +87,7 @@ class CompareBridge(QObject):
         self._grouping_ready = self._grouping_pending = self._grouping_assign = False
         self._grouping_infer = True
         self._catalog = []
+        self._scanned = frozenset()
         self._source_mtimes = {}
         self._records = []
         self._groups = []
@@ -115,6 +108,11 @@ class CompareBridge(QObject):
         self._sequence = self._catalog_sequence = 0
         self._load_cancel = self._catalog_cancel = None
         self._pending = {}
+        self._identity_indexes = {}
+        self._grouping_cache = {}
+        self._channel_options = None
+        self._snapshot_cache = None
+        self._snapshot_emitting = False
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dptk-compare")
         mapping = str(settings.value("compare/rotation_mapping", "rot1_input"))
         self._values = dict(view="intensity", preset="kk", sourceFilter="pl", historyFilter="all", query="",
@@ -126,6 +124,9 @@ class CompareBridge(QObject):
             leftMin=0., leftMax=1., rightMin=0., rightMax=1., showBoundary=True,
             heatmapFraction=.7, spectrumVisible=True)
         self._visible = {key: key in _PRESETS["kk"] for key in CHANNELS}
+        self._swap_kk = False
+        self._folder_order = None
+        self._restore_angles("")
         self._fixed = {key: False for key in ("xmin", "xmax", "ymin", "ymax", "vmin", "vmax",
                                               "vpMin", "vpMax", "splitX", "leftMin", "leftMax", "rightMin", "rightMax")}
         self._canvas = self._navigation = self._grid = self._map_grid = self._spectrum = None
@@ -139,7 +140,7 @@ class CompareBridge(QObject):
         self._palette = dict(inset="#ffffff", text="#172b4d", muted="#52647e", border="#c3cedd")
         self._publish_timer = QTimer(self)
         self._publish_timer.setSingleShot(True)
-        self._publish_timer.timeout.connect(self.snapshotChanged)
+        self._publish_timer.timeout.connect(self._emit_snapshot)
         self._plot_timer = QTimer(self)
         self._plot_timer.setSingleShot(True)
         self._plot_timer.timeout.connect(self._render)
@@ -171,8 +172,24 @@ class CompareBridge(QObject):
     def setMaintenanceCleanup(self, enabled):
         self._maintenance_cleanup = bool(enabled)
 
+    def _emit_snapshot(self):
+        # Every listener of one notification reads the same state, so they
+        # share one snapshot build instead of each rebuilding it.
+        self._snapshot_cache, self._snapshot_emitting = None, True
+        try:
+            self.snapshotChanged.emit()
+        finally:
+            self._snapshot_cache, self._snapshot_emitting = None, False
+
     @Property("QVariantMap", notify=snapshotChanged)
     def snapshot(self):
+        if not self._snapshot_emitting:
+            return self._build_snapshot()
+        if self._snapshot_cache is None:
+            self._snapshot_cache = self._build_snapshot()
+        return self._snapshot_cache
+
+    def _build_snapshot(self):
         active = self._active_keys()
         loaded = dict(self._loaded_mapping)
         current = len(active) >= 2 and all(key in self._cubes and loaded.get(key) == self._assignments[key] for key in active)
@@ -192,6 +209,44 @@ class CompareBridge(QObject):
             workspaceMessage=self._error or ("" if self._derived else "Assign distinct KK and KKp sources for VP."
                 if self._values["view"] == "vp" else "Select and assign at least two channels to compare."),
             background=self._background)
+
+    @staticmethod
+    def _angle_settings_key(folder):
+        import hashlib
+        return "compare/angles/" + (hashlib.sha256(str(folder).casefold().encode("utf-8")).hexdigest()[:24] if folder else "last")
+
+    def _restore_angles(self, folder):
+        """Apply the angle rules saved for this folder, else the last ones used."""
+        import json
+        for key in ((self._angle_settings_key(folder),) if folder else ()) + (self._angle_settings_key(""),):
+            try:
+                saved = json.loads(str(self.settings.value(key, "") or "{}"))
+            except ValueError:
+                continue
+            if not isinstance(saved, dict) or not saved:
+                continue
+            try:
+                values = {name: float(saved[name]) for name in _ANGLE_KEYS if name in saved}
+            except (TypeError, ValueError):
+                continue
+            if all(isfinite(value) for value in values.values()) and .1 <= values.get("angleTolerance", 15.) <= 180:
+                self._values.update(values)
+                return
+
+    def _save_angles(self):
+        """Remember rules the user set, for this folder and as the default."""
+        import json
+        text = json.dumps({name: self._values[name] for name in _ANGLE_KEYS})
+        for key in {self._angle_settings_key(self._folder), self._angle_settings_key("")}:
+            self.settings.setValue(key, text)
+
+    def _apply_swap(self):
+        if self._swap_kk:
+            kk, kkp = self._assignments.pop("KK", None), self._assignments.pop("KKp", None)
+            if kkp:
+                self._assignments["KK"] = kkp
+            if kk:
+                self._assignments["KKp"] = kk
 
     def _publish(self):
         if not self._closed and not self._publish_timer.isActive():
@@ -224,6 +279,9 @@ class CompareBridge(QObject):
             self._clear_selection()
             self._folder = folder
             self._catalog, self._records, self._groups = [], [], []
+            self._scanned = frozenset()
+            self._swap_kk = False
+            self._restore_angles(folder)
             self._source_mtimes = {}
             self._explicit_clear = False
         self._refresh_catalog()
@@ -281,6 +339,7 @@ class CompareBridge(QObject):
                 self._message(error, error=True)
                 return
             self._catalog, self._records = payload["files"], payload["records"]
+            self._scanned = frozenset(self._catalog)
             self._source_mtimes = payload["modified"]
             self._update_groups()
             if not self._assignments and not self._explicit_clear:
@@ -295,6 +354,7 @@ class CompareBridge(QObject):
             cubes, mapping, signatures = payload
             self._cubes, self._loaded_mapping, self._signatures = cubes, mapping, signatures
             self._source_mtimes.update({item[0]: item[2] / 1e9 for item in signatures})
+            self._folder_order = None
             self._background_key = None
             self._update_groups()
             self._safe_refresh(auto_axes=True, auto_colors=True)
@@ -317,9 +377,10 @@ class CompareBridge(QObject):
             out_kp_angle=value["outKp"], tolerance=value["angleTolerance"],
             rot1_is_output=value["rotationMapping"] == "rot1_output")
 
-    def _candidates(self):
+    def _candidates(self, sources=None):
         from core.pl_sources import classify_pl_source
-        sources = self._pool or tuple(self._catalog)
+        if sources is None:
+            sources = self._pool or tuple(self._catalog)
         return [name for name in sources if Path(name).suffix.lower() in {".csv", ".xlsx"}
                 and (self._values["sourceFilter"] == "all" or classify_pl_source(name) == "PL")]
 
@@ -346,70 +407,106 @@ class CompareBridge(QObject):
             self._publish()
         return False
 
+    def _identity_index(self, sources):
+        """Return the source-identity lookup for these sources, built once."""
+        from core.source_identity import SourceIdentityIndex
+        key = (self._folder, tuple(sources))
+        index = self._identity_indexes.get(key)
+        if index is None:
+            if len(self._identity_indexes) >= 4:
+                self._identity_indexes.clear()
+            index = self._identity_indexes[key] = SourceIdentityIndex(self._folder, key[1])
+        return index
+
+    def _source_groups(self, candidates):
+        """Group candidates by filename; reused until names or options change."""
+        from core.processing import group_compare_sources
+        options = dict(power_tolerance_fraction=self._values["powerTolerance"] / 100, **self._angle_options())
+        key = (tuple(candidates), tuple(sorted(options.items())))
+        cache = self._grouping_cache
+        if key not in cache:
+            if len(cache) >= 4:
+                cache.clear()
+            cache[key] = group_compare_sources(candidates, **options)
+        return cache[key]
+
     def _update_groups(self):
-        from datetime import datetime
         candidates = self._candidates()
         if not candidates:
             self._groups = []
             return
         if not self._ensure_grouping():
             return
-        from core.processing import group_compare_sources
-        from core.compare_history import compare_history_for_selection
-        self._groups = []
-        for group in group_compare_sources(candidates, power_tolerance_fraction=self._values["powerTolerance"] / 100,
-                                           **self._angle_options()):
-            mapping = self._history_mapping(group.mapping)
-            matches = compare_history_for_selection(self._records, self._folder, mapping,
-                view="VP" if self._values["view"] == "vp" else "Intensity", sources=candidates)
-            status = ("unknown" if len(mapping) < 2 else
-                      "processed" if any(item.get("history_scope") == "combination" for item in matches)
-                      else "mixed" if matches else "unknown" if self._history_uncertain(mapping, candidates) else "new")
-            modified = max((self._source_mtimes.get(name, 0.) for name in group.sources), default=0.)
-            label = group.label.rsplit(" / ", 1)[-1]
-            parent = Path(group.sources[0]).parent if group.sources else None
-            if parent is not None and str(parent).casefold() != self._folder.casefold():
-                label = parent.name + " / " + label
-            self._groups.append(dict(key=group.key, label=label, fullLabel=group.label, sources=list(group.sources),
-                mapping=dict(group.mapping), duplicates=dict(group.duplicates), status=status,
-                modified=modified, modifiedText=datetime.fromtimestamp(modified).strftime("%Y-%m-%d %H:%M") if modified else "date unavailable"))
-        self._groups.sort(key=lambda group: -group["modified"])
+        from core.compare_groups import compare_group_rows
+        self._groups = compare_group_rows(self._folder, candidates, self._records, self._source_mtimes,
+            vp=self._values["view"] == "vp", wanted=self._history_channels(),
+            groups=self._source_groups(candidates), index=self._identity_index(candidates))
+
+    def _history_channels(self):
+        return ("KK", "KKp") if self._values["view"] == "vp" else (
+            _PRESETS.get(self._values["preset"]) or tuple(key for key in CHANNELS if self._visible[key]))
 
     def _history_mapping(self, mapping):
-        wanted = ("KK", "KKp") if self._values["view"] == "vp" else (
-            _PRESETS.get(self._values["preset"]) or tuple(key for key in CHANNELS if self._visible[key]))
-        return {key: mapping[key] for key in wanted if key in mapping}
+        return {key: mapping[key] for key in self._history_channels() if key in mapping}
 
-    def _history_uncertain(self, mapping, candidates):
-        from core.source_identity import match_source_identity
-        vp = self._values["view"] == "vp"
-        for record in self._records:
-            operation = str(record.get("operation", record.get("workflow", "")))
-            if not operation.casefold().startswith("compare/") or (operation.casefold() == "compare/vp") != vp:
-                continue
-            processing = record.get("processing", {})
-            combo = processing.get("compare_source_mapping") if isinstance(processing, dict) else None
-            if isinstance(combo, dict):
-                descriptors = {str(key): str(value) for key, value in combo.items() if key in mapping and value}
-            else:
-                channel = operation.split("/", 1)[1]
-                descriptors = {}
-                for descriptor in record.get("sources", ()) if isinstance(record.get("sources", ()), list) else ():
-                    if not isinstance(descriptor, dict):
-                        continue
-                    role = str(descriptor.get("role", ""))
-                    role = role.removeprefix("source_") if vp else channel if role == "source" else role
-                    if role in mapping:
-                        descriptors[role] = descriptor
-            for key, recorded in descriptors.items():
-                kwargs = (dict(relative_path=str(recorded.get("source_relative_path", "")),
-                               path=str(recorded.get("source_path", recorded.get("path", ""))),
-                               legacy_name=str(recorded.get("name", recorded.get("filename", ""))))
-                          if isinstance(recorded, dict) else dict(legacy_name=str(recorded)))
-                matched, uncertain = match_source_identity(self._folder, candidates, **kwargs)
-                if matched is None and mapping[key] in uncertain:
-                    return True
-        return False
+    def _group_position(self):
+        """Return (number, count) of the active measurement among the folder's groups."""
+        if not self._grouping_ready or not self._assignments:
+            return None
+        options = (self._values["powerTolerance"], self._values["sourceFilter"], *sorted(self._angle_options().items()))
+        key = (id(self._catalog), len(self._catalog), id(self._scanned), id(self._source_mtimes), options)
+        if self._folder_order is None or self._folder_order[0] != key:
+            candidates = self._candidates([name for name in self._catalog if not self._scanned or name in self._scanned])
+            stamps = self._source_mtimes
+            # Same order as the group list: newest first, ties in filename order.
+            ordered = sorted((frozenset(group.sources) for group in (self._source_groups(candidates) if candidates else ())),
+                             key=lambda sources: -max((stamps.get(name, 0.) for name in sources), default=0.))
+            self._folder_order = (key, ordered)
+        ordered = self._folder_order[1]
+        current = set(self._assignments.values())
+        overlap = [len(current & sources) for sources in ordered]
+        return (overlap.index(max(overlap)) + 1, len(ordered)) if overlap and max(overlap) else None
+
+    def _step_group(self, delta):
+        """Load the measurement group before or after the active one.
+
+        Groups follow the picker's order, newest first.  Stepping looks at the
+        whole folder, so a selection made in the picker does not fence it in.
+        """
+        active = next((group for group in self._groups if group["key"] == self._selected_group), None)
+        current = set(self._assignments.values()) or set(active["sources"] if active else ())
+        self._pool = ()
+        if self._scanned:
+            # Step through the folder's own groups, as the picker lists them.
+            # Files browsed in from elsewhere were a one-off selection and
+            # must not join the sequence as extra groups.
+            self._catalog = [name for name in self._catalog if name in self._scanned]
+        if not self._candidates() or not self._ensure_grouping():
+            self._message("Compare measurement groups are not available yet.")
+            return
+        self._update_groups()
+        if not self._groups:
+            self._message("No Compare measurement groups were found in this folder.")
+            return
+        overlap = [len(current & set(group["sources"])) for group in self._groups]
+        index = overlap.index(max(overlap)) if max(overlap) else None
+        target = 0 if index is None else index + delta
+        if not 0 <= target < len(self._groups):
+            self._selected_group = self._groups[index]["key"]
+            self._message("This is the " + ("first" if delta < 0 else "last") + " measurement group in the folder.")
+            return
+        self._selected_group = self._groups[target]["key"]
+        self._manual_mapping = False
+        self._auto_assign()
+
+    def pickerOptions(self):
+        """Describe the grouping the shared source picker should reproduce."""
+        return dict(grouping=dict(power_tolerance_fraction=self._values["powerTolerance"] / 100, **self._angle_options()),
+            vp=self._values["view"] == "vp", wanted=list(self._history_channels()),
+            sourceFilter=self._values["sourceFilter"])
+
+    def pickerSelected(self):
+        return list(dict.fromkeys(self._pool or self._assignments.values()))
 
     def _history_summary(self):
         if not self._assignments:
@@ -417,7 +514,7 @@ class CompareBridge(QObject):
         from core.compare_history import compare_history_for_selection
         mapping = self._history_mapping(self._assignments)
         matches = compare_history_for_selection(self._records, self._folder, mapping,
-            view="VP" if self._values["view"] == "vp" else "Intensity", sources=self._catalog)
+            view="VP" if self._values["view"] == "vp" else "Intensity", sources=self._identity_index(self._catalog))
         if not matches:
             return "No saved Compare history found."
         latest = max(matches, key=lambda item: str(item.get("created_utc", "")))
@@ -474,6 +571,7 @@ class CompareBridge(QObject):
             self._assignments = dict(mapping)
             if duplicates:
                 self.logMessage.emit("Duplicate candidates: " + str(duplicates))
+        self._apply_swap()
         self._manual_mapping = False
         self._explicit_clear = False
         self._queue_load()
@@ -488,6 +586,7 @@ class CompareBridge(QObject):
             return
         if not self._folder:
             self._folder = str(Path(paths[0]).parent)
+            self._restore_angles(self._folder)
         self._catalog = list(dict.fromkeys([*self._catalog, *paths]))
         if kind.startswith("channel:"):
             key = kind.split(":", 1)[1]
@@ -784,6 +883,8 @@ class CompareBridge(QObject):
         if key in {"inK", "inKp", "outK", "outKp", "angleTolerance", "rotationMapping", "powerTolerance"}:
             if key == "rotationMapping":
                 self.settings.setValue("compare/rotation_mapping", value)
+            elif key in _ANGLE_KEYS:
+                self._save_angles()
             self._manual_mapping = False
             self._auto_assign(infer=False)
         elif key in {"sourceFilter", "historyFilter", "query"}:
@@ -831,12 +932,17 @@ class CompareBridge(QObject):
             self._refresh_catalog()
         elif action in {"load", "reload", "update"}:
             self._queue_load()
+        elif action in {"previous-group", "next-group"}:
+            self._step_group(-1 if action == "previous-group" else 1)
         elif action == "auto-assign":
             self._manual_mapping = False
+            self._swap_kk = False
             self._auto_assign()
         elif action == "infer-angles":
             self._manual_mapping = False
             self._infer_angles()
+            # An inference the user asked for is a rule they chose to keep.
+            self._save_angles()
             self._auto_assign(infer=False)
         elif action == "swap-kk":
             kk, kkp = self._assignments.get("KK"), self._assignments.get("KKp")
@@ -846,6 +952,9 @@ class CompareBridge(QObject):
                 self._assignments["KK"] = kkp
             if kk:
                 self._assignments["KKp"] = kk
+            # Keep the exchange for the groups loaded next, until it is
+            # toggled off here or reset by Auto Detect.
+            self._swap_kk = not self._swap_kk
             self._manual_mapping = True
             self._queue_load()
         elif action in {"auto-x", "auto-y", "auto-color", "auto-left", "auto-right"} and self._derived:
@@ -1119,21 +1228,29 @@ class CompareBridge(QObject):
         def pair(lo, hi, label, **extra):
             return [number(lo, label + " minimum", pair=label, pairLabel=label, shortLabel="Minimum", **extra),
                     number(hi, label + " maximum", pair=label, pairLabel=label, shortLabel="Maximum", **extra)]
-        candidates = list(dict.fromkeys([*self._catalog, *self._assignments.values()]))
+        # Channel pickers offer the active measurement, not the whole folder:
+        # a list of every raw file is unusable in a large experiment, and the
+        # source picker and "Choose … file" reach anything outside it.
+        active_group = next((group for group in self._groups if group["key"] == self._selected_group), None)
+        scoped = [*(active_group["sources"] if active_group else ()), *self._pool, *self._assignments.values()]
+        candidates = list(dict.fromkeys(scoped or self._catalog))
         cmap_options = [(name, name) for name in ("turbo", "viridis", "plasma", "inferno", "magma", "cividis", "RdBu_r")]
         cmap_options.extend([("dptk_rdbu_r_p0p45", "RdBu_r p=0.45"), ("dptk_rdbu_r_p0p60", "RdBu_r p=0.60")])
-        query = value["query"].casefold().split()
-        groups = [group for group in self._groups if (value["historyFilter"] == "all" or group["status"] == value["historyFilter"])
-                  and all(word in (group["label"] + " " + " ".join(group["sources"])).casefold() for word in query)]
         color_keys = ("vpMin", "vpMax") if vp else ("vmin", "vmax")
         color_fields = [number("colorMin", "VP minimum" if vp else "Intensity minimum", value[color_keys[0]], pair="colors", pairLabel="VP limits" if vp else "Intensity limits", shortLabel="Minimum"),
                         number("colorMax", "VP maximum" if vp else "Intensity maximum", value[color_keys[1]], pair="colors", pairLabel="VP limits" if vp else "Intensity limits", shortLabel="Maximum")]
         for field in color_fields:
             field["min"], field["max"] = (-1., 1.) if vp else (-1e12, 1e12)
         assignment_fields = []
+        # The four channel pickers list the same files; build that list once
+        # and keep it until the candidates change.
+        if self._channel_options is None or self._channel_options[0] != candidates:
+            self._channel_options = (candidates, [dict(value="", label="Unassigned"),
+                *[dict(value=name, label=Path(name).name) for name in candidates]])
+        channel_options = self._channel_options[1]
         for key in CHANNELS:
             assignment_fields.extend([dict(key="channel." + key, label=key + " source", type="choice", value=self._assignments.get(key, ""),
-                options=[dict(value="", label="Unassigned"), *[dict(value=name, label=Path(name).name) for name in candidates]]),
+                options=channel_options),
                 action("choose-channel:" + key, "Choose " + key + " file…")])
         previews = [dict(key="title." + key, type="summary", label=key + " title", value="No source assigned.") for key in CHANNELS]
         vp_previews = [dict(key="vp.filename", type="summary", label="VP filename", value="Assign KK and KKp."),
@@ -1149,7 +1266,14 @@ class CompareBridge(QObject):
                 advisory += "\nAdvisory: assigned files use inconsistent gate / condition groups."
         selected = next((group for group in self._groups if group["key"] == self._selected_group), None)
         description = "\n".join(selected["sources"]) if selected else "Choose a coherent group from the current source catalog."
-        history_counts = Counter(group["status"] for group in self._groups)
+        position = self._group_position()
+        group_summary = (selected["label"] + "\n" + (f"Group {position[0]} of {position[1]} · " if position else "")
+                         + selected["status"].title() + " · " + selected["modifiedText"]
+                         if selected else "No measurement group selected. Use Select files… to choose one.")
+        channel_lines = "\n".join(f"{key}: {Path(self._assignments[key]).name}" for key in CHANNELS if key in self._assignments)
+        angle_title = ("Angle rules · In " + "/".join(format(value[key], "g") for key in ("inK", "inKp"))
+                       + " · Out " + "/".join(format(value[key], "g") for key in ("outK", "outKp")))
+        can_step = bool(self._catalog) and not self._busy
         equation = f"y = {value['yA']}*TG + {value['yB']}*BG + {value['yC']}"
         axis_label = ""
         if value["yAxis"] == "advanced":
@@ -1166,18 +1290,18 @@ class CompareBridge(QObject):
                 vp_previews[0]["value"] = vp_compare_export_base(self._assignments, self._background, scale) + ".png / .dat"
                 vp_previews[1]["value"] = vp_compare_title(self._assignments, self._background, scale)
         previews.extend(vp_previews)
-        return [dict(key="data", title="Data", pinned=True, fields=[
-            dict(key="selection-summary", type="summary", value=f"{len(self._assignments)} channel files assigned" if self._assignments else "No Compare measurement selected"),
+        # Sections follow the order of work: choose a measurement, check its
+        # channels, pick the view, tune colors and axes, then export.
+        return [dict(key="data", title="Measurement", pinned=True, fields=[
+            dict(key="selectedGroup", type="summary", value=group_summary, description=description),
+            action("previous-group", "‹ Previous", enabled=can_step, description="Load the previous measurement group (Alt+PgUp)"),
+            action("next-group", "Next ›", enabled=can_step, description="Load the next measurement group (Alt+PgDown)"),
             action("select-files", "Select files…", primary=True, enabled=not self._busy),
+            dict(key="assignment-summary", type="summary", value=(channel_lines
+                 + "\nVisible: " + ("VP from KK, KKp" if vp else ", ".join(self._active_keys()) or "none") + advisory
+                 + ("\nKK / KKp swapped for every group. Swap again or Auto Detect to undo." if self._swap_kk else "")) if assignments else "No channels assigned."),
+            action("swap-kk", "Swap KK / KKp"), action("auto-assign", "Auto Detect"),
             action("clear-files", "Clear"), action("refresh-catalog", "Refresh")]),
-            dict(key="groups", title="Measurement groups", fields=[
-                dict(key="history-summary", type="summary", value=self._history_summary()),
-                dict(key="assignment-summary", type="summary", value=("Assigned: " + ", ".join(key for key in CHANNELS if key in self._assignments)
-                     + "\nVisible: " + ("VP from KK, KKp" if vp else ", ".join(self._active_keys()) or "none") + advisory) if assignments else "No channels assigned."),
-                dict(key="selectedGroup", type="choice", label="Coherent group", value=self._selected_group,
-                     description=description,
-                     options=[dict(value=group["key"], label=group["label"] + " · " + group["status"] + " · " + group["modifiedText"]) for group in groups]),
-                action("auto-assign", "Auto Detect"), action("swap-kk", "Swap KK / KKp")]),
             dict(key="view", title="Display", fields=[
                 choice("view", "View", [("intensity", "Intensity Compare"), ("vp", "Valley Polarization")]),
                 choice("preset", "Channels", [("kk", "KK + KKp"), ("kpk", "KpK + KpKp"), ("all", "All four"), ("custom", "Custom")], enabled=not vp),
@@ -1188,17 +1312,17 @@ class CompareBridge(QObject):
                 action("auto-x", "Auto X"), action("auto-y", "Auto Y"), number("gate", "Cursor gate"),
                 action("previous-gate", "Previous"), action("next-gate", "Next"), flag("spectrumVisible", "Show spectrum")]),
             dict(key="background", title="Background and VP", fields=[flag("autoBackground", "Auto constant background"),
-                {**number("background", "Constant background"), "enabled": ready and not value["autoBackground"]},
+                {**number("background", "Constant background"), "enabled": ready and not value["autoBackground"]}]),
+            dict(key="export", title="Export", fields=[
+                dict(key="history-summary", type="summary", value=self._history_summary()),
                 flag("exportVP", "Also export VP from KK / KKp")]),
             dict(key="assignment", title="Manual channel assignments", advanced=True, fields=assignment_fields),
-            dict(key="angles", title="Angle rules", advanced=True, fields=[
+            dict(key="angles", title=angle_title, advanced=True, fields=[
                 choice("rotationMapping", "Rotation input / output", [("rot1_input", "Rot1: In / Rot2: Out"), ("rot1_output", "Rot1: Out / Rot2: In")]),
                 *[{**number(key, label), "enabled": True} for key, label in (("inK", "Input K"), ("inKp", "Input Kp"), ("outK", "Output K"), ("outKp", "Output Kp"), ("angleTolerance", "Angle tolerance"))],
                 action("infer-angles", "Infer Angles")]),
-            dict(key="filters", title="Source and history filters", advanced=True, fields=[
+            dict(key="filters", title="Source filter and grouping", advanced=True, fields=[
                 choice("sourceFilter", "Source filter", [("pl", "PL raw sources"), ("all", "All raw data")]),
-                dict(key="query", type="text", label="Search group or filename", value=value["query"]),
-                choice("historyFilter", "Export history", [(key, f"{key.title()} ({len(self._groups) if key == 'all' else history_counts[key]})") for key in ("all", "new", "processed", "mixed", "unknown")]),
                 {**number("powerTolerance", "Group power tolerance (%)"), "enabled": True}]),
             dict(key="y-axis", title="Measured Y axis", advanced=True, fields=[
                 choice("yAxis", "Y coordinate", [("auto", "Auto / Default"), ("linear:1,1,0", "TG + BG"), ("linear:1,-1,0", "TG − BG"), ("tg", "TG"), ("bg", "BG"), ("bias", "Bias"), ("advanced", "Advanced linear combination")]),

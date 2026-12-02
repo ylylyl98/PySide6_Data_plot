@@ -9,13 +9,15 @@ Basic.Dialog {
     required property var colors
     readonly property var state: bridge.snapshot
     readonly property bool backgroundSelection: state.backgroundSelection === true
+    readonly property bool compareSelection: state.workflow === "cmp"
+    readonly property string workflowLabel: compareSelection ? "Compare" : String(state.workflow).toUpperCase()
     property bool reopenPositionPending: false
     property string reopenFile: ""
     property string reopenFilters: ""
 
     function filterSignature() {
         return JSON.stringify([state.query, state.type, state.statusFilter, state.savedOnly,
-            state.onlyNew, state.includeBackgrounds, state.includeAll, state.showAllFiles, state.megasweepType, state.megasweepScope, state.megasweepMode])
+            state.onlyNew, state.includeBackgrounds, state.includeAll, state.showAllFiles, state.compareStatus, state.megasweepType, state.megasweepScope, state.megasweepMode])
     }
 
     function cancelReopenPosition() {
@@ -43,7 +45,7 @@ Basic.Dialog {
     onClosed: cancelReopenPosition()
     Timer { id: reopenTimer; interval: 0; onTriggered: dialog.restoreReopenPosition() }
     objectName: "quick_source_catalog"
-    title: backgroundSelection ? state.selectionTitle : state.savedOnly ? "Saved " + state.workflow.toUpperCase() + " results" : "Choose " + state.workflow.toUpperCase() + " measurements"
+    title: backgroundSelection ? state.selectionTitle : state.savedOnly ? "Saved " + workflowLabel + " results" : "Choose " + workflowLabel + " measurements"
     modal: true
     focus: true
     closePolicy: Basic.Popup.CloseOnEscape
@@ -96,7 +98,7 @@ Basic.Dialog {
         Basic.Label { Layout.fillWidth: true; text: (dialog.state.workflow === "megasweep" && !dialog.backgroundSelection) ? dialog.state.scanFolder : dialog.state.folder; color: dialog.colors.muted; elide: Text.ElideMiddle }
         RowLayout {
             Layout.fillWidth: true
-            Basic.TextField { objectName: "source_catalog_search"; Layout.fillWidth: true; placeholderText: dialog.backgroundSelection ? "Search reference filename / folder…" : "Search filename / gate range / conditions…"; text: dialog.state.query; onTextEdited: dialog.bridge.setParameter("query",text) }
+            Basic.TextField { objectName: "source_catalog_search"; Layout.fillWidth: true; placeholderText: dialog.backgroundSelection ? "Search reference filename / folder…" : dialog.compareSelection ? "Search filename / measurement group / channel…" : "Search filename / gate range / conditions…"; text: dialog.state.query; onTextEdited: dialog.bridge.setParameter("query",text) }
             AppComboBox {
                 colors: dialog.colors
                 visible: dialog.state.workflow === "pl" && !dialog.state.savedOnly
@@ -113,6 +115,17 @@ Basic.Dialog {
                 currentIndex: values.indexOf(dialog.state.statusFilter)
                 onActivated: dialog.bridge.setParameter("statusFilter",values[currentIndex])
                 Accessible.name: "Processing status"
+            }
+            AppComboBox {
+                objectName: "compare_picker_status"
+                Layout.preferredWidth: 170
+                colors: dialog.colors
+                visible: dialog.compareSelection
+                model: ["All groups", "Unprocessed", "Processed", "Panels saved", "History unknown"]
+                property var values: ["all", "new", "processed", "partial", "unknown"]
+                currentIndex: Math.max(0, values.indexOf(dialog.state.compareStatus || "all"))
+                onActivated: dialog.bridge.setParameter("compareStatus", values[currentIndex])
+                Accessible.name: "Compare export history"
             }
             AppComboBox {
                 objectName: "megasweep_picker_scope"
@@ -142,7 +155,7 @@ Basic.Dialog {
             Layout.fillWidth: true
             spacing: 5
             visible: !dialog.backgroundSelection
-            Basic.CheckBox { visible: dialog.state.workflow !== "megasweep"; text: "Saved DAT results"; checked: dialog.state.savedOnly; onToggled: dialog.bridge.setParameter("savedOnly",checked) }
+            Basic.CheckBox { visible: dialog.state.workflow !== "megasweep" && !dialog.compareSelection; text: "Saved DAT results"; checked: dialog.state.savedOnly; onToggled: dialog.bridge.setParameter("savedOnly",checked) }
             Basic.CheckBox { visible: dialog.state.workflow === "drr" && !dialog.state.savedOnly; text: "Unprocessed only"; checked: dialog.state.onlyNew; onToggled: dialog.bridge.setParameter("onlyNew",checked) }
             Basic.CheckBox { visible: dialog.state.workflow === "drr" && !dialog.state.savedOnly; text: "Include backgrounds"; checked: dialog.state.includeBackgrounds; onToggled: dialog.bridge.setParameter("includeBackgrounds",checked) }
             Basic.CheckBox { visible: dialog.state.workflow === "drr" && !dialog.state.savedOnly; text: "All experiment folders"; checked: dialog.state.includeAll; onToggled: dialog.bridge.setParameter("includeAll",checked) }
@@ -161,7 +174,7 @@ Basic.Dialog {
                 id: groups
                 onMovementStarted: dialog.cancelReopenPosition()
                 objectName: "source_catalog_groups"
-                visible: !dialog.backgroundSelection && dialog.state.workflow === "drr" && !dialog.state.savedOnly
+                visible: !dialog.backgroundSelection && (dialog.state.workflow === "drr" || dialog.compareSelection) && !dialog.state.savedOnly
                 Basic.SplitView.preferredWidth: visible ? 300 : 0
                 Basic.SplitView.minimumWidth: visible ? 160 : 0
                 model: dialog.bridge.groupsModel
@@ -181,7 +194,7 @@ Basic.Dialog {
                     text: entry.name + "\n" + groupStatus.text + "\n" + entry.session + " · " + entry.detail
                     highlighted: entry.id === dialog.state.selectedGroup
                     onClicked: { dialog.cancelReopenPosition(); dialog.bridge.setParameter("selectedGroup",entry.id) }
-                    onDoubleClicked: dialog.bridge.invoke("add-group")
+                    onDoubleClicked: dialog.bridge.invoke(dialog.compareSelection ? "accept" : "add-group")
                     Basic.ToolTip.visible: hovered
                     Basic.ToolTip.text: text
                     Basic.ToolTip.delay: 650
@@ -203,8 +216,9 @@ Basic.Dialog {
                                 objectName: "source_catalog_group_status_" + groupRow.entry.id
                                 colors: dialog.colors
                                 Layout.maximumWidth: groupRow.availableWidth - groupCount.implicitWidth - 5
-                                status: groupRow.entry.processedCount >= groupRow.entry.count ? "processed" : groupRow.entry.processedCount > 0 ? "partial" : "new"
-                                text: status === "partial" ? "Partial · " + groupRow.entry.processedCount + "/" + groupRow.entry.count : status === "processed" ? "Processed" : "Unprocessed"
+                                status: dialog.compareSelection ? (groupRow.entry.status || "unknown") : groupRow.entry.processedCount >= groupRow.entry.count ? "processed" : groupRow.entry.processedCount > 0 ? "partial" : "new"
+                                text: dialog.compareSelection ? (status === "processed" ? "Processed" : status === "partial" ? "Panels saved" : status === "new" ? "Unprocessed" : "History unknown")
+                                    : status === "partial" ? "Partial · " + groupRow.entry.processedCount + "/" + groupRow.entry.count : status === "processed" ? "Processed" : "Unprocessed"
                             }
                             Text { id: groupCount; Layout.fillWidth: true; text: groupRow.entry.count + (groupRow.entry.count === 1 ? " file" : " files"); horizontalAlignment: Text.AlignRight; color: dialog.colors.muted; font.pixelSize: 11 }
                         }
@@ -243,7 +257,7 @@ Basic.Dialog {
                         Layout.fillWidth: true
                         visible: !dialog.backgroundSelection
                         SourceStatusBadge { objectName: "source_catalog_file_status_" + fileRow.entry.name; colors: dialog.colors; status: fileRow.entry.status; Layout.maximumWidth: fileRow.width - 56 }
-                        Text { Layout.fillWidth: true; text: fileRow.entry.kind + (fileRow.entry.processedAt ? " · " + fileRow.entry.processedAt.substring(0,16) : ""); color: dialog.colors.muted; font.pixelSize: 11; elide: Text.ElideRight }
+                        Text { Layout.fillWidth: true; text: (fileRow.entry.channel ? fileRow.entry.channel + " · " : "") + fileRow.entry.kind + (fileRow.entry.processedAt ? " · " + fileRow.entry.processedAt.substring(0,16) : ""); color: dialog.colors.muted; font.pixelSize: 11; elide: Text.ElideRight }
                     }
                     Text { Layout.fillWidth: true; visible: dialog.backgroundSelection; text: fileRow.entry.summary || fileRow.entry.source; color: dialog.colors.muted; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: 11 }
                 }
