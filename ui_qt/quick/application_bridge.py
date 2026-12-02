@@ -120,6 +120,9 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._controls_visible = True
         self._rail_visible = True
         self._rail_restore = None
+        # Set when the user reopens the navigation over a paired child plot;
+        # that choice then outranks the automatic hide.
+        self._rail_kept = False
         self._results_visible = False
         self._log_visible = False
         self._log = []
@@ -700,7 +703,8 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         paired = self._child_side_by_side(state)
         if paired != self._child_paired:
             if paired:
-                self._rail_restore, self._rail_visible = self._rail_visible, False
+                if not self._rail_kept:
+                    self._rail_restore, self._rail_visible = self._rail_visible, False
             elif self._rail_restore is not None:
                 self._rail_visible, self._rail_restore = self._rail_restore, None
             self._child_paired = paired
@@ -991,6 +995,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
     def setRailVisible(self, visible):
         self._rail_visible = bool(visible)
         self._rail_restore = None
+        self._rail_kept = self._rail_visible and (self._child_paired or self._rail_kept)
         self._publish()
 
     @Slot(str)
