@@ -5,17 +5,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Sequence
 
-from core.source_identity import match_source_identity
+from core.source_identity import SourceIdentityIndex
 
 
-def _same_source(root: Path, candidates: Sequence[str], expected: str, recorded: str) -> bool:
+def _same_source(index: SourceIdentityIndex, expected: str, recorded: str) -> bool:
     normalize = lambda value: str(value).replace("\\", "/").casefold()
     if normalize(expected) == normalize(recorded):
         return True
     path_text = str(recorded)
-    matched, _uncertain = match_source_identity(
-        root,
-        candidates,
+    matched, _uncertain = index.match(
         relative_path=path_text if "/" in path_text.replace("\\", "/") and not Path(path_text).is_absolute() else "",
         path=path_text if Path(path_text).is_absolute() else "",
         legacy_name=path_text,
@@ -23,10 +21,8 @@ def _same_source(root: Path, candidates: Sequence[str], expected: str, recorded:
     return matched is not None and normalize(matched) == normalize(expected)
 
 
-def _source_from_descriptor(root: Path, candidates: Sequence[str], descriptor: dict) -> str | None:
-    matched, _uncertain = match_source_identity(
-        root,
-        candidates,
+def _source_from_descriptor(index: SourceIdentityIndex, descriptor: dict) -> str | None:
+    matched, _uncertain = index.match(
         relative_path=str(descriptor.get("source_relative_path", "")),
         path=str(descriptor.get("source_path", descriptor.get("path", ""))),
         legacy_name=str(descriptor.get("name", descriptor.get("filename", ""))),
@@ -34,8 +30,15 @@ def _source_from_descriptor(root: Path, candidates: Sequence[str], descriptor: d
     return matched
 
 
-def _record_sources(record: dict, root: Path, candidates: Sequence[str]) -> dict[str, str]:
+def _record_sources(record: dict, index: SourceIdentityIndex) -> dict[str, str]:
+    # Resolved roles depend only on the record and the candidates, so one index
+    # answers every mapping checked against it.  The record is kept beside the
+    # result so its id cannot be reused while the entry is alive.
+    cached = index.memo.get(("compare_record_sources", id(record)))
+    if cached is not None and cached[0] is record:
+        return cached[1]
     result: dict[str, str] = {}
+    index.memo[("compare_record_sources", id(record))] = (record, result)
     descriptors = record.get("sources", record.get("inputs", []))
     if not isinstance(descriptors, list):
         return result
@@ -43,7 +46,7 @@ def _record_sources(record: dict, root: Path, candidates: Sequence[str]) -> dict
         if not isinstance(descriptor, dict):
             continue
         role = str(descriptor.get("role", ""))
-        source = _source_from_descriptor(root, candidates, descriptor)
+        source = _source_from_descriptor(index, descriptor)
         if source is not None:
             result[role] = source
     return result
@@ -55,17 +58,23 @@ def compare_history_for_selection(
     mapping: dict[str, str],
     *,
     view: str,
-    sources: Sequence[str] = (),
+    sources: Sequence[str] | SourceIdentityIndex = (),
 ) -> list[dict]:
     """Return saved Compare records relevant to the active mapping/view.
 
     Records with future ``processing.compare_source_mapping`` prove a matching
     combination. Legacy per-panel records are retained with an explicit
     ``individual_panel`` scope and never prove a combined selection.
+
+    ``sources`` may be a prebuilt :class:`SourceIdentityIndex` when many
+    mappings are checked against the same candidates.
     """
-    root = Path(experiment_root)
     active = {str(key): str(value) for key, value in mapping.items() if value}
-    candidates = list(dict.fromkeys([*map(str, sources), *active.values()]))
+    if isinstance(sources, SourceIdentityIndex) and sources.covers(active.values()):
+        index = sources
+    else:
+        names = sources.sources if isinstance(sources, SourceIdentityIndex) else map(str, sources)
+        index = SourceIdentityIndex(experiment_root, list(dict.fromkeys([*names, *active.values()])))
     wanted_view = "VP" if str(view).casefold() in {"vp", "valley polarization"} else "Intensity"
     matches: list[dict] = []
     for raw in records:
@@ -80,18 +89,18 @@ def compare_history_for_selection(
         record_view = "VP" if operation.casefold() == "compare/vp" else "Intensity"
         if record_view != wanted_view:
             continue
-        record_sources = _record_sources(raw, root, candidates)
+        record_sources = _record_sources(raw, index)
         combo = processing.get("compare_source_mapping")
         if isinstance(combo, dict):
             combo = {str(key): str(value) for key, value in combo.items() if value}
             if wanted_view == "VP":
                 if active.get("KK") and active.get("KKp") and all(
-                    key in combo and _same_source(root, candidates, active[key], combo[key])
+                    key in combo and _same_source(index, active[key], combo[key])
                     for key in ("KK", "KKp")
                 ):
                     result = dict(raw); result["history_scope"] = "combination"; matches.append(result)
             elif active and all(
-                key in combo and _same_source(root, candidates, active[key], combo[key])
+                key in combo and _same_source(index, active[key], combo[key])
                 for key in active
             ):
                 result = dict(raw); result["history_scope"] = "combination"; matches.append(result)

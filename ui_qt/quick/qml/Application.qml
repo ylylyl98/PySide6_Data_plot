@@ -249,6 +249,8 @@ Controls.ApplicationWindow {
     Controls.Action { id: homeAction; text: qsTr("Reset plot view"); shortcut: "Alt+Home"; onTriggered: window.invoke("home") }
     Controls.Action { id: backAction; text: qsTr("Previous plot view"); shortcut: "Alt+Left"; onTriggered: window.invoke("back") }
     Controls.Action { id: forwardAction; text: qsTr("Next plot view"); shortcut: "Alt+Right"; onTriggered: window.invoke("forward") }
+    Controls.Action { id: previousGroupAction; objectName: "app_previous_group_action"; text: qsTr("Previous measurement group"); shortcut: "Alt+PgUp"; enabled: window.currentWorkflow === "cmp"; onTriggered: window.invoke("previous-group") }
+    Controls.Action { id: nextGroupAction; objectName: "app_next_group_action"; text: qsTr("Next measurement group"); shortcut: "Alt+PgDown"; enabled: window.currentWorkflow === "cmp"; onTriggered: window.invoke("next-group") }
     Controls.Action { id: panAction; text: qsTr("Pan"); checkable: true; checked: window.state.plotTool === "pan"; onTriggered: window.invoke("pan") }
     Controls.Action { id: zoomAction; text: qsTr("Zoom"); checkable: true; checked: window.state.plotTool === "zoom"; onTriggered: window.invoke("zoom") }
     Controls.Action { id: peakAnalysisAction; text: qsTr("Peak Analysis…"); enabled: window.state.canAnalyzePeaks === true; onTriggered: window.invoke("peak-analysis") }

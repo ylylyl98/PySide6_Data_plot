@@ -743,6 +743,13 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                     state.get("pickerSelected", state.get("selectedSources", [])))
                 self.sourceCatalogRequested.emit()
                 return
+            if key == "cmp" and purpose in {"sources", "select-files"}:
+                child = self._workflow_bridges[key]
+                folder = child.snapshot.get("sourcePath") or self._folder
+                if folder:
+                    self._source_catalog.openCompare(folder, child.pickerSelected(), child.pickerOptions())
+                    self.sourceCatalogRequested.emit()
+                    return
             self.fileDialogRequested.emit(purpose, multiple)
 
     def _ensure_workflow_bridge(self, key):
@@ -1760,7 +1767,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             if action == 'clear-files':
                 self._ppt_leave_display()
         if child is not None and (action in {"select-files", "sources", "clear-files", "refresh", "refresh-catalog",
-                "load", "reload", "update", "auto-assign", "infer-angles", "swap-kk", "auto-x", "auto-y",
+                "load", "reload", "update", "auto-assign", "previous-group", "next-group", "infer-angles", "swap-kk", "auto-x", "auto-y",
                 "auto-color", "auto-left", "auto-right", "previous-gate", "next-gate", "toggle-spectrum",
                 "home", "back", "forward", "pan", "zoom", "export", "cancel", "previous-angle", "next-angle",
                 "toggle-table"} or action.startswith("choose-")):

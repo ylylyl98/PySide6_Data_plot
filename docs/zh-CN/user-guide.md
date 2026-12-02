@@ -275,7 +275,7 @@ XLSX 默认只含可直接作图的数值表：DRR 为 **Peaks** 和 **Dips**；
 
 Compare 有独立原生控件和绘图工作区，支持一致通道分组、手动通道分配、intensity/VP、共享背景校正、独立色限、光谱检查及相应 PNG/DAT 导出，可将 2–4 个所选文件绘制为对比网格。对话框保留发起通道/流程；切换页面保留数据，通用工具栏作用于当前 Compare 工作区。角度参考传给 Power，但两页分别保留已加载数据。
 
-1. 使用 **Select files…**，选择 **Coherent group**，复核 **Auto Detect** 分配。**Manual channel assignments** 可明确指定 KK、KKp、KpK、KpKp 来源；**Swap KK / KKp** 交换前两通道。
+1. 使用 **Select files…** 打开测量选择器。左侧列出文件夹中自动分好的相干测量组及其保存历史状态；单击一组即选中该组的全部通道文件，再点 **Load selected**（或直接双击该组）。也可以逐个勾选文件、搜索，或用 **Browse files…** 添加。选择器里的历史状态列表可按保存状态筛选测量组。加载后，侧边栏顶部的 **Measurement** 一节显示当前测量组、它在文件夹中的序号（例如 *Group 3 of 12*）以及每个通道对应的文件；**‹ Previous** / **Next ›**（Alt+PgUp / Alt+PgDown）按选择器中的顺序在文件夹内逐组切换，无需重新打开选择器；**Auto Detect** 用于复核分配。其余各节按操作顺序排列：**Display**、颜色范围、坐标轴、背景，最后是 **Export**（显示当前选择的保存历史）；通道下拉列表只列出当前测量的文件。**Manual channel assignments** 可明确指定 KK、KKp、KpK、KpKp 来源；**Swap KK / KKp** 交换前两通道，并对之后加载的各组持续生效，直到再次点击或使用 **Auto Detect**；交换生效时分配摘要会注明，打开其他文件夹时重置。**Angle rules** 下的四个参考角度和角度容差按实验文件夹保存，下次启动时恢复；没有保存过的文件夹沿用最近一次使用的设置。
 2. 选择 **View → Intensity Compare / Valley Polarization**。强度 **Channels** 提供 **KK + KKp**、**KpK + KpKp**、**All four** 或 **Custom**。VP 要求 KK 和 KKp 指定不同来源。
 3. 在 **Background and VP** 使用 **Auto constant background**，或关闭后输入 **Constant background**。**Also export VP from KK / KKp** 在该配对可用时附带导出 VP。
 4. 调整 X/Y、**Cursor gate**、光谱显示和色限；Intensity/VP 保留不同色限。高级 **Keep bounds on Auto** 可分别锁定端点；**Regional intensity colors** 为强度启用左右独立色限及 X 分界，不作用于 VP。

@@ -94,6 +94,7 @@ def _catalog_inventory(folder,workflow,include_all=False):
         from core.pl_sources import list_pl_source_files
         paths=[root/source for source in list_pl_source_files(str(root))]
         paths.extend((root/"Processed Data"/"PL").rglob("*.metadata.json"))
+        if workflow=="cmp":paths.extend((root/"Processed Data"/"Compare").rglob("*.metadata.json"))
         rows=[]
     for path in paths:
         check_load_cancelled()
@@ -136,11 +137,50 @@ def _drr_catalog_rows(root,sources,saved=()):
     return dict(files=sorted([*rows,*saved],key=lambda row:(-row["modified"],row["source"].casefold())),groups=groups,sources=tuple(sources))
 
 
+_COMPARE_DEFAULTS=dict(grouping=dict(power_tolerance_fraction=.05,in_k_angle=0.,in_kp_angle=45.,out_k_angle=0.,out_kp_angle=45.,
+    tolerance=15.,rot1_is_output=False),vp=False,wanted=("KK","KKp"),sourceFilter="pl")
+
+
+def _compare_catalog_rows(root,files,options,cancellation=None):
+    """Layer coherent Compare groups over the shared PL source inventory."""
+    from core.compare_groups import compare_group_rows,read_compare_records
+    from core.processing import group_compare_sources
+    options={**_COMPARE_DEFAULTS,**(options or {})}
+    check=cancellation.check if cancellation else None
+    rows=[dict(row,status="unknown",processedAt="",channel="",detail="No Compare channel recognized in the filename")
+          for row in files if not row["saved"] and Path(row["id"]).suffix.casefold() in {".csv",".xlsx"}]
+    candidates=[row["id"] for row in rows if options["sourceFilter"]=="all" or row["kind"]=="PL"]
+    described=compare_group_rows(str(root),candidates,read_compare_records(root,check),{row["id"]:row["modified"] for row in rows},
+        vp=bool(options["vp"]),wanted=tuple(options["wanted"]),groups=group_compare_sources(candidates,**options["grouping"]))
+    lookup={row["id"]:row for row in rows};groups=[]
+    for group in described:
+        if check:check()
+        # The picker badge has no "mixed" tone; saved single panels are partial.
+        status="partial" if group["status"]=="mixed" else group["status"]
+        channels={name:key for key,name in group["mapping"].items()}
+        for name in group["sources"]:
+            row=lookup.get(name)
+            if row is not None:
+                row.update(status=status,channel=channels.get(name,""),detail=group["label"]+(" · "+channels[name] if name in channels else " · channel not assigned"))
+        # The group label already lists its channels; only add what it omits.
+        detail=("Duplicate channel files: "+", ".join(sorted(group["duplicates"])) if group["duplicates"]
+                else "" if len(group["mapping"])>=2 else "Fewer than two channels recognized")
+        groups.append(dict(id=group["key"],name=group["label"],session=group["modifiedText"],members=list(group["sources"]),
+            modified=group["modified"],background=False,kind="Compare",processedCount=0,count=len(group["sources"]),
+            complete=len(group["mapping"])>=2,detail=detail,status=status))
+    return dict(files=rows,groups=groups,sources=())
+
+
 def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellation=None,force=False,_uncached=False,
-                 publish_cached=None,publish_inventory=None):
+                 publish_cached=None,publish_inventory=None,compare_options=None):
     from core.load_cancellation import load_scope
     root=Path(folder).resolve()
     with load_scope(cancellation):
+        if workflow=="cmp":
+            # Compare lists the same raw files as PL, so it reads PL's cached
+            # inventory instead of keeping a second index of the folder.
+            base=scan_catalog(root,"pl",include_all=include_all,cache_path=cache_path,cancellation=cancellation,force=force)
+            return _compare_catalog_rows(root,base["files"],compare_options,cancellation)
         if workflow=="megasweep":
             from core.megasweep_catalog import scan
             return scan(root, cancellation, recursive=include_all)
@@ -211,6 +251,7 @@ class SourceCatalogBridge(QObject):
         self._type=str(settings.value("quick/catalog/plType","PL"))
         self._megasweep_type="All"
         self._megasweep_mode="PL";self._megasweep_scope="folder";self._megasweep_experiment=""
+        self._compare_options=None;self._compare_status="all"
         self._status_filter=str(settings.value("pl/source_filter","all"))
         self._saved_only=self._include_all=self._include_backgrounds=False
         self._only_new=str(settings.value("drr/source_unprocessed_only",True)).lower() in {"true","1","yes","on"}
@@ -254,7 +295,7 @@ class SourceCatalogBridge(QObject):
     def snapshot(self):
         return dict(workflow=self._workflow,folder=self._folder,query=self._query,type=self._type,megasweepType=self._megasweep_type,megasweepScope=self._megasweep_scope,megasweepMode=self._megasweep_mode,experimentRoot=self._megasweep_experiment,scanFolder=self._active_scan_scope()[1],statusFilter=self._status_filter,
             savedOnly=self._saved_only,includeAll=self._include_all,includeBackgrounds=self._include_backgrounds,onlyNew=self._only_new,
-            selected=list(self._selected),selectedGroup=self._selected_group,focused=self._focused,reopenPositionPending=self._reopen_group_pending,busy=self._busy,status=self._status,error=self._error,
+            selected=list(self._selected),compareStatus=self._compare_status,selectedGroup=self._selected_group,focused=self._focused,reopenPositionPending=self._reopen_group_pending,busy=self._busy,status=self._status,error=self._error,
             counts=dict(self._counts),canAccept=bool(self._selected) and (self._catalog_validated or set(self._selected)<=self._explicit_selected),
             canAddGroup=not self._busy and self._catalog_validated,detail=self._lookup.get(self._focused,{}).get("detail",""))
 
@@ -281,7 +322,19 @@ class SourceCatalogBridge(QObject):
         if self._workflow == "megasweep":
             root=self._megasweep_experiment if self._megasweep_scope=="experiment" else self._folder
             return (self._workflow,root,self._megasweep_scope!="folder",self._megasweep_mode,self._megasweep_scope)
+        if self._workflow=="cmp":return (self._workflow,self._folder,False,repr(self._compare_options))
         return (self._workflow,self._folder,self._include_all)
+
+    def openCompare(self,folder,selected,options):
+        """Open with Compare's coherent groups for its current angle settings."""
+        if self._closed:return
+        folder=str(Path(folder).resolve())
+        options={**options,"grouping":dict(sorted(options["grouping"].items())),"wanted":tuple(options["wanted"])}
+        if options!=self._compare_options and (self._workflow,self._folder)==("cmp",folder):
+            # Groups depend on these settings; the file inventory stays cached.
+            self._reset_megasweep_scope()
+        self._compare_options=options
+        self.open("cmp",folder,selected,False)
 
     def openMegasweep(self,folder,experiment_root,mode,selected):
         """Open at a measurement folder with a mode-specific search scope."""
@@ -347,7 +400,7 @@ class SourceCatalogBridge(QObject):
         elif not self._foreground_busy and self._refresh_pending and self._watch_active:self._watch_timer.start(0)
 
     def _configure(self,workflow,folder,selected,saved_only=False,*,restore_position=False):
-        if self._closed or workflow not in {"pl","drr","megasweep"}:return
+        if self._closed or workflow not in {"pl","drr","megasweep","cmp"}:return
         folder=str(Path(folder or Path.cwd()).resolve())
         changed=(workflow,folder)!=(self._workflow,self._folder)
         if changed or bool(saved_only)!=self._saved_only:
@@ -443,6 +496,7 @@ class SourceCatalogBridge(QObject):
         cache=cache_base/(sha256(folder.casefold().encode()).hexdigest()+".json")
         self._preserve_catalog=self._catalog_validated
         self._busy=True;self._catalog_validated=False;self._error="";self._status="Inspecting sources and saved processing history…";self.snapshotChanged.emit()
+        extra=dict(compare_options=self._compare_options) if workflow=="cmp" else {}
         def run():
             start=perf_counter()
             inventory=None
@@ -460,7 +514,7 @@ class SourceCatalogBridge(QObject):
                     inventory=self._source_inventory(folder,workflow,include_all)
                     check_load_checkpoint()
                 result=self._scan_catalog(folder,workflow,include_all=include_all,cache_path=cache,cancellation=cancellation,force=bool(force),
-                    publish_cached=preview,publish_inventory=preview)
+                    publish_cached=preview,publish_inventory=preview,**extra)
                 cancellation.checkpoint()
                 snapshot=self._display_snapshot(result)
                 if snapshot is not None:display_cache.refresh(lambda:snapshot,force=True)
@@ -493,7 +547,7 @@ class SourceCatalogBridge(QObject):
         self._busy=False;self._error=error
         if result is not None:self._catalog=result;self._catalog_validated=True;self._watch_signature=inventory
         if result is not None:self._sync_watches()
-        self._status=error or f"{len(self._catalog['files'])} files · {len(self._catalog['groups'])} acquisition groups"
+        self._status=error or f"{len(self._catalog['files'])} files · {len(self._catalog['groups'])} {'measurement' if self._workflow=='cmp' else 'acquisition'} groups"
         self._refresh_models()
         if self._dialog_open:self.statusMessage.emit(self._status)
         self.operationCompleted.emit("catalog",elapsed)
@@ -588,6 +642,9 @@ class SourceCatalogBridge(QObject):
                     if self._status_filter!="all" and row["status"]!={"unprocessed":"new"}.get(self._status_filter,self._status_filter):continue
                 elif self._workflow=="megasweep":
                     if self._megasweep_type!="All" and row["kind"] not in {self._megasweep_type,"CSV"} and row["id"] not in self._selected:continue
+                elif self._workflow=="cmp":
+                    if (self._compare_options or _COMPARE_DEFAULTS)["sourceFilter"]!="all" and row["kind"]!="PL" and row["id"] not in self._selected:continue
+                    if self._compare_status!="all" and row["status"]!=self._compare_status:continue
                 elif self._workflow=="drr":
                     if row["background"] and not self._include_backgrounds:continue
                     if self._only_new and row["status"]!="new":continue
@@ -625,8 +682,17 @@ class SourceCatalogBridge(QObject):
             self._query="";self._reset_megasweep_scope();self._watch_active=True;self.refresh();return
         elif key=="megasweepType" and value in {"All","Optical","Transport"}:self._megasweep_type=str(value)
         elif key=="type":self._type=str(value);self.settings.setValue("quick/catalog/plType",self._type)
+        elif key=="compareStatus" and value in {"all","new","processed","partial","unknown"}:self._compare_status=str(value)
         elif key=="statusFilter":self._status_filter=str(value);self.settings.setValue("pl/source_filter",self._status_filter)
-        elif key=="selectedGroup":self._selected_group=str(value)
+        elif key=="selectedGroup":
+            self._selected_group=str(value)
+            if self._workflow=="cmp":
+                # A coherent group is the unit Compare loads: choosing it
+                # replaces the draft with exactly its channel files.
+                group=next((group for group in self._catalog["groups"] if group["id"]==self._selected_group),None)
+                if group:
+                    self._selected=list(group["members"])
+                    if self._focused not in self._selected:self._focused=self._selected[0] if self._selected else ""
         elif key=="focused":self._focused=str(value);self._refresh_selection();return
         elif key=="savedOnly":self._saved_only=bool(value);self._selected_group=""
         elif key=="includeBackgrounds":self._include_backgrounds=bool(value)
@@ -665,8 +731,10 @@ class SourceCatalogBridge(QObject):
     @Slot(str)
     def invoke(self,action):
         if action=="refresh":self.refresh();return
-        if action=="browse":self.dialogRequested.emit("catalog",self._workflow=="drr" and not self._saved_only);return
-        if action=="clear":self._selected=[];self._explicit_selected.clear()
+        if action=="browse":self.dialogRequested.emit("catalog",self._workflow in {"drr","cmp"} and not self._saved_only);return
+        if action=="clear":
+            self._selected=[];self._explicit_selected.clear()
+            if self._workflow=="cmp":self._selected_group=""
         elif action=="add-group":
             if not self.snapshot["canAddGroup"]:return
             group=next((group for group in self._catalog["groups"] if group["id"]==self._selected_group),None)

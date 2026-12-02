@@ -9,5 +9,6 @@ AppParameterPane {
     groups: state.parameterGroups || []
     message: state.error || ""
     colorRangeController: bridge.colorRangeController
+    colorRangeAfterGroup: "view"
     Accessible.name: "Compare parameters"
 }

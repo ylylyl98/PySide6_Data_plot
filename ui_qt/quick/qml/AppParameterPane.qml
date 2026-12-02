@@ -11,6 +11,9 @@ Basic.Control {
     property var groups: []
     property var colorRangeController: null
     property bool pinDataGroup: true
+    // Key of the scrolling group the color-range block follows; empty keeps
+    // it above every group.
+    property string colorRangeAfterGroup: ""
     property string message: ""
     property var groupSchema: []
     property var descriptors: ({})
@@ -19,6 +22,12 @@ Basic.Control {
     property string schemaSignature: ""
     readonly property var pinnedSchema: groupSchema.filter(function(group) { return group.pinned })
     readonly property var scrollingSchema: groupSchema.filter(function(group) { return !group.pinned })
+    readonly property int colorRangeSplit: {
+        if (!colorRangeAfterGroup) return 0
+        for (let index = 0; index < scrollingSchema.length; ++index)
+            if (scrollingSchema[index].key === colorRangeAfterGroup) return index + 1
+        return 0
+    }
     implicitWidth: 320
     Accessible.role: Accessible.Pane
     Accessible.name: "Workflow controls"
@@ -119,13 +128,27 @@ Basic.Control {
                     wrapMode: Text.WordWrap
                     Accessible.name: text
                 }
+                Repeater {
+                    model: pane.scrollingSchema.slice(0, pane.colorRangeSplit)
+                    delegate: AppParameterGroup {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        schema: modelData
+                        descriptor: pane.groupDescriptors[modelData.key] || ({})
+                        descriptors: pane.descriptors
+                        bridge: pane.bridge
+                        colors: pane.colors
+                        expanded: pane.isExpanded(modelData.key)
+                        onToggleRequested: pane.toggleGroup(modelData.key)
+                    }
+                }
                 ColorRangeSidebar {
                     Layout.fillWidth: true
                     controller: pane.colorRangeController
                     colors: pane.colors
                 }
                 Repeater {
-                    model: pane.scrollingSchema
+                    model: pane.scrollingSchema.slice(pane.colorRangeSplit)
                     delegate: AppParameterGroup {
                         required property var modelData
                         Layout.fillWidth: true
