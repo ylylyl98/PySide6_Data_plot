@@ -13,6 +13,7 @@ from core.shg import (
     inspect_shg_csv,
     load_shg_sweep_csv,
     process_shg_sweep,
+    resolve_shg_center,
 )
 
 
@@ -45,6 +46,79 @@ def _synthetic_data() -> tuple[ShgSweepData, np.ndarray]:
 
 
 class ShgLoaderTests(unittest.TestCase):
+    def test_motion_sweep_uses_rot2_readback_and_requested_position(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample_1100nm_450nmc_motion_sweep_stage.csv"
+            path.write_text("rot2_requested,rot2_actual,condition_index,443,450,457\n"
+                            "0,0.005,1,10,20,10\n1,0.992,1,11,22,11\n", encoding="utf-8")
+            self.assertTrue(inspect_shg_csv(folder, path.name))
+            data = load_shg_sweep_csv(folder, path.name)
+            self.assertEqual(data.sweep_axis, ("rot2", "rot2"))
+            self.assertEqual(data.angle_unit, ("deg", "deg"))
+            self.assertEqual(data.detected_columns["target_angle"], "rot2_requested")
+            np.testing.assert_allclose(data.measured_angle_deg, [.005, .992])
+            np.testing.assert_allclose(data.move_error_deg, [.005, .008])
+
+    def test_motion_sweep_disambiguates_rotations_and_rejects_a_linear_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            def load(name, header, lines):
+                path = Path(folder) / name
+                path.write_text(header + ",443,450,457\n" + "".join(line + ",10,20,10\n" for line in lines),
+                                encoding="utf-8")
+                return load_shg_sweep_csv(folder, path.name)
+            header = "rot1_requested,rot1_actual,rot2_requested,rot2_actual"
+            for name, second, expected in (("one", "1,1,0,0", "rot1"), ("two", "0,0,1,1", "rot2")):
+                result = load(name + ".csv", header, ["0,0,0,0", second])
+                self.assertEqual(result.sweep_axis, (expected, expected))
+            with self.assertRaisesRegex(ValueError, "both Rot1 and Rot2"):
+                load("both.csv", header, ["0,0,0,0", "1,1,1,1"])
+            with self.assertRaisesRegex(ValueError, "missing a measured angle"):
+                load("stage.csv", "stage_requested,stage_actual", ["1,1"])
+            self.assertFalse(inspect_shg_csv(folder, "stage.csv"))
+
+    def test_acquisition_center_precedes_filename_and_ignores_excitation(self) -> None:
+        content = (
+            "measured_value,center_nm,446,448,449,450,451,452,454\n"
+            "0,450,1,1,2,4,2,1,1\n"
+            "1,450,1,1,3,5,3,1,1\n"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "900nm_460nmc_motion_sweep.csv"
+            path.write_text(content, encoding="utf-8")
+            measured = load_shg_sweep_csv(folder, path.name)
+
+        settings = ShgSettings()
+        resolved, sources = resolve_shg_center(settings, (measured,))
+        self.assertEqual(measured.detected_columns["acquisition_center"], "center_nm")
+        self.assertEqual(resolved.integration_controls(), (450.0, 2.0, 1.0, 4.0))
+        self.assertEqual((resolved.gate_min_nm, resolved.gate_max_nm), (448.0, 452.0))
+        self.assertEqual((resolved.left_min_nm, resolved.right_max_nm), (443.0, 457.0))
+        self.assertEqual(sources, ("csv",))
+
+        named = replace(measured, acquisition_centers_nm=())
+        resolved, sources = resolve_shg_center(settings, (named,))
+        self.assertEqual(resolved.peak_center_nm, 460.0)
+        self.assertEqual(sources, ("filename",))
+
+        estimated = replace(named, source_file="900nm_motion_sweep.csv")
+        resolved, sources = resolve_shg_center(settings, (estimated,))
+        self.assertEqual(resolved.peak_center_nm, 450.0)
+        self.assertEqual(sources, ("wavelength_midpoint",))
+
+    def test_automatic_center_conflicts_allow_manual_override(self) -> None:
+        reference, _ = _synthetic_data()
+        settings = ShgSettings()
+        reference = replace(reference, acquisition_centers_nm=(515.0,))
+        sample = replace(reference, source_file="sample.csv", acquisition_centers_nm=(516.0,))
+        mixed = replace(reference, acquisition_centers_nm=(515.0, 516.0))
+        with self.assertRaisesRegex(ValueError, r"multiple acquisition centers.*515–516 nm"):
+            resolve_shg_center(settings, (mixed,))
+        with self.assertRaisesRegex(ValueError, r"different automatic peak centers.*sample.csv: 516 nm.*common center"):
+            resolve_shg_center(settings, (reference, sample))
+        self.assertEqual(
+            resolve_shg_center(settings, (mixed, sample), automatic=False), (settings, ("manual", "manual")),
+        )
+
     def test_tab_table_accepts_measured_value_and_position_error_headers(self) -> None:
         content = (
             "sweep_axis\ttarget_value\tmeasured_value\tposition_error\tvalue_unit\t"
@@ -77,6 +151,75 @@ class ShgLoaderTests(unittest.TestCase):
 
 
 class ShgProcessingTests(unittest.TestCase):
+    def test_clipped_sidebands_use_measured_points_at_450_nm(self) -> None:
+        data, expected_area = _synthetic_data()
+        wavelength = data.wavelength_nm - 65.0
+        recorded = (wavelength >= 443.0) & (wavelength <= 456.0)
+        data = replace(data, wavelength_nm=wavelength[recorded], spectra=data.spectra[:, recorded])
+        settings = ShgSettings(
+            peak_center_nm=450.0, gate_min_nm=448.0, gate_max_nm=452.0,
+            left_min_nm=442.0, left_max_nm=447.0, right_min_nm=453.0, right_max_nm=458.0,
+            background_method="local_quadratic",
+        )
+
+        result = process_shg_sweep(data, settings)
+
+        self.assertEqual(result.settings, settings)
+        np.testing.assert_allclose(result.integrated_area, expected_area, rtol=0.02, atol=0.1)
+        sidebands = result.sideband_usage
+        self.assertTrue(sidebands.clipped)
+        self.assertEqual(sidebands.left.range_nm, (443.0, 447.0))
+        self.assertEqual(sidebands.left.points, 81)
+        self.assertEqual(sidebands.right.range_nm, (453.0, 456.0))
+        self.assertEqual(sidebands.right.points, 61)
+        self.assertIn("limited to the recorded range", sidebands.describe())
+
+    def test_incomplete_gate_and_insufficient_sidebands_explain_adjustments(self) -> None:
+        data, _ = _synthetic_data()
+        wavelength = data.wavelength_nm - 65.0
+        recorded = (wavelength >= 446.0) & (wavelength <= 452.5)
+        data = replace(data, wavelength_nm=wavelength[recorded], spectra=data.spectra[:, recorded])
+        settings = ShgSettings(
+            peak_center_nm=450.0, gate_min_nm=448.0, gate_max_nm=452.0,
+            left_min_nm=443.0, left_max_nm=447.0, right_min_nm=453.0, right_max_nm=457.0,
+        )
+        with self.assertRaisesRegex(ValueError, r"446–452.5 nm.*right sideband 453–457 nm has 0.*gap or width"):
+            process_shg_sweep(data, settings)
+        with self.assertRaisesRegex(ValueError, r"peak gate 448–453 nm.*446–452.5 nm.*peak center and ± half-range"):
+            process_shg_sweep(data, replace(settings, gate_max_nm=453.0))
+
+        sparse = np.isin(wavelength, [445.0, 447.0, 448.0, 450.0, 452.0, 456.0])
+        full_data, _ = _synthetic_data()
+        sparse_data = replace(full_data, wavelength_nm=wavelength[sparse], spectra=full_data.spectra[:, sparse])
+        with self.assertRaisesRegex(ValueError, r"at least four.*left sideband 443–447 nm has 2.*right sideband 453–457 nm has 1"):
+            process_shg_sweep(sparse_data, settings)
+
+    def test_none_integrates_gate_only_and_leaves_missing_noise_unestimated(self) -> None:
+        data, _ = _synthetic_data()
+        wavelength = data.wavelength_nm - 65.0
+        recorded = (wavelength >= 448.0) & (wavelength <= 452.0)
+        data = replace(data, wavelength_nm=wavelength[recorded], spectra=data.spectra[:, recorded])
+        settings = ShgSettings(
+            peak_center_nm=450.0, gate_min_nm=448.0, gate_max_nm=452.0,
+            background_method="none", remove_cosmic_rays=False,
+        )
+
+        result = process_shg_sweep(data, settings)
+
+        self.assertIsNone(result.sideband_usage)
+        np.testing.assert_allclose(result.integrated_area, np.trapezoid(data.spectra, data.wavelength_nm, axis=1))
+        self.assertTrue(np.isnan(result.baseline_rms).all())
+        self.assertTrue(np.isnan(result.area_uncertainty).all())
+
+    def test_row_missing_one_sideband_is_flagged(self) -> None:
+        data, _ = _synthetic_data()
+        data.spectra[0, data.wavelength_nm <= 512] = np.nan
+        result = process_shg_sweep(data, ShgSettings(remove_cosmic_rays=False))
+
+        self.assertIn("INSUFFICIENT_SIDEBAND_POINTS", result.quality_flags[0])
+        self.assertFalse(result.included[0])
+        self.assertTrue(result.included[1])
+
     def test_local_methods_ignore_previously_loaded_external_background(self) -> None:
         from core import shg
         data, _ = _synthetic_data()
@@ -201,6 +344,17 @@ class ShgProcessingTests(unittest.TestCase):
         self.assertTrue(np.allclose(result.integrated_area, expected_area, rtol=0.02, atol=0.1))
         self.assertEqual(result.background_file, "background.csv")
 
+        overlap = (wavelength >= 510.0) & (wavelength <= 520.0)
+        limited_reference = replace(background,
+            wavelength_nm=wavelength[overlap], spectra=background.spectra[:, overlap],
+        )
+        result = process_shg_sweep(external_data, ShgSettings(background_method="external"),
+                                   background=limited_reference)
+        self.assertTrue(result.sideband_usage.clipped)
+        self.assertEqual(result.sideband_usage.left.range_nm, (510.0, 512.0))
+        self.assertEqual(result.sideband_usage.right.range_nm, (518.0, 520.0))
+        np.testing.assert_allclose(result.integrated_area, expected_area, rtol=0.02, atol=0.1)
+
     def test_export_is_sorted_by_measured_angle_and_includes_settings(self) -> None:
         data, _expected_area = _synthetic_data()
         settings = ShgSettings(background_method="local_quadratic")
@@ -221,6 +375,7 @@ class ShgProcessingTests(unittest.TestCase):
             self.assertIn('"integration_source": "cosmic_cleaned_background_subtracted_spectrum"', settings_text)
             self.assertIn('"cosmic_threshold_mad": 8.0', settings_text)
             self.assertIn('"integration_half_range_nm": 2.0', settings_text)
+            self.assertIn('"sideband_candidates": {', settings_text)
 
 
 if __name__ == "__main__":

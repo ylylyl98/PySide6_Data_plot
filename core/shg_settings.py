@@ -27,6 +27,16 @@ class ShgSettings:
     angle_offset_deg: float = 0.0
     angle_wrap_deg: float | None = None
     include_failed_rows: bool = False
+    automatic_center: bool = False
+
+    def integration_controls(self) -> tuple[float, float, float, float]:
+        """Return the center, half-range, gap and width for symmetric-window controls."""
+        return (
+            self.peak_center_nm,
+            (self.gate_max_nm - self.gate_min_nm) / 2,
+            self.gate_min_nm - self.left_max_nm,
+            self.left_max_nm - self.left_min_nm,
+        )
 
     def to_dict(self) -> dict[str, object]:
         payload = asdict(self)

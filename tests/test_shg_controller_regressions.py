@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from PySide6.QtWidgets import QApplication, QListWidget, QComboBox
 from PySide6.QtCore import Qt
 
+from core.shg_settings import ShgSettings
 from ui_qt.common import LoadedState
-from ui_qt.controllers_shg import ShgController
+from ui_qt.controllers_shg import ShgController, _ShgWorker
+from ui_qt.main_window import MainWindow
 
 
 class _ShgOwner:
@@ -44,6 +48,42 @@ class _Enabled:
 
 
 class ShgControllerRegressionTests(unittest.TestCase):
+    def test_widgets_load_and_reprocess_use_automatic_or_manual_center(self) -> None:
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "900nm_450nmc_motion_sweep.csv"
+            path.write_text(
+                "measured_value,444,445,447,448,450,452,453,455,456\n"
+                "0,1,1,1,1,4,1,1,1,1\n", encoding="utf-8",
+            )
+            options = SimpleNamespace(
+                mode="SHG Processing", folder=folder, selected_files=[path.name], baseline_files=[],
+                shg_compare=False, shg_settings=ShgSettings(automatic_center=True), shg_fit_settings=None,
+            )
+            owner = SimpleNamespace(_provenance_records_for_load=lambda _options: ())
+            loaded = MainWindow._load_task_data(
+                owner, options, progress=None, log=SimpleNamespace(emit=lambda *_args: None),
+            )
+
+        self.assertEqual(loaded.shg_result.center_metadata(), {"value_nm": 450.0, "source": "filename"})
+        self.assertTrue(loaded.shg_result.sideband_usage.clipped)
+        controller = ShgController(SimpleNamespace(_load_lifecycle_generation=0))
+        self.assertEqual(controller._shg_processed_for_request(loaded, options.shg_settings, False),
+                         (loaded.shg_result, None))
+
+        manual = ShgSettings(
+            peak_center_nm=451.0, gate_min_nm=449.0, gate_max_nm=453.0,
+            left_min_nm=444.0, left_max_nm=448.0, right_min_nm=454.0, right_max_nm=458.0,
+        )
+        worker = _ShgWorker((
+            loaded.shg_data, None, manual, loaded.shg_fit_settings, None, None, False,
+        ))
+        results, errors = [], []
+        worker.signals.result.connect(results.append)
+        worker.signals.error.connect(errors.append)
+        worker.run()
+        self.assertEqual(errors, [])
+        self.assertEqual(results[0][0].center_metadata(), {"value_nm": 451.0, "source": "manual"})
+
     def test_source_filter_uses_cached_status_and_preserves_hidden_selection(self) -> None:
         QApplication.instance() or QApplication([])
 

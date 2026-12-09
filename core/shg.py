@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -22,6 +22,12 @@ _MEASURED_ANGLE_COLUMNS = (
     "measured angle",
     "measured_angle",
 )
+_ACQUISITION_CENTER_COLUMNS = (
+    "center_nm",
+    "center_wavelength_nm",
+    "wavelength_center_nm",
+    "spectrometer_center_nm",
+)
 
 
 def _norm_column(value: object) -> str:
@@ -37,6 +43,30 @@ def _find_column(columns: Sequence[str], candidates: Sequence[str]) -> str | Non
             if value == wanted:
                 return column
     return None
+
+
+def _rotation_readbacks(columns: Sequence[str]) -> dict[str, str]:
+    return {axis: column for axis in ("rot1", "rot2")
+            if (column := _find_column(columns, [f"{axis}_actual"])) is not None}
+
+
+def _motion_sweep_axis(frame: pd.DataFrame, columns: Sequence[str], readbacks: dict[str, str],
+                       sweep_col: str | None) -> str:
+    if len(readbacks) == 1:
+        return next(iter(readbacks))
+    if sweep_col is not None:
+        axes = set(frame[sweep_col].dropna().astype(str).str.strip().str.lower())
+        if len(axes) == 1 and axes <= readbacks.keys():
+            return axes.pop()
+    varying = []
+    for axis in readbacks:
+        requested = _find_column(columns, [f"{axis}_requested"])
+        if requested and pd.to_numeric(frame[requested], errors="coerce").nunique() > 1:
+            varying.append(axis)
+    if len(varying) == 1:
+        return varying[0]
+    raise ValueError("SHG CSV contains both Rot1 and Rot2 readbacks. Select a single-axis "
+                     "sweep or identify its rotation in the sweep_axis column.")
 
 
 def _numeric_header(value: object) -> float | None:
@@ -74,6 +104,31 @@ class ShgSweepData:
     source_rows: np.ndarray
     detected_columns: dict[str, str]
     angle_unit: tuple[str, ...] = ()
+    acquisition_centers_nm: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
+class ShgSidebandCoverage:
+    range_nm: tuple[float, float]
+    points: int
+
+
+@dataclass(frozen=True)
+class ShgSidebandUsage:
+    """Candidate measured samples before row-specific masking and sigma clipping."""
+
+    left: ShgSidebandCoverage
+    right: ShgSidebandCoverage
+    clipped: bool
+
+    def describe(self) -> str:
+        left, right = self.left, self.right
+        note = " (limited to the recorded range)" if self.clipped else ""
+        return (
+            f"Measured background sideband candidates{note}: "
+            f"left {left.range_nm[0]:g}–{left.range_nm[1]:g} nm ({left.points} points), "
+            f"right {right.range_nm[0]:g}–{right.range_nm[1]:g} nm ({right.points} points)."
+        )
 
 
 @dataclass(frozen=True)
@@ -97,6 +152,23 @@ class ShgProcessResult:
     included: np.ndarray
     quality_flags: tuple[str, ...]
     background_file: str | None = None
+    sideband_usage: ShgSidebandUsage | None = None
+    center_source: str = "manual"
+
+    def sideband_metadata(self) -> dict[str, object] | None:
+        return asdict(self.sideband_usage) if self.sideband_usage is not None else None
+
+    def center_metadata(self) -> dict[str, object]:
+        return {"value_nm": self.settings.peak_center_nm, "source": self.center_source}
+
+    def center_description(self) -> str:
+        labels = {
+            "csv": "acquisition CSV",
+            "filename": "filename",
+            "wavelength_midpoint": "estimated from the measured wavelength midpoint",
+            "manual": "manual",
+        }
+        return f"Peak center {self.settings.peak_center_nm:g} nm ({labels[self.center_source]})."
 
 
 def inspect_shg_csv(folder: str, file_name: str) -> bool:
@@ -110,7 +182,7 @@ def inspect_shg_csv(folder: str, file_name: str) -> bool:
     columns = [str(column).strip() for column in frame.columns]
     measured = _find_column(columns, _MEASURED_ANGLE_COLUMNS)
     wavelengths = [_numeric_header(column) for column in columns]
-    return measured is not None and sum(value is not None for value in wavelengths) >= 3
+    return (measured is not None or bool(_rotation_readbacks(columns))) and sum(value is not None for value in wavelengths) >= 3
 
 
 def _signature(folder: str, file_name: str) -> tuple[int, int]:
@@ -159,17 +231,27 @@ def _load_shg_sweep_cached(
     columns = list(frame.columns)
 
     measured_col = _find_column(columns, _MEASURED_ANGLE_COLUMNS)
-    if measured_col is None:
-        raise ValueError(
-            f"SHG CSV {file_name!r} is missing a measured angle column "
-            "('measured_value', 'measured position', or 'measured angle')."
-        )
     target_col = _find_column(columns, ["target_value", "target value", "target_val", "target angle"])
     sweep_col = _find_column(columns, ["sweep_axis", "sweep axis", "sweep_ax"])
+    motor = ""
+    if measured_col is None:
+        readbacks = _rotation_readbacks(columns)
+        if not readbacks:
+            raise ValueError(f"SHG CSV {file_name!r} is missing a measured angle column "
+                             "(rot1_actual, rot2_actual, measured_value, measured position, or measured angle).")
+        motor = _motion_sweep_axis(frame, columns, readbacks, sweep_col)
+        measured_col = readbacks[motor]
+        target_col = _find_column(columns, [f"{motor}_requested"])
     move_ok_col = _find_column(columns, ["move_ok", "move ok"])
     acquisition_ok_col = _find_column(columns, ["acquisition_ok", "acquisition ok", "acquisition"])
-    move_error_col = _infer_move_error(frame, columns, target_col, measured_col)
+    move_error_col = (_find_column(columns, [f"{motor}_error", "move_error", "position_error", "angle_error"])
+                      if motor else _infer_move_error(frame, columns, target_col, measured_col))
     unit_col = _find_column(columns, ["value_unit", "value unit", "angle_unit", "position_unit", "unit"])
+    center_col = _find_column(columns, _ACQUISITION_CENTER_COLUMNS)
+    centers = ()
+    if center_col is not None:
+        values = pd.to_numeric(frame[center_col], errors="coerce").to_numpy(dtype=float)
+        centers = tuple(float(value) for value in np.unique(values[np.isfinite(values) & (values > 0)]))
     if unit_col is None:
         measured_index = columns.index(measured_col)
         for column in columns[measured_index + 1 : measured_index + 5]:
@@ -228,8 +310,8 @@ def _load_shg_sweep_cached(
 
     sweep_axis = (
         tuple(str(value).strip() for value in frame[sweep_col].fillna(""))
-        if sweep_col is not None
-        else tuple("" for _ in range(frame.shape[0]))
+        if sweep_col is not None and not motor
+        else (motor,) * len(frame)
     )
     detected = {
         "measured_angle": measured_col,
@@ -240,6 +322,8 @@ def _load_shg_sweep_cached(
         "acquisition_ok": acquisition_ok_col or "",
         "angle_unit": unit_col or "",
     }
+    if center_col is not None:
+        detected["acquisition_center"] = center_col
     return ShgSweepData(
         source_file=Path(file_name).name,
         wavelength_nm=wavelength,
@@ -255,8 +339,9 @@ def _load_shg_sweep_cached(
         angle_unit=(
             tuple(str(value).strip() for value in frame[unit_col].fillna(""))
             if unit_col is not None
-            else tuple("" for _ in range(frame.shape[0]))
+            else ("deg" if motor else "",) * len(frame)
         ),
+        acquisition_centers_nm=centers,
     )
 
 
@@ -275,12 +360,71 @@ def load_shg_sweep_csv(folder: str, file_name: str) -> ShgSweepData:
         source_rows=np.asarray(data.source_rows, int).copy(),
         detected_columns=dict(data.detected_columns),
         angle_unit=tuple(data.angle_unit),
+        acquisition_centers_nm=data.acquisition_centers_nm,
     )
 
 
-def _robust_fit(design: np.ndarray, values: np.ndarray, sigma_clip: float) -> tuple[np.ndarray, np.ndarray]:
+def resolve_shg_center(
+    settings: ShgSettings, measurements: Sequence[ShgSweepData], *, automatic: bool = True
+) -> tuple[ShgSettings, tuple[str, ...]]:
+    """Resolve a shared integration center and translate every window by the same amount."""
+    if not automatic:
+        return settings, ("manual",) * len(measurements)
+
+    from core.drr_sources import extract_wavelength_center_nm
+
+    centers: list[float] = []
+    sources: list[str] = []
+    for measurement in measurements:
+        values = measurement.acquisition_centers_nm
+        name = Path(measurement.source_file).name
+        if values:
+            if not np.allclose(values, values[0], rtol=0, atol=1e-6):
+                raise ValueError(
+                    f"SHG CSV {name!r} records multiple acquisition centers "
+                    f"({min(values):g}–{max(values):g} nm). Turn off automatic peak center "
+                    "and enter one center, or use a file recorded at one center."
+                )
+            centers.append(values[0])
+            sources.append("csv")
+        elif (center := extract_wavelength_center_nm(name)) is not None:
+            centers.append(center)
+            sources.append("filename")
+        else:
+            low, high = np.nanmin(measurement.wavelength_nm), np.nanmax(measurement.wavelength_nm)
+            centers.append(float((low + high) / 2))
+            sources.append("wavelength_midpoint")
+
+    if not centers:
+        raise ValueError("Select an SHG measurement before resolving the peak center.")
+    if not np.allclose(centers, centers[0], rtol=0, atol=1e-6):
+        details = ", ".join(
+            f"{Path(measurement.source_file).name}: {center:g} nm"
+            for measurement, center in zip(measurements, centers)
+        )
+        raise ValueError(
+            f"SHG comparison files have different automatic peak centers ({details}). "
+            "Turn off automatic peak center and enter a common center for both files."
+        )
+    center = centers[0]
+    shift = center - settings.peak_center_nm
+    return replace(
+        settings, peak_center_nm=center,
+        gate_min_nm=settings.gate_min_nm + shift, gate_max_nm=settings.gate_max_nm + shift,
+        left_min_nm=settings.left_min_nm + shift, left_max_nm=settings.left_max_nm + shift,
+        right_min_nm=settings.right_min_nm + shift, right_max_nm=settings.right_max_nm + shift,
+    ), tuple(sources)
+
+
+def _has_sideband_points(keep: np.ndarray, left: np.ndarray) -> bool:
+    return np.count_nonzero(keep) >= 4 and bool(np.any(keep & left) and np.any(keep & ~left))
+
+
+def _robust_fit(
+    design: np.ndarray, values: np.ndarray, sigma_clip: float, left: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     finite = np.all(np.isfinite(design), axis=1) & np.isfinite(values)
-    if np.count_nonzero(finite) < design.shape[1] + 1:
+    if not _has_sideband_points(finite, left):
         raise ValueError("insufficient finite sideband points")
     keep = finite.copy()
     coefficients = np.zeros(design.shape[1], dtype=float)
@@ -294,7 +438,7 @@ def _robust_fit(design: np.ndarray, values: np.ndarray, sigma_clip: float) -> tu
         if not np.isfinite(sigma) or sigma <= 0:
             break
         new_keep = finite & (np.abs(residual - np.nanmedian(residual[keep])) <= max(1.0, sigma_clip) * sigma)
-        if np.count_nonzero(new_keep) < design.shape[1] + 1 or np.array_equal(new_keep, keep):
+        if not _has_sideband_points(new_keep, left) or np.array_equal(new_keep, keep):
             break
         keep = new_keep
     coefficients, *_ = np.linalg.lstsq(design[keep], values[keep], rcond=None)
@@ -429,20 +573,22 @@ def _trapezoid_weights(x: np.ndarray) -> np.ndarray:
 
 
 def _validate_settings(settings: ShgSettings, wavelength: np.ndarray) -> None:
-    if not (
+    if settings.background_method not in {"local_linear", "local_quadratic", "external", "none"}:
+        raise ValueError(f"Unknown SHG background method: {settings.background_method}")
+    low, high = float(np.nanmin(wavelength)), float(np.nanmax(wavelength))
+    if not low <= settings.gate_min_nm < settings.gate_max_nm <= high:
+        raise ValueError(
+            f"SHG peak gate {settings.gate_min_nm:g}–{settings.gate_max_nm:g} nm must fit "
+            f"inside the measured wavelength range {low:g}–{high:g} nm. "
+            "Check the peak center and ± half-range."
+        )
+    if settings.background_method != "none" and not (
         settings.left_min_nm < settings.left_max_nm <= settings.gate_min_nm
         < settings.gate_max_nm <= settings.right_min_nm < settings.right_max_nm
     ):
         raise ValueError(
             "SHG regions must be ordered: left sideband <= peak gate <= right sideband, without overlap."
         )
-    if settings.left_min_nm < float(np.nanmin(wavelength)) or settings.right_max_nm > float(np.nanmax(wavelength)):
-        raise ValueError(
-            f"SHG sidebands {settings.left_min_nm:g}-{settings.right_max_nm:g} nm exceed the "
-            f"available wavelength range {float(np.nanmin(wavelength)):.6g}-{float(np.nanmax(wavelength)):.6g} nm."
-        )
-    if settings.background_method not in {"local_linear", "local_quadratic", "external", "none"}:
-        raise ValueError(f"Unknown SHG background method: {settings.background_method}")
     if settings.cosmic_threshold_mad <= 0:
         raise ValueError("SHG cosmic-ray threshold must be positive.")
     if settings.cosmic_window_points < 3 or settings.cosmic_window_points % 2 == 0:
@@ -456,6 +602,7 @@ def process_shg_sweep(
     settings: ShgSettings,
     *,
     background: ShgSweepData | None = None,
+    center_source: str = "manual",
 ) -> ShgProcessResult:
     wavelength = np.asarray(data.wavelength_nm, float).ravel()
     spectra = np.asarray(data.spectra, float)
@@ -480,16 +627,15 @@ def process_shg_sweep(
     cosmic_pixels_removed = np.count_nonzero(cosmic_ray_mask, axis=1).astype(int)
 
     gate_mask = (wavelength >= settings.gate_min_nm) & (wavelength <= settings.gate_max_nm)
-    sideband = (
-        ((wavelength >= settings.left_min_nm) & (wavelength <= settings.left_max_nm))
-        | ((wavelength >= settings.right_min_nm) & (wavelength <= settings.right_max_nm))
-    ) & ~gate_mask
-    if np.count_nonzero(sideband) < 4:
-        raise ValueError("SHG background fit needs at least four wavelength points across the two sidebands.")
     if np.count_nonzero(gate_mask) < 2:
-        raise ValueError("SHG peak gate needs at least two wavelength points.")
+        raise ValueError(
+            f"SHG peak gate {settings.gate_min_nm:g}–{settings.gate_max_nm:g} nm needs at least two "
+            f"measured wavelength points. Check the peak center and ± half-range against the "
+            f"measured range {wavelength[0]:g}–{wavelength[-1]:g} nm."
+        )
 
     background_reference: np.ndarray | None = None
+    usable_min, usable_max = float(wavelength[0]), float(wavelength[-1])
     if background is not None and settings.background_method == "external":
         background_spectra = np.asarray(background.spectra, float)
         background_angles = np.asarray(background.measured_angle_deg, float)
@@ -503,12 +649,44 @@ def process_shg_sweep(
         finite = np.isfinite(background.wavelength_nm) & np.isfinite(reference)
         if np.count_nonzero(finite) < 2:
             raise ValueError("External SHG background has insufficient finite spectral data.")
+        background_wave = np.asarray(background.wavelength_nm, float)[finite]
+        if settings.gate_min_nm < background_wave[0] or settings.gate_max_nm > background_wave[-1]:
+            raise ValueError(
+                f"SHG peak gate {settings.gate_min_nm:g}–{settings.gate_max_nm:g} nm must fit inside "
+                f"the external background wavelength range {background_wave[0]:g}–{background_wave[-1]:g} nm. "
+                "Choose a background that covers the peak gate or adjust the peak center and ± half-range."
+            )
+        usable_min = max(usable_min, background_wave[0])
+        usable_max = min(usable_max, background_wave[-1])
         background_reference = np.interp(
             wavelength,
-            np.asarray(background.wavelength_nm, float)[finite],
+            background_wave,
             reference[finite],
             left=np.nan,
             right=np.nan,
+        )
+
+    usable = (wavelength >= usable_min) & (wavelength <= usable_max) & ~gate_mask
+    left = usable & (wavelength >= settings.left_min_nm) & (wavelength <= settings.left_max_nm)
+    right = usable & (wavelength >= settings.right_min_nm) & (wavelength <= settings.right_max_nm)
+    sideband = left | right
+    sideband_usage = None
+    if settings.background_method != "none":
+        left_wave, right_wave = wavelength[left], wavelength[right]
+        if not _has_sideband_points(sideband, left):
+            range_label = "measurement/background overlap" if background_reference is not None else "measured wavelength range"
+            raise ValueError(
+                f"SHG background fit needs at least four wavelength points across both sidebands, "
+                f"with points on each side. Within the {range_label} "
+                f"{usable_min:g}–{usable_max:g} nm, the left sideband "
+                f"{settings.left_min_nm:g}–{settings.left_max_nm:g} nm has {left_wave.size} points and the right "
+                f"sideband {settings.right_min_nm:g}–{settings.right_max_nm:g} nm has {right_wave.size}. "
+                "Adjust the sideband gap or width, or use a measurement with a wider wavelength range."
+            )
+        sideband_usage = ShgSidebandUsage(
+            left=ShgSidebandCoverage((float(left_wave[0]), float(left_wave[-1])), int(left_wave.size)),
+            right=ShgSidebandCoverage((float(right_wave[0]), float(right_wave[-1])), int(right_wave.size)),
+            clipped=settings.left_min_nm < usable_min or settings.right_max_nm > usable_max,
         )
 
     count = spectra.shape[0]
@@ -525,6 +703,15 @@ def process_shg_sweep(
     included = np.zeros(count, dtype=bool)
     quality: list[str] = []
     x_centered = wavelength - settings.peak_center_nm
+    design = None
+    if settings.background_method != "none":
+        columns = [np.ones(wavelength.size), x_centered]
+        if settings.background_method == "local_quadratic":
+            columns.append(x_centered**2)
+        if background_reference is not None:
+            columns.insert(0, background_reference)
+        design = np.column_stack(columns)
+    side_indices = np.flatnonzero(sideband)
 
     for row_index in range(count):
         row = cleaned_spectra[row_index]
@@ -542,41 +729,24 @@ def process_shg_sweep(
         if cosmic_pixels_removed[row_index] > max(5, int(np.ceil(0.01 * wavelength.size))):
             flags.append("COSMIC_RAY_HEAVY")
         try:
-            if settings.background_method == "none":
+            if design is None:
                 row_baseline = np.zeros(wavelength.size, dtype=float)
                 keep = sideband & np.isfinite(row)
-            elif settings.background_method == "local_linear":
-                design = np.column_stack((np.ones(wavelength.size), x_centered))
-                coefficients, keep_local = _robust_fit(
-                    design[sideband], row[sideband], settings.sigma_clip
-                )
-                row_baseline = design @ coefficients
-                side_indices = np.flatnonzero(sideband)
-                keep = np.zeros(wavelength.size, dtype=bool)
-                keep[side_indices[keep_local]] = True
-            elif settings.background_method == "local_quadratic":
-                design = np.column_stack((np.ones(wavelength.size), x_centered, x_centered**2))
-                coefficients, keep_local = _robust_fit(
-                    design[sideband], row[sideband], settings.sigma_clip
-                )
-                row_baseline = design @ coefficients
-                side_indices = np.flatnonzero(sideband)
-                keep = np.zeros(wavelength.size, dtype=bool)
-                keep[side_indices[keep_local]] = True
             else:
-                assert background_reference is not None
-                design = np.column_stack((background_reference, np.ones(wavelength.size), x_centered))
-                coefficients, keep_local = _robust_fit(
-                    design[sideband], row[sideband], settings.sigma_clip
-                )
+                try:
+                    coefficients, keep_local = _robust_fit(
+                        design[sideband], row[sideband], settings.sigma_clip, left[sideband]
+                    )
+                except ValueError:
+                    flags.append("INSUFFICIENT_SIDEBAND_POINTS")
+                    raise
                 row_baseline = design @ coefficients
-                side_indices = np.flatnonzero(sideband)
                 keep = np.zeros(wavelength.size, dtype=bool)
                 keep[side_indices[keep_local]] = True
             baseline[row_index] = row_baseline
             corrected[row_index] = row - row_baseline
             residual = corrected[row_index, keep]
-            if residual.size:
+            if _has_sideband_points(keep, left):
                 rms[row_index] = float(np.sqrt(np.nanmean(residual**2)))
             local_coefficients = np.polyfit(
                 x_centered[gate_mask], row_baseline[gate_mask], deg=1
@@ -637,4 +807,6 @@ def process_shg_sweep(
             if background is not None and settings.background_method == "external"
             else None
         ),
+        sideband_usage=sideband_usage,
+        center_source=center_source,
     )

@@ -1613,6 +1613,8 @@ def export_shg_results(
         ],
         "acquisition_rows": int(data.spectra.shape[0]),
         "included_rows": int(np.count_nonzero(result.included)),
+        "sideband_candidates": result.sideband_metadata(),
+        "peak_center": result.center_metadata(),
         "integration_source": settings.to_dict()["integration_source"],
         "cosmic_pixels_removed": int(np.sum(result.cosmic_pixels_removed)),
         "cosmic_affected_rows": int(np.count_nonzero(result.cosmic_pixels_removed)),

@@ -60,7 +60,7 @@ PL、DRR 和 Compare 使用以下流程：
 | Compare | `Processed Data/Compare/` | 各通道 DAT/PNG/元数据及 VP 结果 |
 | MCD | `Processed Data/MCD/<analysis package>/` | 图谱 DAT/PNG/元数据、MCD(B) CSV/PNG、诊断、设置 |
 | MCD Peak Shift | `Processed Data/MCD Peak Shift/<source>_PeakShift/` | 稳定命名的分析 CSV 和元数据旁文件 |
-| SHG | `Processed Data/SHG/<analysis package>/` | 包含角度结果与所有角度光谱的 `shg.xlsx`、`analysis_settings.json` |
+| SHG | `Processed Data/SHG/<analysis package>/` | 直角坐标图和极坐标图 PNG、包含角度结果与所有角度光谱的 `shg.xlsx`、`analysis_settings.json` |
 | Power Dependence | `Processed Data/Power Dependence/<package>/` | KK/KKp/VP DAT、PNG、元数据 |
 
 MCD 使用 `<source>_MCD/` 源文件目录，能量和宽度标识（如 `E1.65000eV_W5meV`）用于目录内的文件名。原生 MCD Peak Shift 使用 `<source>_PeakShift/`；文件名包含通道、峰定位能量、扫描方向、跟踪方法、光谱来源、结果类型及短身份哈希。峰位置按 eV 保留六位小数，局部拟合使用定位中心而非拟合模型中心。同一身份重复保存更新原 CSV/元数据，不同中心、方法或结果类型分别保留；时间戳写入元数据，已有时间戳文件及历史条目保留。自选输出目录名为 `MCD Peak Shift` 时直接使用，为 `Processed Data` 时补 `MCD Peak Shift`，其他目录补 `Processed Data/MCD Peak Shift`。长源文件名截短并附哈希；同名但来源路径不同的文件使用独立目录。
@@ -69,7 +69,7 @@ SHG 单文件分析使用有长度限制的名称 `single_<short-source>_515nm_<
 
 ### SHG 工作簿与设置
 
-SHG 默认导出 `shg.xlsx` 和 `analysis_settings.json`。工作簿首先打开 `Overview`，显著标明 Reference A 与 Sample B（或单次测量）的独立文件名与完整路径，并列出背景来源、处理窗口、导出时间和工作表说明。即使单独复制工作簿，仍能识别所比较的文件；长路径会在概览中换行。可选 CSV 副本包含相同来源信息的 `overview.csv`。
+SHG 默认导出直角坐标图（含残差）`shg_angular.png`、实测角度散点极图 `shg_polar.png`、工作簿 `shg.xlsx` 和设置 `analysis_settings.json`。两张图沿用对比视图所选的强度标度。工作簿首先打开 `Overview`，显著标明 Reference A 与 Sample B（或单次测量）的独立文件名与完整路径，并列出背景来源、处理窗口、导出时间和工作表说明。即使单独复制工作簿，仍能识别所比较的文件；长路径会在概览中换行。可选 CSV 副本包含相同来源信息的 `overview.csv`。
 
 `Plot` 为每个来源分别提供角度/强度/误差列组；`Fit` 保存各自实际拟合范围内的平滑模型曲线；`Summary` 保存拟合参数与扭角结果，或明确记录不可用状态；`Diagnostics` 保留逐次采集的完整结果与来源行。缺失值留空，不用零替代。可选 CSV 副本使用相同表格。
 
@@ -169,6 +169,6 @@ DRR PNG 标题按完整词测量并使用有界的逐字体缓存；长标识可
 
 成功保存后，状态栏报告完成，**Log** 记录输出路径，同时保留底部面板显示状态及科学分析文字。**Analysis results** 用于寻峰、拟合等科学结果。SHG 导出后显示精简的相对结果目录；悬停可看完整路径，也可用 **Open folder** / **Copy path**。导出凭据只列一次目录，再列文件名。
 
-SHG 的 **Save XLSX + settings** 写出上述工作簿和设置 JSON。可选 CSV 副本及全波段去宇宙射线光谱默认关闭，不会触发重新处理。工作簿含全部实测角度，在 Origin 导入后再选择角度列。
+SHG 的 **Save plots + XLSX** 写出上述两张图、工作簿和设置 JSON。可选 CSV 副本及全波段去宇宙射线光谱默认关闭，不会触发重新处理。工作簿含全部实测角度，在 Origin 导入后再选择角度列。
 
 Data Maintenance 将 **Move Exported Sources** 与经验证的成功导出关联。可选清理仅删除已验证的临时副本，保留原件；源文件或输出变化会使导出凭据失效。检查应使用临时目录中的合成数据。工作线程计时与测试范围见[开发与验证](development.md)，导出失败处理见[故障排查](troubleshooting.md)。

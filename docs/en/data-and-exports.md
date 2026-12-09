@@ -74,7 +74,7 @@ processed-result storage.
 | Compare | `Processed Data/Compare/` | channel DAT/PNG/metadata and VP results |
 | MCD | `Processed Data/MCD/<analysis package>/` | map DAT/PNG/metadata, MCD(B) CSV/PNG, diagnostics, settings |
 | MCD Peak Shift | `Processed Data/MCD Peak Shift/<source>_PeakShift/` | stable analysis CSV and metadata sidecar |
-| SHG | `Processed Data/SHG/<analysis package>/` | `shg.xlsx` with angular results and all-angle spectra, `analysis_settings.json` |
+| SHG | `Processed Data/SHG/<analysis package>/` | Cartesian and polar PNGs, `shg.xlsx` with angular results and all-angle spectra, `analysis_settings.json` |
 | Power Dependence | `Processed Data/Power Dependence/<package>/` | KK/KKp/VP DAT, PNG, metadata |
 
 MCD packages use `<source>_MCD/`; energy and width labels such as
@@ -95,7 +95,7 @@ paths use separate packages. SHG single analyses use bounded names such as
 is an eight-character source hash; repeated exports receive a numeric suffix.
 ### SHG workbook and settings
 
-SHG packages contain `shg.xlsx` and `analysis_settings.json` by default. The
+SHG packages contain `shg_angular.png` (Cartesian plot with residuals), `shg_polar.png` (measured points at their recorded angles), `shg.xlsx` and `analysis_settings.json` by default. Both PNGs use the selected comparison intensity scale. The
 workbook opens on `Overview`, which prominently identifies Reference A and
 Sample B (or the single measurement) with separate filenames and full source
 paths. It also lists background sources, processing windows, export time and a
@@ -317,7 +317,7 @@ results. SHG shows a compact relative results-folder path after exporting; hover
 for the full path, or use **Open folder** / **Copy path**. Receipts list the folder
 once and then the filenames.
 
-SHG's **Save XLSX + settings** writes the workbook and settings JSON described
+SHG's **Save plots + XLSX** writes both angular plots, the workbook and the settings JSON described
 above. Optional CSV copies and full-band cosmic-cleaned spectra are off by
 default and do not trigger reprocessing. Select angle columns after importing
 the workbook into Origin; export includes all measured angles.

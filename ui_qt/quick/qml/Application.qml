@@ -158,7 +158,11 @@ Controls.ApplicationWindow {
         }
         function onParameterUrlChanged() { Qt.callLater(window.reloadPages) }
         function onWorkspaceUrlChanged() { Qt.callLater(window.reloadPages) }
-        function onWorkflowBridgeChanged() { Qt.callLater(window.reloadPages) }
+        function onWorkflowBridgeChanged() {
+            if (catalogLoader.item && catalogLoader.item.visible && catalogLoader.item.shgSelection)
+                catalogLoader.item.reject()
+            Qt.callLater(window.reloadPages)
+        }
         function onFileDialogRequested(purpose, multiple) { window.chooseFiles(purpose, multiple) }
         function onPptActivateRequested() {
             if (window.visibility === Window.Minimized) window.showNormal()
@@ -175,8 +179,12 @@ Controls.ApplicationWindow {
             deckCraftPngDialog.open()
         }
         function onSourceCatalogRequested() {
+            let picker = window.appBridge.snapshot.workflow === "shg"
+                       ? window.appBridge.workflowBridge.sourcePicker : window.appBridge.sourceCatalogBridge
             if (!catalogLoader.item)
-                catalogLoader.setSource(Qt.resolvedUrl("SourceCatalog.qml"), {bridge: window.appBridge.sourceCatalogBridge, colors: window.colors})
+                catalogLoader.setSource(Qt.resolvedUrl("SourceCatalog.qml"), {bridge: picker, colors: window.colors})
+            else
+                catalogLoader.item.bridge = picker
             if (catalogLoader.item) catalogLoader.item.open()
         }
         function onBackgroundDialogRequested() {

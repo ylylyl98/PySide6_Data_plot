@@ -169,7 +169,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         feature = next(item for item in FEATURES if item.key == self._workflow)
         available = self._workflow in {"pl", "drr"}
         state = dict(title=feature.description, workspaceTitle=feature.description, workflow=self._workflow,
-                    exportLabel={"shg": "Save XLSX + settings", "mcd": "Save MCD package", "mcd_peak_shift": "Save peak CSV + metadata"}.get(self._workflow, "Save PNG + DAT"),
+                    exportLabel={"shg": "Save plots + XLSX", "mcd": "Save MCD package", "mcd_peak_shift": "Save peak CSV + metadata"}.get(self._workflow, "Save PNG + DAT"),
                     pngExportSupported=available, pngLayout=self._pl_values["pngLayout"], pngWidth=self._pl_values["pngWidth"],
                     sourcePath=self._folder, recentFolders=list(self._recent_folders), status=self._status, busy=self._busy,
                     sourceFolderUrl=QUrl.fromLocalFile(self._folder).toString() if self._folder else "",
@@ -738,6 +738,9 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
 
     def _child_file_dialog(self, key, purpose, multiple):
         if key == self._workflow and not self._closed:
+            if key == "shg" and self._workflow_bridges[key].openSourcePicker(purpose):
+                self.sourceCatalogRequested.emit()
+                return
             if key == "megasweep" and purpose in {"sources", "select-files"}:
                 child = self._workflow_bridges[key]
                 state = child.snapshot

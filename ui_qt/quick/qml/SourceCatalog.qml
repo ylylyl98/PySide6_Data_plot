@@ -10,6 +10,7 @@ Basic.Dialog {
     readonly property var state: bridge.snapshot
     readonly property bool backgroundSelection: state.backgroundSelection === true
     readonly property bool compareSelection: state.workflow === "cmp"
+    readonly property bool shgSelection: state.workflow === "shg"
     readonly property string workflowLabel: compareSelection ? "Compare" : String(state.workflow).toUpperCase()
     property bool reopenPositionPending: false
     property string reopenFile: ""
@@ -45,7 +46,7 @@ Basic.Dialog {
     onClosed: cancelReopenPosition()
     Timer { id: reopenTimer; interval: 0; onTriggered: dialog.restoreReopenPosition() }
     objectName: "quick_source_catalog"
-    title: backgroundSelection ? state.selectionTitle : state.savedOnly ? "Saved " + workflowLabel + " results" : "Choose " + workflowLabel + " measurements"
+    title: backgroundSelection || shgSelection ? state.selectionTitle : state.savedOnly ? "Saved " + workflowLabel + " results" : "Choose " + workflowLabel + " measurements"
     modal: true
     focus: true
     closePolicy: Basic.Popup.CloseOnEscape
@@ -98,7 +99,7 @@ Basic.Dialog {
         Basic.Label { Layout.fillWidth: true; text: (dialog.state.workflow === "megasweep" && !dialog.backgroundSelection) ? dialog.state.scanFolder : dialog.state.folder; color: dialog.colors.muted; elide: Text.ElideMiddle }
         RowLayout {
             Layout.fillWidth: true
-            Basic.TextField { objectName: "source_catalog_search"; Layout.fillWidth: true; placeholderText: dialog.backgroundSelection ? "Search reference filename / folder…" : dialog.compareSelection ? "Search filename / measurement group / channel…" : "Search filename / gate range / conditions…"; text: dialog.state.query; onTextEdited: dialog.bridge.setParameter("query",text) }
+            Basic.TextField { objectName: "source_catalog_search"; Layout.fillWidth: true; placeholderText: dialog.backgroundSelection ? "Search reference filename / folder…" : dialog.shgSelection ? "Search filename or folder…" : dialog.compareSelection ? "Search filename / measurement group / channel…" : "Search filename / gate range / conditions…"; text: dialog.state.query; onTextEdited: dialog.bridge.setParameter("query",text) }
             AppComboBox {
                 colors: dialog.colors
                 visible: dialog.state.workflow === "pl" && !dialog.state.savedOnly
@@ -109,9 +110,9 @@ Basic.Dialog {
             }
             AppComboBox {
                 colors: dialog.colors
-                visible: dialog.state.workflow === "pl" && !dialog.state.savedOnly
+                visible: (dialog.state.workflow === "pl" || dialog.shgSelection) && !dialog.state.savedOnly
                 model: ["All","New","Processed","History unknown"]
-                property var values: ["all","unprocessed","processed","unknown"]
+                property var values: ["all",dialog.shgSelection ? "new" : "unprocessed","processed","unknown"]
                 currentIndex: values.indexOf(dialog.state.statusFilter)
                 onActivated: dialog.bridge.setParameter("statusFilter",values[currentIndex])
                 Accessible.name: "Processing status"
@@ -154,7 +155,7 @@ Basic.Dialog {
         Flow {
             Layout.fillWidth: true
             spacing: 5
-            visible: !dialog.backgroundSelection
+            visible: !dialog.backgroundSelection && !dialog.shgSelection
             Basic.CheckBox { visible: dialog.state.workflow !== "megasweep" && !dialog.compareSelection; text: "Saved DAT results"; checked: dialog.state.savedOnly; onToggled: dialog.bridge.setParameter("savedOnly",checked) }
             Basic.CheckBox { visible: dialog.state.workflow === "drr" && !dialog.state.savedOnly; text: "Unprocessed only"; checked: dialog.state.onlyNew; onToggled: dialog.bridge.setParameter("onlyNew",checked) }
             Basic.CheckBox { visible: dialog.state.workflow === "drr" && !dialog.state.savedOnly; text: "Include backgrounds"; checked: dialog.state.includeBackgrounds; onToggled: dialog.bridge.setParameter("includeBackgrounds",checked) }
@@ -239,8 +240,9 @@ Basic.Dialog {
                 Basic.Label {
                     anchors.centerIn: parent
                     width: Math.max(100, parent.width - 32)
-                    visible: dialog.backgroundSelection && files.count === 0 && !dialog.state.busy
-                    text: "No matching references.\nTry another search, Show all CSV files, or Browse files…"
+                    visible: (dialog.backgroundSelection || dialog.shgSelection) && files.count === 0 && !dialog.state.busy
+                    text: dialog.shgSelection ? "No matching SHG files. Change the search or filter, or browse for a CSV."
+                                              : "No matching references.\nTry another search, Show all CSV files, or Browse files…"
                     color: dialog.colors.muted
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter
@@ -298,9 +300,10 @@ Basic.Dialog {
                         objectName: "source_catalog_chosen_" + entry.name
                         colors: dialog.colors
                         required property var entry
+                        required property int index
                         width: chosen.width
                         focusPolicy: Qt.StrongFocus
-                        text: entry.name
+                        text: (dialog.state.chosenRoleLabels?.[index] ? dialog.state.chosenRoleLabels[index] + " · " : "") + entry.name
                         highlighted: entry.id === dialog.state.focused
                         onClicked: dialog.bridge.setParameter("focused",entry.id)
                         onDoubleClicked: dialog.bridge.selectFile(entry.id,false)

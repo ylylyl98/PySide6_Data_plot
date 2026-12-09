@@ -131,7 +131,7 @@ class ShgExportPathTests(unittest.TestCase):
                 products = self._quick_products(folder, compare)
                 paths = export_shg(products)
                 self.assertEqual({path.name for path in paths.values()},
-                                 {"shg.xlsx", "analysis_settings.json"})
+                                 {"shg.xlsx", "analysis_settings.json", "shg_angular.png", "shg_polar.png"})
                 self.assertTrue(all(windows_path_length(path) <= SHG_PATH_LIMIT for path in paths.values()))
                 sources = [Path(source).name for _role, source in products.request.sources]
                 self.assertEqual(set(scan_shg_history(folder, sources).processed_at), set(sources))

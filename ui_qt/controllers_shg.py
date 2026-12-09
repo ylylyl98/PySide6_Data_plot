@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, QRunnable, QTimer, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QListWidgetItem
 
-from core.shg import ShgSettings, process_shg_sweep
+from core.shg import ShgSettings, process_shg_sweep, resolve_shg_center
 from core.shg_fit import ShgFitSettings, fit_shg_angular_result, fit_shg_twist_comparison
 from ui_qt.common import focused_numeric_input
 from ui_qt.theme import alias as theme_alias
@@ -39,10 +39,13 @@ class _ShgWorker(QRunnable):
             ):
                 result, result_b = processed
             else:
-                result = process_shg_sweep(data, settings, background=background)
+                effective, sources = resolve_shg_center(
+                    settings, (data, data_b) if compare else (data,), automatic=settings.automatic_center,
+                )
+                result = process_shg_sweep(data, effective, background=background, center_source=sources[0])
                 result_b = None
                 if compare:
-                    result_b = process_shg_sweep(data_b, settings, background=background_b)
+                    result_b = process_shg_sweep(data_b, effective, background=background_b, center_source=sources[1])
             fit = fit_b = twist = None
             if compare:
                 if fit_settings.enabled:
@@ -170,9 +173,15 @@ class ShgController:
             and (not compare or getattr(result_b, "data", None) is getattr(loaded, "shg_data_b", None))
             and bool(getattr(loaded, "shg_compare", False)) == bool(compare)
             and getattr(loaded, "shg_settings", None) == settings
-            and getattr(result, "settings", settings) == settings
-            and (not compare or getattr(result_b, "settings", settings) == settings)
         ):
+            effective, _sources = resolve_shg_center(
+                settings, (result.data, result_b.data) if compare else (result.data,),
+                automatic=settings.automatic_center,
+            )
+            if getattr(result, "settings", effective) != effective or (
+                compare and getattr(result_b, "settings", effective) != effective
+            ):
+                return None
             pair = (result, result_b if compare else None)
             object.__setattr__(self, "_shg_processing_cache", (key, pair))
             object.__setattr__(self, "_shg_loaded_result_seed", (id(result), key))
@@ -470,6 +479,7 @@ class ShgController:
             angle_offset_deg=float(self.shg_angle_offset_spin.value()),
             angle_wrap_deg=wrap_map.get(self.shg_angle_wrap_combo.currentText()),
             include_failed_rows=bool(self.shg_include_failed_chk.isChecked()),
+            automatic_center=bool(self.shg_auto_center_chk.isChecked()),
         )
 
     def _shg_update_background_controls(self) -> None:
@@ -504,11 +514,13 @@ class ShgController:
                 data.source_file,
                 f"{data.spectra.shape[0]} acquisitions, {data.wavelength_nm.size} wavelengths",
                 f"Wavelength: {float(np.nanmin(data.wavelength_nm)):.6g}-{float(np.nanmax(data.wavelength_nm)):.6g} nm",
+                result.center_description(),
                 f"Integrated corrected area: {result.settings.peak_center_nm:g} ± {0.5 * (result.settings.gate_max_nm - result.settings.gate_min_nm):g} nm",
-                f"Background sidebands: {result.settings.left_min_nm:g}-{result.settings.left_max_nm:g} and {result.settings.right_min_nm:g}-{result.settings.right_max_nm:g} nm",
                 f"Cosmic rays: {int(np.sum(result.cosmic_pixels_removed))} pixel(s) removed from {int(np.count_nonzero(result.cosmic_pixels_removed))} acquisition(s)",
                 f"Angle column: {measured_column}; included: {included}; excluded/warned: {failures}",
             ]
+            if result.sideband_usage is not None:
+                lines.insert(5, result.sideband_usage.describe())
             self.shg_summary.setPlainText("\n".join(lines))
         elif self.available_files:
             selected = self._shg_selected_file()
@@ -520,7 +532,16 @@ class ShgController:
             if self.loaded and self.loaded.mode == "SHG Processing" and self.loaded.shg_compare:
                 reference_name = self.loaded.shg_data.source_file if self.loaded.shg_data is not None else ""
                 sample_name = self.loaded.shg_data_b.source_file if self.loaded.shg_data_b is not None else ""
-                self.shg_compare_summary.setPlainText(f"Reference A: {reference_name}\nSample B: {sample_name}\nBoth curves use the shared processing settings. Twist sign is Sample B minus Reference A.")
+                lines = [f"Reference A: {reference_name}", f"Sample B: {sample_name}"]
+                for label, result in (
+                    ("Reference A", self.loaded.shg_result), ("Sample B", self.loaded.shg_result_b),
+                ):
+                    if result is not None:
+                        lines.append(f"{label} — {result.center_description()}")
+                        if result.sideband_usage is not None:
+                            lines.append(result.sideband_usage.describe())
+                lines.append("Both curves use the shared processing settings. Twist sign is Sample B minus Reference A.")
+                self.shg_compare_summary.setPlainText("\n".join(lines))
             else:
                 reference_name, sample_name = self._shg_compare_files()
                 self.shg_compare_summary.setPlainText(f"Reference A: {reference_name or 'select a file'}\nSample B: {sample_name or 'select a different file'}\nPress Load to process and fit both files. Twist sign is Sample B minus Reference A.")
@@ -533,8 +554,13 @@ class ShgController:
             self.shg_fit_summary.setPlainText("Load SHG data to calculate the angular fit.")
             return
         if self.loaded.shg_twist is not None:
+            from core.shg_plot import twist_angle_label
             twist = self.loaded.shg_twist
-            self.shg_fit_summary.setPlainText(f"A xc = {twist.reference_fit.x_center_deg:.6g} ± {twist.reference_fit.x_center_uncertainty_deg:.3g}°\nB xc = {twist.sample_fit.x_center_deg:.6g} ± {twist.sample_fit.x_center_uncertainty_deg:.3g}°\nΔxc = {twist.delta_x_center_deg:.6g} ± {twist.delta_x_center_uncertainty_deg:.3g}°\nTwist = {twist.signed_twist_angle_deg:.6g} ± {twist.twist_uncertainty_deg:.3g}° (|twist| = {twist.absolute_twist_angle_deg:.6g}°)")
+            self.shg_fit_summary.setPlainText(
+                f"{twist_angle_label(twist)} (|twist| = {twist.absolute_twist_angle_deg:.6g}°)\n"
+                f"A xc = {twist.reference_fit.x_center_deg:.6g} ± {twist.reference_fit.x_center_uncertainty_deg:.3g}°\n"
+                f"B xc = {twist.sample_fit.x_center_deg:.6g} ± {twist.sample_fit.x_center_uncertainty_deg:.3g}°"
+            )
         elif self.loaded.shg_fit is not None:
             fit = self.loaded.shg_fit
             self.shg_fit_summary.setPlainText(f"xc = {fit.x_center_deg:.6g} ± {fit.x_center_uncertainty_deg:.3g}°\nI₀ = {fit.i0:.6g}; A = {fit.amplitude:.6g}\nR² = {fit.r_squared:.6g}; RMSE = {fit.rmse:.6g}; n = {fit.point_count}")

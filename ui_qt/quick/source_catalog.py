@@ -637,8 +637,8 @@ class SourceCatalogBridge(QObject):
             if row["saved"]!=self._saved_only:continue
             if any(term not in (row["source"]+" "+row["detail"]).casefold().replace("−","-") for term in terms):continue
             if not self._saved_only:
-                if self._workflow=="pl":
-                    if self._type!="All" and row["kind"]!=self._type:continue
+                if self._workflow in {"pl","shg"}:
+                    if self._workflow=="pl" and self._type!="All" and row["kind"]!=self._type:continue
                     if self._status_filter!="all" and row["status"]!={"unprocessed":"new"}.get(self._status_filter,self._status_filter):continue
                 elif self._workflow=="megasweep":
                     if self._megasweep_type!="All" and row["kind"] not in {self._megasweep_type,"CSV"} and row["id"] not in self._selected:continue
@@ -705,12 +705,15 @@ class SourceCatalogBridge(QObject):
     def cancelReopenPosition(self):
         self._reopen_group_pending=False
 
+    def _selects_one_file(self):
+        return self._workflow in {"pl","megasweep"} or self._saved_only
+
     @Slot(str,bool)
     def selectFile(self,path,selected):
         self._reopen_group_pending=False
         path=str(Path(path).resolve())
         if selected:
-            if self._workflow in {"pl","megasweep"} or self._saved_only:self._selected=[path]
+            if self._selects_one_file():self._selected=[path]
             elif path not in self._selected:self._selected.append(path)
             self._focused=path
             self._explicit_selected.add(path)
@@ -724,7 +727,7 @@ class SourceCatalogBridge(QObject):
             url=value if isinstance(value,QUrl) else QUrl(str(value))
             paths.append(str(Path(url.toLocalFile() if url.isLocalFile() else str(value)).resolve()))
         if not paths:return
-        self._selected=paths[-1:] if self._workflow in {"pl","megasweep"} or self._saved_only else list(dict.fromkeys([*self._selected,*paths]))
+        self._selected=paths[-1:] if self._selects_one_file() else list(dict.fromkeys([*self._selected,*paths]))
         self._focused=paths[-1];self._explicit_selected.update(paths)
         self._refresh_selection()
 

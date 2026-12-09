@@ -136,7 +136,7 @@ def _run_isolated():
             self.assertNotIn("matplotlib", initial_imports)
             self.assertIsNone(self.bridge.plotBackend)
             self.assertFalse(self.bridge.snapshot["canExport"])
-            self.assertEqual(self.fields()["halfRange"]["value"], 3.)
+            self.assertEqual(self.fields()["halfRange"]["value"], 2.)
             self.assertEqual(self.settings.allKeys(), ["unrelated/preserved"])
             requested = []
             self.bridge.sourceDialogRequested.connect(lambda *args: requested.append(args))
@@ -261,6 +261,9 @@ def _run_isolated():
             self.bridge._canvas.draw()
             draws, blits = self.bridge._canvas.draw_count, self.bridge._canvas.blit_count
             before = np.asarray(self.bridge._canvas.buffer_rgba()).copy()
+            title = curve["axis"].title
+            renderer = self.bridge._canvas.get_renderer()
+            old_title_box = title.get_window_extent(renderer).frozen()
             self.bridge.setParameter("fitMin", 20.)
             self.bridge.setParameter("fitMax", 150.)
             self.settled()
@@ -272,8 +275,7 @@ def _run_isolated():
             self.assertEqual(self.bridge._canvas.draw_count, draws)
             self.assertGreater(self.bridge._canvas.blit_count, blits)
             outside = np.ones(before.shape[:2], bool)
-            for axis in axes:
-                box = axis.bbox
+            for box in [axis.bbox for axis in axes] + [old_title_box, title.get_window_extent(renderer)]:
                 outside[max(0, before.shape[0] - int(box.y1) - 4):min(before.shape[0], before.shape[0] - int(box.y0) + 5),
                         max(0, int(box.x0) - 4):min(before.shape[1], int(box.x1) + 5)] = False
             np.testing.assert_array_equal(np.asarray(self.bridge._canvas.buffer_rgba())[outside], before[outside])
@@ -288,14 +290,14 @@ def _run_isolated():
             self.assertIsNone(self.bridge._products.fits[0])
             self.assertFalse(line.get_visible())
             self.assertEqual(len(residual.get_offsets()), 0)
-            self.assertNotIn("SHG fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
+            self.assertNotIn("SHG fourfold fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
             self.bridge.setParameter("fitMax", 170.)
             self.settled()
             self.plotted()
             fit = self.bridge._products.fits[0]
             self.assertIsNotNone(fit)
             self.assertTrue(line.get_visible())
-            self.assertIn("SHG fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
+            self.assertIn("SHG fourfold fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
             self.assertTrue(all("Arial" in text.get_fontproperties().get_family()
                                 for text in curve["axis"].get_legend().get_texts()))
             self.assertEqual(tuple(self.bridge._canvas.figure.axes), axes)
@@ -365,10 +367,20 @@ def _run_isolated():
             self.plotted()
             self.assertIs(self.bridge._products.results, results)
             self.assertEqual(self.bridge._canvas.figure.axes[0].get_ylabel(), "Normalized area")
-            self.bridge.setParameter("phaseBranch", 1)
+            self.bridge.setParameter("phaseBranch", -1)
             self.settled()
             self.assertIs(self.bridge._products.results, results)
-            self.assertAlmostEqual(self.bridge._products.twist.signed_twist_angle_deg, twist.signed_twist_angle_deg + 60., places=8)
+            branched = self.bridge._products.twist
+            self.assertAlmostEqual(branched.signed_twist_angle_deg, twist.signed_twist_angle_deg - 60., places=8)
+            self.plotted()
+            expected_title = f"Twist angle = {branched.signed_twist_angle_deg:+.5g}° ± {branched.twist_uncertainty_deg:.2g}°"
+            self.assertTrue(self.bridge.snapshot["fitSummary"].startswith(expected_title))
+            for view in ("polar", "cartesian"):
+                self.bridge.setParameter("angleView", view)
+                self.plotted()
+                title = self.bridge._canvas.figure.axes[0].get_title()
+                self.assertEqual(title.splitlines()[0], expected_title)
+                self.assertNotIn("Δxc", title)
             self.bridge.setParameter("fitMin", 20.)
             self.bridge.setParameter("fitMax", 150.)
             self.settled()
@@ -377,6 +389,8 @@ def _run_isolated():
             self.settled()
             self.assertIsNone(self.bridge._products.twist)
             self.assertIn("at least", self.bridge.snapshot["fitMessage"])
+            self.plotted()
+            self.assertIn("Twist angle unavailable", self.bridge._angle_axis.get_title())
             self.assertTrue(self.bridge.snapshot["canExport"])
 
         def test_external_background_each_role_and_inactive_background_is_not_required(self):
@@ -423,7 +437,7 @@ def _run_isolated():
             self.settled()
             self.assertEqual(self.bridge.snapshot["error"], "", self.bridge.snapshot["status"])
             paths = list(map(Path, self.bridge.snapshot["resultPaths"]))
-            self.assertEqual({path.name for path in paths}, {"shg.xlsx", "analysis_settings.json"})
+            self.assertEqual({path.name for path in paths}, {"shg.xlsx", "analysis_settings.json", "shg_angular.png", "shg_polar.png"})
             self.assertTrue(all(path.is_file() and path.is_relative_to(self.root / "Processed Data" / "SHG") for path in paths))
             package = paths[0].parent
             metadata_path = next(path for path in paths if path.suffix == ".json" and "twist_fit" in json.loads(path.read_text(encoding="utf-8")))
@@ -450,10 +464,12 @@ def _run_isolated():
             self.assertIn("reference", roles[str(first)])
             self.assertIn("sample", roles[str(second)])
             self.bridge.setParameter("historyFilter", "new")
-            self.assertEqual(self.fields()["source.reference"]["value"], str(first))
+            self.assertEqual(self.fields()["source.reference"]["type"], "summary")
+            self.assertEqual(self.fields()["source.reference"]["value"], first.name)
+            self.assertEqual(self.fields()["source.reference"]["description"], str(first))
             self.assertTrue(self.bridge.snapshot["canExport"])
             self.bridge.setParameter("phaseBranch", 2)
-            self.bridge.setParameter("halfRange", 2.)
+            self.bridge.setParameter("halfRange", 2.5)
             self.settled()
             self.bridge.openFiles("settings", [QUrl.fromLocalFile(str(metadata_path))])
             self.settled()
@@ -471,7 +487,7 @@ def _run_isolated():
             self.assertIsNone(self.bridge._products.twist)
             self.bridge.invoke("export")
             self.settled()
-            self.assertEqual(len(self.bridge.snapshot["resultPaths"]), 2)
+            self.assertEqual(len(self.bridge.snapshot["resultPaths"]), 4)
             self.assertEqual(sum(Path(name).suffix == ".json" for name in self.bridge.snapshot["resultPaths"]), 1)
             for name in self.bridge.snapshot["resultPaths"]:
                 if name.endswith(".json"):
@@ -563,8 +579,8 @@ def _run_isolated():
                 self.settled()
                 self.assertEqual(self.bridge.snapshot["error"], "")
                 paths = list(map(Path, self.bridge.snapshot["resultPaths"]))
-                self.assertEqual(len(paths), 2)
-                self.assertEqual(len(set(paths)), 2)
+                self.assertEqual(len(paths), 4)
+                self.assertEqual(len(set(paths)), 4)
                 roles = {item["path"]: item["roles"] for item in self.bridge.snapshot["catalog"]}
                 self.assertIn("reference", roles[str(first)])
                 self.assertIn("sample", roles[str(second)])
@@ -813,6 +829,19 @@ Window {
             assert_mode("single")
             assert_tabs_fit()
             capture("single-wide")
+            products = self.bridge._products
+            title = self.bridge._angle_axis.get_title()
+            self.assertIn("xc = ", title)
+            click("shg_polar")
+            self.plotted()
+            polar, = self.bridge._canvas.figure.axes
+            self.assertEqual(polar.name, "polar")
+            self.assertIn(title, polar.get_title())
+            self.assertIs(self.bridge._products, products)
+            capture("polar-wide")
+            click("shg_cartesian")
+            self.plotted()
+            self.assertEqual(self.bridge._angle_axis.get_title(), title)
             click("shg_compare")
             assert_mode("compare")
             self.assertFalse(self.bridge.snapshot["inspectionVisible"])
