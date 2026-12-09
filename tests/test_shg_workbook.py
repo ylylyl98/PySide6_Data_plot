@@ -35,6 +35,23 @@ def read_sheets(path):
 
 
 class ShgWorkbookTests(unittest.TestCase):
+    def test_polar_plot_keeps_the_measured_six_lobes_and_unswept_sector(self):
+        from matplotlib.figure import Figure
+        from core.shg_plot import plot_shg_polar
+        _, result = _angular_sweep(8.)
+        angles = np.arange(0., 316.)
+        area = np.cos(np.deg2rad(6 * angles))
+        result = replace(result, measured_angle_deg=angles, integrated_area=area,
+                         included=np.ones(angles.size, dtype=bool))
+        axis = Figure().add_subplot(projection="polar")
+        plot_shg_polar(axis, (result,), (None,), "")
+        offsets = np.asarray(axis.collections[0].get_offsets())
+        np.testing.assert_allclose(np.rad2deg(offsets[:, 0]), angles)
+        np.testing.assert_array_equal(offsets[:, 1], area)
+        self.assertLess(axis.get_rmin(), area.min())
+        self.assertTrue(np.isfinite(axis.transData.transform(offsets)).all())
+        self.assertTrue(all(np.all(line.get_ydata() == 0) for line in axis.lines))
+
     def test_overview_identifies_same_named_sources_and_backgrounds_without_json(self):
         data, _ = _synthetic_data()
         settings = ShgSettings(background_method="external")
@@ -58,7 +75,12 @@ class ShgWorkbookTests(unittest.TestCase):
                 self.assertEqual(background_row[2], "background.csv")
                 self.assertEqual(background_row[3], str((Path(folder) / role / "background.csv").resolve()))
                 self.assertEqual(rows["Processing", label + " background"][2], "external")
+                self.assertIn("Measured background sideband candidates",
+                              rows["Processing", label + " sidebands"][3])
                 self.assertIn(role.title() + "_Raw", rows["Data mapping", label][2])
+            for dataset in metadata["datasets"]:
+                self.assertEqual(dataset["peak_center"], {"value_nm": 515.0, "source": "manual"})
+                self.assertGreaterEqual(dataset["sideband_candidates"]["left"]["points"], 1)
             self.assertEqual(rows["Analysis", "Exported (UTC)"][2], metadata["created_utc"])
             self.assertEqual({row[1] for row in sheets["Overview"][1:] if row[0] == "Worksheet guide"},
                              set(sheets))
@@ -78,7 +100,7 @@ class ShgWorkbookTests(unittest.TestCase):
             data = replace(data, source_file=source)
             result = process_shg_sweep(data, ShgSettings(background_method="local_quadratic"))
             paths = export_shg_workbook(folder, results=(result,))
-            self.assertEqual({path.name for path in paths.values()}, {"shg.xlsx", "analysis_settings.json"})
+            self.assertEqual({path.name for path in paths.values()}, {"shg.xlsx", "analysis_settings.json", "shg_angular.png", "shg_polar.png"})
             book = load_workbook(paths["workbook"], data_only=True)
             try:
                 self.assertEqual(book.active.title, "Overview")
@@ -101,8 +123,8 @@ class ShgWorkbookTests(unittest.TestCase):
         result = process_shg_sweep(data, ShgSettings(background_method="local_quadratic", angle_wrap_deg=360.))
         with tempfile.TemporaryDirectory() as folder:
             paths = export_shg_workbook(folder, results=(result,))
-            self.assertEqual({path.name for path in paths.values()}, {"shg.xlsx", "analysis_settings.json"})
-            self.assertEqual(len(list(paths["workbook"].parent.iterdir())), 2)
+            self.assertEqual({path.name for path in paths.values()}, {"shg.xlsx", "analysis_settings.json", "shg_angular.png", "shg_polar.png"})
+            self.assertEqual(len(list(paths["workbook"].parent.iterdir())), 4)
             sheets = read_sheets(paths["workbook"])
             payload = json.loads(paths["settings"].read_text(encoding="utf-8"))
         raw = sheets["Spectra_Raw"]
@@ -132,7 +154,7 @@ class ShgWorkbookTests(unittest.TestCase):
             np.testing.assert_allclose(corrected[:, 1:], result.corrected[order][:, mask].T)
             cleaned = np.asarray(sheets["Spectra_Cleaned"][1:], float)
             np.testing.assert_allclose(cleaned[:, 1:], result.cleaned_spectra[order].T)
-            self.assertEqual(len(paths), 2 + len(sheets))
+            self.assertEqual(len(paths), 4 + len(sheets))
             for name, rows in sheets.items():
                 with paths["csv_" + name.casefold()].open(newline="", encoding="utf-8") as handle:
                     csv_rows = list(csv.reader(handle))
@@ -155,6 +177,15 @@ class ShgWorkbookTests(unittest.TestCase):
         twist = fit_shg_twist_comparison(first, second)
         with tempfile.TemporaryDirectory() as folder:
             paths = export_shg_workbook(folder, results=(first, second), twist=twist)
+            from PIL import Image
+            for key in ("angular_plot", "polar_plot"):
+                with Image.open(paths[key]) as image:
+                    self.assertEqual(image.format, "PNG")
+                    expected = f"Twist angle = {twist.signed_twist_angle_deg:+.5g}° ± {twist.twist_uncertainty_deg:.2g}°"
+                    self.assertEqual(image.info["Title"].splitlines()[0], expected)
+                    self.assertNotIn("Δxc", image.info["Title"])
+                    self.assertIn("xc A", image.info["Title"])
+                    image.verify()
             sheets = read_sheets(paths["workbook"])
             payload = json.loads(paths["settings"].read_text(encoding="utf-8"))
         plot = sheets["Plot"]
@@ -214,7 +245,7 @@ class ShgWorkbookTests(unittest.TestCase):
                     self.assertEqual(expected[key], actual[key])
         self.assertEqual(payload["processing_settings"], result.settings.to_dict())
         self.assertIn("fit_settings", payload)
-        self.assertEqual({item["filename"] for item in payload["output_manifest"]}, {"shg.xlsx", "analysis_settings.json"})
+        self.assertEqual({item["filename"] for item in payload["output_manifest"]}, {"shg.xlsx", "analysis_settings.json", "shg_angular.png", "shg_polar.png"})
 
     def test_disabled_and_partial_fits_are_explicit_without_fabricated_results(self):
         _, first = _angular_sweep(8.)
@@ -268,6 +299,10 @@ class ShgWorkbookTests(unittest.TestCase):
             with patch("openpyxl.Workbook.save", side_effect=OSError("disk full")):
                 with self.assertRaisesRegex(OSError, "disk full"):
                     export_shg_workbook(folder, results=(result,), include_csv=True)
+            self.assertEqual(list(output.iterdir()), [marker])
+            with patch("core.shg_plot.save_angular_png", side_effect=[None, OSError("polar PNG failed")]):
+                with self.assertRaisesRegex(OSError, "polar PNG failed"):
+                    export_shg_workbook(folder, results=(result,))
             self.assertEqual(list(output.iterdir()), [marker])
             checks = 0
 

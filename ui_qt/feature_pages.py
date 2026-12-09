@@ -49,6 +49,7 @@ from core.mcd_peak_export import (
     source_descriptor,
 )
 from core.plotting import COMPARE_PANEL_ORDER
+from core.shg_settings import ShgSettings
 from ui_qt.common import UI_METRICS, QComboBox, QDoubleSpinBox, QSpinBox, Worker
 from ui_qt.compact_spinbox import CompactDoubleSpinBox
 from ui_qt.fluent_ui.style import set_fluent_property
@@ -3192,6 +3193,13 @@ class FeatureTabsMixin:
         self.shg_workflow_tabs.addTab(compare_page, "Compare / Twist Angle")
         layout.addWidget(self.shg_workflow_tabs)
 
+        self.shg_angle_view_combo = QComboBox()
+        self.shg_angle_view_combo.addItems(["Cartesian", "Polar"])
+        self._style_combo_popup(self.shg_angle_view_combo)
+        plot_view_form = QFormLayout()
+        plot_view_form.addRow("Angular plot", self.shg_angle_view_combo)
+        layout.addLayout(plot_view_form)
+
         def wavelength_spin(value: float) -> QDoubleSpinBox:
             spin = QDoubleSpinBox()
             spin.setDecimals(4)
@@ -3208,11 +3216,16 @@ class FeatureTabsMixin:
         integration_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         integration_form.setContentsMargins(4, UI_METRICS["group_margin"], 4, UI_METRICS["group_margin"])
         integration_form.setSpacing(6)
-        self.shg_peak_center_spin = wavelength_spin(515.0)
-        self.shg_gate_half_range_spin = wavelength_spin(3.0)
+        center, half_range, gap, width = ShgSettings().integration_controls()
+        self.shg_auto_center_chk = QCheckBox("Use acquisition peak center")
+        self.shg_auto_center_chk.setChecked(True)
+        self.shg_peak_center_spin = wavelength_spin(center)
+        self.shg_peak_center_spin.setEnabled(False)
+        self.shg_auto_center_chk.toggled.connect(self.shg_peak_center_spin.setDisabled)
+        self.shg_gate_half_range_spin = wavelength_spin(half_range)
         self.shg_gate_half_range_spin.setMinimum(0.0001)
-        self.shg_sideband_gap_spin = wavelength_spin(1.0)
-        self.shg_sideband_width_spin = wavelength_spin(4.0)
+        self.shg_sideband_gap_spin = wavelength_spin(gap)
+        self.shg_sideband_width_spin = wavelength_spin(width)
         self.shg_sideband_width_spin.setMinimum(0.0001)
         self.shg_background_method_combo = QComboBox()
         self.shg_background_method_combo.addItems(
@@ -3236,7 +3249,8 @@ class FeatureTabsMixin:
             row_layout.addWidget(QLabel(suffix))
             return widget
 
-        integration_form.addRow("Integration wavelength", value_row(self.shg_peak_center_spin))
+        integration_form.addRow(self.shg_auto_center_chk)
+        integration_form.addRow("Manual center", value_row(self.shg_peak_center_spin))
         integration_form.addRow("Integration range (±)", value_row(self.shg_gate_half_range_spin, "nm on each side"))
         integration_form.addRow("Sideband gap", value_row(self.shg_sideband_gap_spin, "nm from peak gate"))
         integration_form.addRow("Sideband width", value_row(self.shg_sideband_width_spin, "nm on each side"))

@@ -875,21 +875,44 @@ def _run_isolated():
             requests = []
             self.bridge.fileDialogRequested.connect(lambda *args: requests.append(args))
             self.bridge.invoke("choose-settings")
-            self.bridge.invoke("choose-backgroundA")
-            self.assertEqual(requests, [("settings", False), ("backgroundA", False)])
+            self.assertEqual(requests, [("settings", False)])
             self.assertEqual(self.bridge.snapshot["fileNameFilters"], ["SHG measurements (*.csv)"])
-            wave, angles = np.linspace(507., 523., 161), np.linspace(0., 180., 19)
-            peak = np.exp(-.5 * ((wave - 515.) / .35) ** 2) / (.35 * np.sqrt(2 * np.pi))
+            center = 450.
+            wave, angles = np.linspace(444., 456., 161), np.linspace(0., 180., 19)
+            peak = np.exp(-.5 * ((wave - center) / .35) ** 2) / (.35 * np.sqrt(2 * np.pi))
             area = evaluate_shg_angular_model(angles, 120., 900., 17.5)
-            spectra = 800. + 1.8 * (wave[None, :] - 515.) + area[:, None] * peak[None, :]
-            path = self.root / "angular-sweep.csv"
+            spectra = 800. + 1.8 * (wave[None, :] - center) + area[:, None] * peak[None, :]
+            motion = self.root / "motion_sweep"
+            motion.mkdir()
+            path = motion / "sample_1100nm_450nmc_motion_sweep_stage.csv"
             np.savetxt(path, np.column_stack((angles, angles, np.zeros_like(angles), np.ones_like(angles), np.ones_like(angles), spectra)),
-                delimiter=",", header="target_value,measured_value,position_error,move_ok,acquisition_ok," +
+                delimiter=",", header="rot2_requested,rot2_actual,position_error,move_ok,acquisition_ok," +
                     ",".join(f"{value:.8f}" for value in wave), comments="")
             window, default_surface = self.make_native_window()
-            self.bridge.openFile(QUrl.fromLocalFile(str(path)))
+            self.bridge.setSourcePath(str(self.root))
+            self.click_item(window, self.qml_item(window, "app_parameter_choose-single"))
+            dialog = self.qml_item(window, "quick_source_catalog")
+            self.assertTrue(dialog.property("visible"))
+            picker = child.sourcePicker
+            drain_until(lambda: bool(picker.filesModel.rows))
+            self.click_item(window, self.qml_item(window, "source_catalog_file_" + path.name))
+            self.assertEqual(picker.snapshot["selected"], [str(path)])
+            self.assertFalse(child.snapshot["sources"])
+            self.click_item(window, self.qml_item(window, "source_catalog_load"))
+            self.assertFalse(dialog.property("visible"))
             drain_until(lambda: not child._pending and not child.snapshot["busy"] and not child._load_timer.isActive())
             self.assertEqual(child.snapshot["error"], "", child.snapshot["status"])
+            settings = child._products.results[0].settings
+            self.assertEqual((settings.gate_min_nm, settings.gate_max_nm), (448., 452.))
+            self.assertEqual(child._products.results[0].center_source, "filename")
+            self.assertEqual(child._values["peakCenter"], center)
+            np.testing.assert_allclose(child._products.results[0].integrated_area, area, rtol=.001)
+            self.bridge.setParameter("peakCenter", 515.)
+            drain_until(lambda: bool(child.snapshot["error"]))
+            self.assertIn("444", child.snapshot["error"])
+            self.assertFalse(child._values["autoCenter"])
+            self.bridge.setParameter("autoCenter", True)
+            drain_until(lambda: bool(child.snapshot["canExport"]))
             surface = self.qml_item(window, "shg_plot_surface")
             drain_until(lambda: child._canvas is not None and surface.property("presentedGeneration") > 0
                         and surface.property("presentedGeneration") == child._canvas.frame_generation
@@ -900,7 +923,7 @@ def _run_isolated():
             x, y = axis.transData.inverted().transform(axis.bbox.get_points().mean(axis=0))
             self.hover_axis(window, surface, axis, x, y)
             self.assertTrue(self.qml_item(window, "quick_shg_workspace").property("visible"))
-            self.assertEqual(self.qml_item(window, "app_export").property("text"), "Save XLSX + settings")
+            self.assertEqual(self.qml_item(window, "app_export").property("text"), "Save plots + XLSX")
             self.assertTrue(self.bridge.snapshot["canExport"])
             self.bridge.invoke("pan")
             self.assertEqual(self.bridge.snapshot["plotTool"], "pan")
@@ -917,7 +940,7 @@ def _run_isolated():
             self.assertEqual(child.snapshot["error"], "")
             self.assertTrue(child.snapshot["resultPaths"])
             self.assertEqual({Path(output).name for output in child.snapshot["resultPaths"]},
-                             {"shg.xlsx", "analysis_settings.json"})
+                             {"shg.xlsx", "analysis_settings.json", "shg_angular.png", "shg_polar.png"})
             self.assertTrue(all(Path(output).is_file() and Path(output).is_relative_to(self.root)
                                 for output in child.snapshot["resultPaths"]))
             receipt = self.bridge.snapshot["logText"].split("shg: Exported files:")[-1]
@@ -925,6 +948,51 @@ def _run_isolated():
             self.assertEqual(receipt.count(str(folder)), 1)
             for output in child.snapshot["resultPaths"]:
                 self.assertIn("  " + Path(output).name, receipt)
+
+        def test_shg_picker_keeps_roles_and_cancelled_browse_separate(self):
+            self.bridge.selectWorkflow("shg")
+            child = self.bridge.workflowBridge
+            self.bridge.setSourcePath(str(self.root))
+            child.setParameter("mode", "compare")
+            fixture = Path(__file__).parent / "fixtures" / "shg_wide_table.csv"
+            first, second = (self.root / name for name in ("reference.csv", "sample.csv"))
+            for path in (first, second):
+                path.write_bytes(fixture.read_bytes())
+            self.bridge.invoke("select-files")
+            picker = child.sourcePicker
+            drain_until(lambda: len(picker.filesModel.rows) == 2)
+            picker.selectFile(str(first), True)
+            self.assertFalse(picker.snapshot["canAccept"])
+            picker.setParameter("query", "sample")
+            self.assertEqual([row["name"] for row in picker.filesModel.rows], ["sample.csv"])
+            picker.selectFile(str(second), True)
+            self.assertEqual(picker.snapshot["chosenRoleLabels"], ["Reference A", "Sample B"])
+            picker.invoke("accept")
+            drain_until(lambda: child.snapshot["canExport"])
+            selected = {"reference": str(first), "sample": str(second)}
+            self.assertEqual(child.snapshot["sources"], selected)
+            for role in ("reference", "sample", "background", "backgroundA", "backgroundB"):
+                self.bridge.invoke("choose-" + role)
+                self.assertEqual(picker.snapshot["selected"], [selected[role]] if role in selected else [])
+                picker.selectFile(str(first), True)
+                picker.selectFile(str(second), True)
+                self.assertEqual(picker.snapshot["selected"], [str(second)])
+                picker.invoke("cancel")
+            requests = []
+            self.bridge.fileDialogRequested.connect(lambda *args: requests.append(args))
+            self.bridge.invoke("choose-backgroundA")
+            picker.invoke("browse")
+            token, multiple = requests[-1]
+            self.assertFalse(multiple)
+            picker.invoke("cancel")
+            self.bridge.invoke("choose-backgroundB")
+            self.bridge.acceptFiles("shg", token, [QUrl.fromLocalFile(str(first))])
+            self.assertEqual(picker.snapshot["selected"], [])
+            picker.invoke("browse")
+            self.bridge.acceptFiles("shg", requests[-1][0], [QUrl.fromLocalFile(str(second))])
+            self.assertEqual(child.snapshot["sources"], selected)
+            picker.invoke("accept")
+            self.assertEqual(child.snapshot["sources"], dict(selected, backgroundB=str(second)))
 
         def test_compare_file_dialog_is_bound_to_the_requesting_workflow_and_channel(self):
             self.bridge.selectWorkflow("cmp")

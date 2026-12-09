@@ -56,7 +56,8 @@ def catalog_shg(folder, extra_sources=(), cancellation=None):
     from core.shg_history import scan_shg_history
     with load_scope(cancellation):
         root = Path(folder).resolve()
-        files = {str(path.resolve()) for path in root.iterdir() if path.is_file() and path.suffix.lower() == ".csv"}
+        files = {str(path.resolve()) for directory in (root, root / "motion_sweep") if directory.is_dir()
+                 for path in directory.iterdir() if path.is_file() and path.suffix.lower() == ".csv"}
         files.update(str(Path(name).resolve()) for name in extra_sources if Path(name).is_file())
         ambiguous = set()
         identities = {}
@@ -131,12 +132,15 @@ def load_shg(request: ShgRequest, cancellation=None, previous: ShgProducts | Non
                 path = Path(name)
                 loaded[role] = replace(shg.load_shg_sweep_csv(str(path.parent), path.name), source_file=str(path))
             roles = ("reference", "sample") if request.mode == "compare" else ("single",)
+            settings, center_sources = shg.resolve_shg_center(
+                request.settings, [loaded[role] for role in roles], automatic=request.settings.automatic_center)
+            request = replace(request, settings=settings)
             results = []
-            for role in roles:
+            for role, center_source in zip(roles, center_sources):
                 check_load_cancelled()
                 background_role = {"single": "background", "reference": "backgroundA", "sample": "backgroundB"}[role]
-                results.append(shg.process_shg_sweep(loaded[role], request.settings,
-                    background=loaded.get(background_role)))
+                results.append(shg.process_shg_sweep(loaded[role], settings,
+                    background=loaded.get(background_role), center_source=center_source))
             results = tuple(results)
         check_load_cancelled()
         fits, twist, fit_message = [None] * len(results), None, ""
@@ -164,7 +168,8 @@ def load_shg(request: ShgRequest, cancellation=None, previous: ShgProducts | Non
         return ShgProducts(request, tuple(results), tuple(fits), twist, fit_message, before)
 
 
-def export_shg(products: ShgProducts, cancellation=None, *, include_csv=False, include_cleaned=False):
+def export_shg(products: ShgProducts, cancellation=None, *, include_csv=False, include_cleaned=False,
+               normalized=False):
     import os
     from tempfile import TemporaryDirectory
     from core.load_cancellation import load_scope, check_load_cancelled
@@ -187,7 +192,8 @@ def export_shg(products: ShgProducts, cancellation=None, *, include_csv=False, i
                 staged = Path(temporary) / package.name
                 paths = export_shg_workbook(str(root), results=products.results, fits=products.fits,
                     twist=products.twist, fit_settings=request.fit_settings, fit_message=products.fit_message,
-                    processed_name=str(staged), include_csv=bool(include_csv), include_cleaned=bool(include_cleaned))
+                    processed_name=str(staged), include_csv=bool(include_csv), include_cleaned=bool(include_cleaned),
+                    normalized=normalized)
                 check_load_cancelled()
                 if products.signatures != fingerprints(dict(request.sources).values()):
                     raise ValueError("An SHG source changed while exporting. Reload before exporting.")

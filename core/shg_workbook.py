@@ -101,11 +101,14 @@ def _overview_table(folder, results, roles, inputs, created_utc, tables):
                      if compare else "Plot / Fit / Summary / Diagnostics describe this measurement."])
         rows.append(["Processing", labels[role] + " background", result.settings.background_method,
                      "Background model used to calculate corrected spectra and integrated intensities."])
+        if result.sideband_usage is not None:
+            rows.append(["Processing", labels[role] + " sidebands", None, result.sideband_usage.describe()])
         background = sources.get("background" if role == "single" else role + "_background")
         if background is not None:
             rows.append(["Background files", labels[role], background["name"], background["source_path"]])
         rows.append(["Processing", labels[role] + " peak (nm)", result.settings.peak_center_nm,
-                     f"Integration window: {result.settings.gate_min_nm:g} to {result.settings.gate_max_nm:g} nm."])
+                     f"{result.center_description()} Integration window: "
+                     f"{result.settings.gate_min_nm:g} to {result.settings.gate_max_nm:g} nm."])
     rows.extend([
         ["Analysis", "Experiment folder", str(Path(folder).resolve()), "Location at the time of export."],
         ["Analysis", "Exported (UTC)", created_utc, "Same export timestamp as analysis_settings.json."],
@@ -279,8 +282,8 @@ def _validate(results, fits):
 
 def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=None,
                         fit_message="", processed_name="Processed Data", include_csv=False,
-                        include_cleaned=False):
-    """Write one workbook and one complete settings JSON without overwriting.
+                        include_cleaned=False, normalized=False):
+    """Write the workbook, angular plots and settings without overwriting.
 
     Callers reserve a unique analysis directory (and may stage it atomically).
     A failed export removes only files created by this call. Historical CSV APIs
@@ -290,6 +293,7 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
+    from core.shg_plot import angular_title, save_angular_png
 
     check_load_cancelled()
     results, fits = tuple(results), tuple(fits)
@@ -319,6 +323,8 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
             inputs.append(_source(folder, result.background_file, "background" if role == "single" else role + "_background"))
         datasets.append(dict(role=role, source_csv=result.data.source_file, background_csv=result.background_file,
             settings=result.settings.to_dict(), detected_columns=result.data.detected_columns,
+            sideband_candidates=result.sideband_metadata(),
+            peak_center=result.center_metadata(),
             acquisition_rows=len(result.data.source_rows), included_rows=int(np.count_nonzero(result.included)),
             cosmic_pixels_removed=int(np.sum(result.cosmic_pixels_removed)),
             cosmic_affected_rows=int(np.count_nonzero(result.cosmic_pixels_removed)),
@@ -329,7 +335,8 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
             raise ValueError(f"SHG sheet {table.name} exceeds the XLSX limit of {_MAX_COLUMNS} columns or {_MAX_ROWS} rows. "
                              "Export a smaller acquisition; no data has been truncated.")
     out_dir = Path(folder) / processed_name
-    paths = {"workbook": out_dir / "shg.xlsx", "settings": out_dir / "analysis_settings.json"}
+    paths = {"workbook": out_dir / "shg.xlsx", "settings": out_dir / "analysis_settings.json",
+             "angular_plot": out_dir / "shg_angular.png", "polar_plot": out_dir / "shg_polar.png"}
     if include_csv:
         paths.update({"csv_" + table.name.casefold(): out_dir / (table.name.casefold() + ".csv") for table in tables})
     validate_shg_output_paths(paths.values())
@@ -344,7 +351,8 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
         angular_fit=fits[0].to_dict() if len(results) == 1 and fits[0] is not None else None,
         angular_fits={role: fit.to_dict() if fit is not None else None for role, fit in zip(roles, fits)},
         twist_fit=twist.to_dict() if twist is not None else None,
-        export_options=dict(include_csv=bool(include_csv), include_cleaned=bool(include_cleaned)),
+        export_options=dict(include_csv=bool(include_csv), include_cleaned=bool(include_cleaned),
+                            normalized_plots=bool(normalized)),
         sheets={table.name: dict(headers=table.headers, data_rows=table.row_count, **table.metadata) for table in tables},
         outputs=[path.name for path in paths.values()],
         output_manifest=[dict(role=key, filename=path.name) for key, path in paths.items()])
@@ -416,6 +424,13 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
             created.append(paths["workbook"])
             book.save(stream)
         saved = True
+        title = angular_title(fits, twist, enabled=fit_settings.get("enabled", True), message=fit_message)
+        for key in ("angular_plot", "polar_plot"):
+            check_load_cancelled()
+            with paths[key].open("xb") as stream:
+                created.append(paths[key])
+                save_angular_png(stream, results, fits, polar=key == "polar_plot",
+                                 normalized=normalized, title=title)
         check_load_cancelled()
         with paths["settings"].open("x", encoding="utf-8") as stream:
             created.append(paths["settings"])

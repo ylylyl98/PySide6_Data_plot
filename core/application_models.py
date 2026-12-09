@@ -153,6 +153,7 @@ class ExportOptions:
     power_peak_payload: dict | None = None
     shg_settings: ShgSettings | None = None
     shg_fit_settings: ShgFitSettings | None = None
+    shg_normalized_plots: bool = False
     mcd_map_name: str = "Combo"
     mcd_window_center_ev: float = 0.0
     mcd_window_width_mev: float = 5.0

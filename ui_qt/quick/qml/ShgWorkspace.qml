@@ -45,10 +45,27 @@ Rectangle {
                 onClicked: page.bridge.invoke("toggle-table")
             }
             AppButton {
+                objectName: "shg_cartesian"
+                colors: page.colors
+                text: "Cartesian"
+                checked: page.state.angleView === "cartesian"
+                enabled: page.state.inspectionVisible
+                onClicked: page.bridge.setParameter("angleView", "cartesian")
+            }
+            AppButton {
+                objectName: "shg_polar"
+                colors: page.colors
+                text: "Polar"
+                checked: page.state.angleView === "polar"
+                enabled: page.state.inspectionVisible
+                description: "Show measured intensity at each acquired angle"
+                onClicked: page.bridge.setParameter("angleView", "polar")
+            }
+            AppButton {
                 objectName: "shg_raw_panel"
                 colors: page.colors
                 text: "Raw spectrum"
-                visible: page.state.mode === "single" && page.state.compactInspection
+                visible: page.state.angleView === "cartesian" && page.state.mode === "single" && page.state.compactInspection
                 checked: page.state.spectrumPanel === "raw"
                 onClicked: page.bridge.setParameter("spectrumPanel", "raw")
             }
@@ -56,7 +73,7 @@ Rectangle {
                 objectName: "shg_corrected_panel"
                 colors: page.colors
                 text: "Corrected spectrum"
-                visible: page.state.mode === "single" && page.state.compactInspection
+                visible: page.state.angleView === "cartesian" && page.state.mode === "single" && page.state.compactInspection
                 checked: page.state.spectrumPanel === "corrected"
                 onClicked: page.bridge.setParameter("spectrumPanel", "corrected")
             }

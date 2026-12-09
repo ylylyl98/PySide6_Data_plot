@@ -330,11 +330,15 @@ Power 支持单个表头式扫描（`Power_uW`、可选 `stage_pos` 和数值波
 
 ## SHG Processing 二次谐波
 
-输入含 `measured position`、运动/采集状态及数值波长表头的宽表。SHG 对各角度扣除局部背景，在可设中心波长 ± 半范围内积分；对称背景边带的间隙/宽度可设。可选保守宇宙射线清理在背景拟合前替换窄正尖峰。原始/清理光谱可检查，导出记录去除数量和设置。
+点击选择测量文件的按钮可打开搜索弹窗，列出实验目录和其 `motion_sweep` 子目录里的 CSV。在 **Compare / Twist** 中可指定参考 A 和样品 B，点击 **Load selected** 应用选择。Motion Sweep 使用 `rot1_actual` 或 `rot2_actual` 作为实测角度，并配对同一轴的目标角度。旧宽表的 `measured position` 和 `measured_value` 也可读取。
+
+**Use acquisition wavelength center** 优先读取 CSV 中记录的中心波长，其次读取文件名中的中心标记，例如 `450nmc`。两者都缺失时，界面会标明采用实测波长范围的中点估算。编辑 **Center (nm)** 可切换到手动模式。中心为 450 nm、积分半宽为默认的 ±2 nm 时，积分区间为 448–452 nm，默认背景边带为 443–447 和 453–457 nm。光谱须完整覆盖积分区间；背景边带可以部分超出实测范围，只要两侧保留足够的采样点。摘要和导出会记录中心来源和实测边带。可选的宇宙射线清理会在背景拟合前替换窄正尖峰。
 
 两个常驻标签 **Single file** 和 **Compare / Twist** 拟合 `I(theta) = I0 + A cos^2[2(theta-xc)]`。对比独立处理两来源并叠加角度曲线，以明确的 90 度相位折叠/分支选择报告 `twist = (2/3) delta_xc`。控件上方标签支持键盘左右切换。流程保留背景、排除、峰积分、角度拟合、残差和结果表。宽布局显示两种光谱；窄布局提供 **Raw / Corrected** 切换，仍保留角度结果/残差。
 
-**Save XLSX + settings** 写入一份 Origin 友好工作簿及设置 JSON。所有实测角度光谱按波长行/角度列导出，到 Origin 后再选角度。可选 CSV 副本和全波段 cosmic-cleaned 光谱默认关闭，不触发重处理。导出后悬停简短相对结果路径查看完整路径，或用 **Open folder / Copy path**。回执只列一次目录及文件名。工作表、单位和 Origin 操作见[数据与导出](data-and-exports.md)。
+选择 **Cartesian** 查看角度拟合和残差。单文件图标题显示拟合中心角 `xc`。对比时，两种视图的标题都优先显示样品 B 相对参考 A 的带符号扭转角及其不确定度。选择 **Polar** 可观察强度图案绕旋转轴重复几次。每个点使用实测转角和对应的积分强度，未扫描的扇区留空。四重拟合使用固定模型，对称阶数需根据测量数据判断。
+
+**Save plots + XLSX** 同时保存直角坐标图 `shg_angular.png`、极坐标图 `shg_polar.png`、可导入 Origin 的工作簿和设置 JSON。工作簿按波长行、角度列保留全部实测光谱。可选 CSV 副本和全波段 cosmic-cleaned 光谱默认关闭，不触发重处理。导出后使用 **Open folder / Copy path** 查看结果。工作表、单位和 Origin 操作见[数据与导出](data-and-exports.md)。
 
 ## MCD 与 MCD Peak Shift
 

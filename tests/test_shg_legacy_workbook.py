@@ -46,7 +46,7 @@ class ShgLegacyWorkbookTests(unittest.TestCase):
             loaded = self._state(folder)
             result = self._export(loaded)
             package = Path(result["out_folder"])
-            self.assertEqual({path.name for path in package.iterdir()}, {"shg.xlsx", "analysis_settings.json"})
+            self.assertEqual({path.name for path in package.iterdir()}, {"shg.xlsx", "analysis_settings.json", "shg_angular.png", "shg_polar.png"})
             self.assertIn("_515nm_", package.name)
             metadata = json.loads((package / "analysis_settings.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["processing_settings"]["peak_center_nm"], 515.)
@@ -73,7 +73,7 @@ class ShgLegacyWorkbookTests(unittest.TestCase):
             loaded = self._state(folder, compare=True)
             result = self._export(loaded)
             package = Path(result["out_folder"])
-            self.assertEqual(len(list(package.iterdir())), 2)
+            self.assertEqual(len(list(package.iterdir())), 4)
             with (package / "shg.xlsx").open("rb") as stream:
                 book = load_workbook(stream, read_only=True, data_only=True)
                 try:

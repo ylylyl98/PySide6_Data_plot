@@ -315,7 +315,7 @@ from ui_qt.controllers_mcd import McdController
 from ui_qt.controllers_compare import CompareController
 from ui_qt.controllers_power import PowerController
 from ui_qt.controllers_shg import ShgController
-from core.shg import ShgProcessResult, ShgSettings, ShgSweepData, process_shg_sweep
+from core.shg import ShgProcessResult, ShgSettings, ShgSweepData, process_shg_sweep, resolve_shg_center
 from core.shg_fit import (
     ShgAngularFitResult,
     ShgFitSettings,
@@ -3493,8 +3493,10 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
         self.shg_cosmic_enable_chk.toggled.connect(lambda _checked: self.shg_controller._on_shg_cosmic_param_changed())
         self.shg_spectrum_view_combo.currentTextChanged.connect(lambda _text: self.shg_controller._on_shg_spectrum_view_changed())
         self.shg_compare_display_combo.currentTextChanged.connect(lambda _text: self.shg_controller._on_shg_spectrum_view_changed())
+        self.shg_angle_view_combo.currentTextChanged.connect(lambda _text: self.shg_controller._on_shg_spectrum_view_changed())
         self.shg_angle_wrap_combo.currentTextChanged.connect(lambda _text: self.shg_controller._on_shg_param_changed())
         self.shg_include_failed_chk.toggled.connect(lambda _checked: self.shg_controller._on_shg_param_changed())
+        self.shg_auto_center_chk.toggled.connect(lambda _checked: self.shg_controller._on_shg_param_changed())
         self.shg_angle_cursor_spin.valueChanged.connect(lambda _value: self.shg_controller._on_shg_angle_cursor_changed())
         for spin in (
             self.shg_peak_center_spin,
@@ -6819,7 +6821,6 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                 if options.baseline_files
                 else None
             )
-            result = process_shg_sweep(data, settings, background=background)
             data_b: ShgSweepData | None = None
             background_b: ShgSweepData | None = None
             result_b: ShgProcessResult | None = None
@@ -6833,7 +6834,12 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                     if len(options.baseline_files) > 1
                     else None
                 )
-                result_b = process_shg_sweep(data_b, settings, background=background_b)
+            effective, sources = resolve_shg_center(
+                settings, (data, data_b) if data_b is not None else (data,), automatic=settings.automatic_center,
+            )
+            result = process_shg_sweep(data, effective, background=background, center_source=sources[0])
+            if data_b is not None:
+                result_b = process_shg_sweep(data_b, effective, background=background_b, center_source=sources[1])
                 if fit_settings.enabled:
                     try:
                         twist = fit_shg_twist_comparison(result, result_b, fit_settings)
@@ -8491,7 +8497,8 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
             angle_ax.set_xlabel("")
         else:
             residual_ax.set_visible(False)
-        angle_ax.set_title("Background-subtracted SHG area versus measured angle")
+        from core.shg_plot import angular_title
+        angle_ax.set_title(angular_title((fit,), None, enabled=True), fontweight="bold")
         angle_ax.set_xlabel("Measured angle (deg)")
         angle_ax.set_ylabel("Background-subtracted area (counts·nm)")
         angle_ax.grid(alpha=0.25)
@@ -8590,15 +8597,11 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                 )
                 plotted_residual = True
 
-        twist = self.loaded.shg_twist if self.loaded is not None else None
-        if twist is not None:
-            title = (
-                f"SHG twist comparison: Δxc={twist.delta_x_center_deg:.6g}°; "
-                f"twist={twist.signed_twist_angle_deg:.6g} ± {twist.twist_uncertainty_deg:.3g}°"
-            )
-        else:
-            title = "SHG comparison versus measured angle (fit unavailable)"
-        angle_ax.set_title(title)
+        from core.shg_plot import angular_title
+        fits = (self.loaded.shg_fit, self.loaded.shg_fit_b) if self.loaded else (None, None)
+        twist = self.loaded.shg_twist if self.loaded else None
+        title = angular_title(fits, twist, enabled=self.shg_fit_enable_chk.isChecked())
+        angle_ax.set_title(title, fontweight="bold")
         angle_ax.set_ylabel("Normalized area" if normalized else "Background-subtracted area (counts·nm)")
         angle_ax.grid(alpha=0.25)
         angle_ax.legend(loc="best", fontsize=8)
@@ -10542,7 +10545,15 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                 self._pl_heatmap_ax = None
                 self._pl_spectrum_ax = None
                 self._pl_last_plot_cube = None
-                if self.loaded.shg_compare and self.loaded.shg_result_b is not None:
+                comparing = self.loaded.shg_compare and self.loaded.shg_result_b is not None
+                if self.shg_angle_view_combo.currentText() == "Polar":
+                    from core.shg_plot import angular_title, plot_shg_polar
+                    results = (self.loaded.shg_result, self.loaded.shg_result_b) if comparing else (self.loaded.shg_result,)
+                    fits = (self.loaded.shg_fit, self.loaded.shg_fit_b) if comparing else (self.loaded.shg_fit,)
+                    title = angular_title(fits, self.loaded.shg_twist, enabled=self.shg_fit_enable_chk.isChecked())
+                    plot_shg_polar(self.figure.add_subplot(projection="polar"), results, fits, title,
+                                   normalized=comparing and self.shg_compare_display_combo.currentText() == "Normalized")
+                elif comparing:
                     self._plot_shg_comparison(self.loaded.shg_result, self.loaded.shg_result_b)
                 else:
                     self._plot_shg_result(self.loaded.shg_result)
@@ -10841,6 +10852,7 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                 *tuple(fit_settings.to_dict().values()),
                 self.shg_compare_display_combo.currentText(),
                 self.shg_spectrum_view_combo.currentText(),
+                self.shg_angle_view_combo.currentText(),
                 float(self.shg_angle_cursor_spin.value()),
             )
         if mode == "Power Dependent":
@@ -11570,6 +11582,7 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                 params=None,
                 shg_settings=self.shg_controller._shg_settings_from_ui(),
                 shg_fit_settings=self.shg_controller._shg_fit_settings_from_ui(),
+                shg_normalized_plots=self.loaded.shg_compare and self.shg_compare_display_combo.currentText() == "Normalized",
             )
         elif mode == "MCD":
             options = ExportOptions(
@@ -12175,6 +12188,7 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                         twist=loaded.shg_twist if len(shg_results) == 2 else None,
                         fit_settings=loaded.shg_fit_settings or options.shg_fit_settings,
                         processed_name=str(staged),
+                        normalized=options.shg_normalized_plots,
                     )
                     check_load_cancelled()
                     shg_package_dir.rmdir()
@@ -12184,6 +12198,7 @@ class MainWindow(FeatureTabsMixin, ToolsPageMixin, QMainWindow):
                 if not published and shg_package_dir.is_dir():
                     shg_package_dir.rmdir()
             log.emit("Exported SHG workbook: shg.xlsx (angle curves and all-angle spectra)")
+            log.emit("Exported angular plots: shg_angular.png and shg_polar.png")
             log.emit("Exported SHG settings: analysis_settings.json")
             out_folder = str(shg_package_dir)
             files_to_move = list(loaded.selected_files)

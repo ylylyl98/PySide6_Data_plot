@@ -68,7 +68,7 @@ def _isolated(case):
             left_min_nm=508., left_max_nm=512., right_min_nm=518., right_max_nm=522.,
             background_method="local_linear", sigma_clip=3., remove_cosmic_rays=True,
             cosmic_threshold_mad=8., cosmic_window_points=7, cosmic_max_width_points=3,
-            angle_scale=1., angle_offset_deg=0., angle_wrap_deg=None, include_failed_rows=False,
+            angle_scale=1., angle_offset_deg=0., angle_wrap_deg=None, include_failed_rows=False, automatic_center=False,
         )
         settings = ShgSettings()
         assert asdict(settings) == defaults
