@@ -14,10 +14,10 @@ from datetime import datetime
 import json
 import math
 from pathlib import Path
-import re
 import sys
 from threading import RLock
 
+from core.drr_inventory import is_measured_bn_name
 from core.drr_baseline_candidates import parse_drr_acquisition_conditions, spectral_grids_match
 from core.drr_sources import (DrrMeasurementAssignment, resolve_source_path,
     extract_wavelength_center_nm, wavelength_centers_match)
@@ -26,7 +26,6 @@ from core.load_cancellation import LoadCancelled, check_load_cancelled
 from core.provenance import _digest_signature
 
 
-_BN_NAME = re.compile(r'(?<![a-z0-9])bn[ _-]*back(?:ground)?(?=$|[^a-z])', re.I)
 _CONDITIONS = ('temperature', 'magnetic_field', 'polarization', 'rotation',
                'power', 'exposure', 'accumulation')
 _TIMING_CACHE = OrderedDict()
@@ -37,11 +36,6 @@ _LOG_CACHE = OrderedDict()
 _LOG_CACHE_LOCK = RLock()
 _LOG_CACHE_MAX_BYTES = 32 * 1024 * 1024
 _LOG_CACHE_MAX_ENTRIES = 128
-
-
-def is_measured_bn_name(filename) -> bool:
-    """Recognize BNback/BNbackground tokens, including 'BN back'."""
-    return bool(_BN_NAME.search(Path(str(filename)).stem))
 
 
 @dataclass(frozen=True)

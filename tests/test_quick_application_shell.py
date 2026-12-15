@@ -404,6 +404,7 @@ class QuickApplicationShellTests(unittest.TestCase):
         heading = self.parameter_item(pane, "app_parameter_group_advanced")
         body = self.parameter_item(pane, "app_parameter_group_body_advanced")
         self.assertFalse(body.isVisible())
+        self.assertIsNone(body.findChild(QObject, "app_parameter_sample"))
         heading.forceActiveFocus()
         QTest.keyClick(window, Qt.Key_Space)
         QTest.qWait(20)

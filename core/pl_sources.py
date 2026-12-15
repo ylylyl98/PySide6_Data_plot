@@ -3,39 +3,43 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 from typing import List, Sequence
 
 from core.file_ops import _nat_key
-from core.source_identity import match_source_identity
+from core.load_cancellation import check_load_cancelled
+from core.source_identity import SourceIdentityIndex
 
 
-def list_pl_source_files(folder: str) -> List[str]:
+def list_pl_source_files(folder: str, *, stats=None) -> List[str]:
     """Return raw PL inputs plus saved PL DAT results as portable paths."""
     root = Path(folder)
-    if not root.is_dir():
-        return []
-    candidates: list[Path] = []
-    try:
-        candidates.extend(
-            path
-            for path in root.iterdir()
-            if path.is_file() and path.suffix.lower() in {".csv", ".xlsx", ".dat"}
-        )
-        initial = root / "Initial Data"
-        if initial.is_dir():
-            candidates.extend(
-                path
-                for path in initial.rglob("*")
-                if path.is_file() and path.suffix.lower() in {".csv", ".xlsx", ".dat"}
-            )
-        processed = root / "Processed Data" / "PL"
-        if processed.is_dir():
-            candidates.extend(path for path in processed.rglob("*.dat") if path.is_file())
-    except OSError:
-        pass
-    names = {path.relative_to(root).as_posix() for path in candidates}
+    names = set()
+    # Windows directory enumeration already returns the size and timestamps.
+    # Keep them for the picker instead of reopening every file for a stat.
+    raw = {".csv", ".xlsx", ".dat"}
+    pending = [(root, "", raw, False), (root / "Initial Data", "Initial Data/", raw, True),
+               (root / "Processed Data" / "PL", "Processed Data/PL/", {".dat"}, True)]
+    while pending:
+        directory, prefix, suffixes, recursive = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    check_load_cancelled()
+                    name = prefix + entry.name
+                    try:
+                        if recursive and entry.is_dir(follow_symlinks=False):
+                            pending.append((entry.path, name + "/", suffixes, True))
+                        elif os.path.splitext(entry.name)[1].lower() in suffixes and entry.is_file():
+                            if stats is not None:
+                                stats[name] = entry.stat()
+                            names.add(name)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return sorted(names, key=_nat_key)
 
 
@@ -74,11 +78,13 @@ def discover_pl_processing_status(
         for source in sources
         if not str(source).replace("\\", "/").casefold().startswith("processed data/pl/")
     ]
+    index = SourceIdentityIndex(root, raw_sources)
     status: dict[str, str] = {}
     ambiguous: set[str] = set()
     try:
         metadata_files = metadata_root.rglob("*.metadata.json")
         for metadata_path in metadata_files:
+            check_load_cancelled()
             try:
                 payload = json.loads(metadata_path.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError):
@@ -102,8 +108,7 @@ def discover_pl_processing_status(
             for descriptor in descriptors:
                 if not isinstance(descriptor, dict):
                     continue
-                matched, uncertain = match_source_identity(
-                    root, raw_sources,
+                matched, uncertain = index.match(
                     relative_path=str(descriptor.get("source_relative_path", "")),
                     path=str(descriptor.get("source_path", descriptor.get("path", ""))),
                     legacy_name=str(descriptor.get("name", descriptor.get("source_file", descriptor.get("filename", "")))),

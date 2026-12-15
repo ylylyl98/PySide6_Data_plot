@@ -17,6 +17,9 @@ _LABELS = {"bn": "BN", "p": "P", "n": "N", "pn": "P + N", "custom": "Custom"}
 class BackgroundSourceCatalogBridge(SourceCatalogBridge):
     """Choose identities; application validation remains in the background worker."""
 
+    # Reference rows carry header-derived state which is always rechecked.
+    _trust_stored_list = False
+
     selectionCancelled = Signal()
     selectionEdited = Signal("QVariantList")
 
@@ -38,11 +41,12 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         self._include_backgrounds = True
         self._bn_header_cache = OrderedDict()
         self._bn_header_lock = Lock()
+        self._hidden_bn = set()
 
     def _protect_measured_bn(self):
         return self._inventory_kind == 'drr' and self._source_kind == 'bn' and self._role == 'background'
 
-    def _is_generated_bn(self, value):
+    def _is_generated_bn(self, value, *, resolved_stat=None):
         """Inspect only the CSV header; cache by file identity, not filename."""
         path = Path(value)
         if any(part.casefold() == '.drr_bn_calibration' for part in path.parts):
@@ -50,8 +54,12 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         if path.suffix.casefold() != '.csv':
             return False
         try:
-            stat = path.stat()
-            identity = (str(path.resolve()).casefold(), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            # Inventory scans already resolved and stat'ed this file. Direct
+            # selections and acceptance always obtain a fresh identity.
+            if resolved_stat is None:
+                path = path.resolve()
+                resolved_stat = path.stat()
+            identity = (str(path).casefold(), resolved_stat.st_size, resolved_stat.st_mtime_ns, resolved_stat.st_ctime_ns)
             with self._bn_header_lock:
                 if identity in self._bn_header_cache:
                     self._bn_header_cache.move_to_end(identity)
@@ -83,7 +91,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         label = self._role if self._role in {"P", "N"} else _LABELS[self._source_kind]
         can_accept = bool(self._selected) if self._multiple else len(self._selected) == 1
         can_accept = can_accept or not self._selected and self._selection_touched
-        hidden_selected = self._protect_measured_bn() and any(self._is_generated_bn(path) for path in self._selected)
+        hidden_selected = bool(self._hidden_bn)
         if hidden_selected:
             can_accept = False
         state.update(backgroundSelection=True, selectionTitle=f"Choose {label} references",
@@ -113,7 +121,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         self._multiple = bool(multiple) or role == "background"
         self._query, self._show_all_files, self._include_all = "", False, False
         self._selected_group, self._focused = "", ""
-        selected = [self._local_path(value, root) for value in selected]
+        selected = [self._input_path(value, root) for value in selected]
         if not self._multiple:
             selected = selected[-1:]
         if self._configure("drr", str(root), selected, False):
@@ -132,7 +140,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         self._multiple = True
         self._query, self._show_all_files, self._include_all = "", False, False
         self._selected_group, self._focused = "", ""
-        selected = [self._local_path(value, root) for value in selected]
+        selected = [self._input_path(value, root) for value in selected]
         self._configure("drr", str(root), selected, False)
         self._resume_selection_catalog(reuse_catalog)
 
@@ -150,7 +158,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             # A lightweight watch check should use the retained inventory.
             self._cancel = None
             self._sync_watches()
-            self._watch_timer.start(0)
+            self._check_on_open()
         else:
             self.refresh()
 
@@ -163,6 +171,17 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             self._selected, self._explicit_selected = paths, set(paths)
             self._refresh_models()
 
+    def portable_selection(self):
+        """Both the folder and selected identities have already been resolved."""
+        root = Path(self._folder)
+        names = []
+        for path in self._selected:
+            try:
+                names.append(Path(path).relative_to(root).as_posix())
+            except ValueError:
+                names.append(path)
+        return tuple(dict.fromkeys(names))
+
     def set_edit_enabled(self, enabled):
         enabled = bool(enabled)
         if self._editing_enabled != enabled:
@@ -172,48 +191,78 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             self.snapshotChanged.emit()
 
     @staticmethod
-    def _local_path(value, root):
+    def _input_path(value, root):
         url = value if isinstance(value, QUrl) else QUrl(str(value))
         path = Path(url.toLocalFile() if url.isLocalFile() else str(value))
-        return str((path if path.is_absolute() else root / path).resolve())
+        return path if path.is_absolute() else root / path
 
-    def _source_paths(self, root, include_all):
+    @classmethod
+    def _local_path(cls, value, root):
+        return str(cls._input_path(value, root).resolve())
+
+    def _source_paths(self, root, include_all, stats, plain_files):
         if self._inventory_kind == 'megasweep':
             from core.megasweep_catalog import source_paths
-            return source_paths(root)
-        from core.drr_sources import drr_source_paths
-        return drr_source_paths(root, include_all=include_all)
+            return source_paths(root, stats=stats)
+        from core.drr_inventory import drr_source_paths
+        return drr_source_paths(root, include_all=include_all, stats=stats, plain_files=plain_files)
 
-    def _scan_catalog(self, folder, workflow, *, include_all=False, cancellation=None, **options):
-        from core.drr_measured_bn import is_measured_bn_name
-        from core.drr_pn_pairing import detect_pn_role
-        from core.load_cancellation import load_scope
+    def _scan_options(self):
+        # Capture the kind on the GUI thread before the worker starts.
+        kind = self._role.lower() if self._role in {"P", "N"} else self._source_kind
+        return dict(preferred_kind=kind if not self._catalog["files"] else None)
+
+    def _scan_inventory(self, folder, workflow, include_all, publish_initial, *, previous=None):
+        entries = []
+        signature = self._source_inventory(folder, workflow, include_all, entries=entries)
+        return signature, dict(entries=entries, publish_initial=publish_initial)
+
+    def _scan_catalog(self, folder, workflow, *, include_all=False, cancellation=None,
+                      preferred_kind=None, publish_initial=None, entries=None, **options):
+        from core.drr_inventory import detect_pn_role, is_measured_bn_name
+        from core.load_cancellation import check_load_checkpoint, load_scope
         root = Path(folder).resolve()
         with load_scope(cancellation):
-            rows = []
-            for path in self._source_paths(root, include_all):
-                if cancellation:
-                    cancellation.check()
-                if path.suffix.casefold() != ".csv":
-                    continue
+            if entries is None:
+                entries = []
+                self._source_inventory(root, workflow, include_all, entries=entries)
+            rows, candidates = [], []
+            resolved_parents = {}
+            for path, stat, plain in entries:
+                check_load_checkpoint()
+                label = "BN" if is_measured_bn_name(path.name) else detect_pn_role(path.name) or "CSV"
+                candidates.append((path, label, stat, plain))
+            if preferred_kind and publish_initial:
+                # Verify the newest matching references before unrelated CSVs.
+                candidates.sort(key=lambda item: (not self._matches_label(preferred_kind, item[1]),
+                                                  -item[2].st_mtime_ns, str(item[0]).casefold()))
+            for path, label, stat, plain in candidates:
+                check_load_checkpoint()
+                if preferred_kind and publish_initial and rows and (
+                        len(rows) >= 32 or not self._matches_label(preferred_kind, label)):
+                    publish_initial(dict(files=list(rows), groups=[], sources=(), provisional=True))
+                    publish_initial = None
                 try:
-                    stat = path.stat()
+                    if plain:
+                        # The directory entry already has the on-disk filename.
+                        # Resolve the parent once, including directory aliases.
+                        parent = path.parent
+                        if parent not in resolved_parents:
+                            resolved_parents[parent] = parent.resolve()
+                        identity = resolved_parents[parent] / path.name
+                    else:
+                        identity = path.resolve()
                 except OSError:
                     continue
-                # The inventory already supplies absolute paths below a
-                # resolved root. Resolve each file once for aliases, then use
-                # that identity for both its id and its portable name.
-                identity = path.resolve()
                 try:
                     name = identity.relative_to(root).as_posix()
                 except ValueError:
                     name = str(identity)
-                label = "BN" if is_measured_bn_name(path.name) else detect_pn_role(path.name) or "CSV"
                 modified = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
                 relative_parent = str(Path(name).parent).replace("\\", "/")
                 rows.append(dict(id=str(identity), source=name,
                                  name=path.name, kind=label, status="", saved=False,
-                                 generatedBN=self._is_generated_bn(identity) if self._inventory_kind == 'drr' else False,
+                                 generatedBN=self._is_generated_bn(identity, resolved_stat=stat) if self._inventory_kind == 'drr' else False,
                                  modified=stat.st_mtime, size=stat.st_size, processedAt="",
                                  background=label != "CSV",
                                  summary=f"{label} · {modified} · {relative_parent}",
@@ -221,63 +270,76 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             return dict(files=sorted(rows, key=lambda row: (-row["modified"], row["source"].casefold())),
                         groups=[], sources=())
 
-    def _source_inventory(self, folder, workflow, include_all=False):
+    def _source_inventory(self, folder, workflow, include_all=False, *, entries=None):
         """Reference choices depend on CSV metadata, not saved DRR history."""
         from core.load_cancellation import check_load_cancelled
         root = Path(folder).resolve()
-        rows = []
-        for path in self._source_paths(root, include_all):
+        rows, stats = [], {}
+        plain_files = set() if entries is not None else None
+        for path in self._source_paths(root, include_all, stats, plain_files):
             check_load_cancelled()
             if path.suffix.casefold() != ".csv":
                 continue
             try:
-                stat = path.stat()
+                stat = stats.get(path) or path.stat()
             except OSError:
                 continue
+            if entries is not None:
+                entries.append((path, stat, path in plain_files))
             rows.append([path.relative_to(root).as_posix(), stat.st_size, stat.st_mtime_ns])
         return sorted(rows)
 
+    @staticmethod
+    def _matches_label(kind, label):
+        return kind == "custom" or label in ({"P", "N"} if kind == "pn" else {_LABELS[kind]})
+
     def _matches_kind(self, row):
         kind = self._role.lower() if self._role in {"P", "N"} else self._source_kind
-        return kind == "custom" or row["kind"] in ({"P", "N"} if kind == "pn" else {_LABELS[kind]})
+        return self._matches_label(kind, row["kind"])
 
     def _refresh_models(self):
         # Filename hints only narrow the list. They never relabel the draft or
         # certify acquisition compatibility, gates, or an eligible background.
-        self._indexed_catalog = self._catalog
-        self._lookup = {row["id"]: row for row in self._catalog["files"]}
-        self._counts = {status: 0 for status in ("new", "processed", "unknown")}
+        if self._indexed_catalog is not self._catalog:
+            self._indexed_catalog = self._catalog
+            self._lookup = {row["id"]: row for row in self._catalog["files"]}
         terms = self._query.casefold().replace("−", "-").split()
         selected = set(self._selected)
+        protect_bn = self._protect_measured_bn()
+        # Snapshot bindings can run several times per click. Revalidate on
+        # open/refresh, on new selections and at acceptance, never in a getter.
+        self._hidden_bn = {path for path in selected if self._is_generated_bn(path)} if protect_bn else set()
         rows = []
         for row in self._catalog["files"]:
             # Old optimistic caches predate this marker; hide unknown entries
             # until the worker rechecks their headers, even when selected.
-            if self._protect_measured_bn() and row.get('generatedBN') is not False:
+            if protect_bn and (row.get('generatedBN') is not False or row["id"] in self._hidden_bn):
                 continue
             if not self._show_all_files and not self._matches_kind(row) and row["id"] not in selected:
                 continue
-            searchable = (row["source"] + " " + row["detail"]).casefold().replace("−", "-")
-            if any(term not in searchable for term in terms):
-                continue
-            rows.append({**row, "selected": row["id"] in selected, "focused": row["id"] == self._focused})
+            if terms:
+                searchable = (row["source"] + " " + row["detail"]).casefold().replace("−", "-")
+                if any(term not in searchable for term in terms):
+                    continue
+            rows.append(row)
         self._groups.replace([])
-        self._files.replace(rows)
-        self._refresh_selection()
+        self._show_files(rows)
 
-    def _refresh_selection(self):
+    def _chosen_paths(self):
         """Keep previous draft identities, but never show a managed BN as raw."""
-        selected = set(self._selected)
-        self._files.replace([row if (row['selected'] == (row['id'] in selected)
-            and row['focused'] == (row['id'] == self._focused)) else
-            {**row, 'selected': row['id'] in selected, 'focused': row['id'] == self._focused}
-            for row in self._files.rows])
-        visible = [path for path in self._selected
-                   if not self._protect_measured_bn() or not self._is_generated_bn(path)]
-        self._chosen.replace([{**self._lookup.get(path, dict(id=path, name=Path(path).name,
-            source=path, status='external', detail='Selected external file')), 'selected': True}
-            for path in visible])
-        self.snapshotChanged.emit()
+        return (path for path in self._selected if path not in self._hidden_bn)
+
+    def _selection_changed(self):
+        # A nonmatching row is pinned only while selected. Such edits change
+        # list membership, including replacement in a single-file P/N picker.
+        changed = self._marked_paths.symmetric_difference(self._selected)
+        if not self._show_all_files and any(
+                path in self._lookup and not self._matches_kind(self._lookup[path]) for path in changed):
+            self._refresh_models()
+        else:
+            self._hidden_bn.intersection_update(self._selected)
+            self._refresh_selection()
+        self.selectionEdited.emit(list(self._selected))
 
     @Slot(str, "QVariant")
     def setParameter(self, key, value):
@@ -298,6 +360,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             return
         self._selection_touched = True
         if selected:
+            self._hidden_bn.discard(path)
             if not self._multiple:
                 self._selected = [path]
                 self._explicit_selected = {path}
@@ -308,8 +371,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         elif path in self._selected:
             self._selected.remove(path)
             self._explicit_selected.discard(path)
-        self._refresh_models()
-        self.selectionEdited.emit(list(self._selected))
+        self._selection_changed()
 
     @Slot("QVariantList")
     def addExternal(self, values):
@@ -318,11 +380,11 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         paths = [self._local_path(value, Path(self._folder)) for value in values]
         if self._reject_generated_bn(paths):
             return False
+        self._hidden_bn.difference_update(paths)
         self._selected = list(dict.fromkeys([*self._selected, *paths])) if self._multiple else paths[-1:]
         self._explicit_selected = set(self._selected)
         self._focused, self._selection_touched = paths[-1], True
-        self._refresh_models()
-        self.selectionEdited.emit(list(self._selected))
+        self._selection_changed()
         return True
 
     def accept_external(self, token, values):
@@ -345,7 +407,9 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
 
     @Slot()
     @Slot(bool)
-    def refresh(self, force=False):
+    def refresh(self, force=False, *, quiet=False):
+        # Reference rows show header-derived state, so a changed file is
+        # always rechecked visibly here; ``quiet`` applies to measurements.
         if self._selection_open:
             super().refresh(force)
 
@@ -361,10 +425,9 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         elif action == "clear":
             self._selection_touched = True
             self._selected, self._explicit_selected = [], set()
-            self._refresh_models()
-            self.selectionEdited.emit([])
+            self._selection_changed()
         elif action == "accept":
-            if self.snapshot["canAccept"]:
+            if self.snapshot["canAccept"] and not self._reject_generated_bn(self._selected):
                 selected = list(self._selected)
                 self._stop_selection()
                 self.snapshotChanged.emit()

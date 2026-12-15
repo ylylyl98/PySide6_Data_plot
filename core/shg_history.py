@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
-from core.source_identity import match_source_identity
+from core.load_cancellation import check_load_cancelled
+from core.source_identity import SourceIdentityIndex
 
 
 @dataclass(frozen=True)
@@ -50,9 +51,9 @@ def scan_shg_history(
     """
     root = Path(experiment_root)
     metadata_root = root / "Processed Data" / "SHG"
-    if not metadata_root.is_dir():
+    if not sources or not metadata_root.is_dir():
         return ShgHistorySnapshot({}, {})
-    raw_sources = tuple(str(source) for source in sources)
+    identities = SourceIdentityIndex(root, sources)
     status: dict[str, str] = {}
     role_sets: dict[str, set[str]] = {}
     ambiguous: set[str] = set()
@@ -63,6 +64,7 @@ def scan_shg_history(
             key=lambda path: str(path).casefold(),
         )
         for metadata_path in metadata_files:
+            check_load_cancelled()
             try:
                 payload = json.loads(metadata_path.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError):
@@ -82,9 +84,7 @@ def scan_shg_history(
                 if not isinstance(descriptor, dict):
                     continue
                 role = str(descriptor.get("role", "source")).strip().casefold() or "source"
-                matched, uncertain = match_source_identity(
-                    root,
-                    raw_sources,
+                matched, uncertain = identities.match(
                     relative_path=str(descriptor.get("source_relative_path", "")),
                     path=str(descriptor.get("source_path", descriptor.get("path", ""))),
                     legacy_name=str(descriptor.get("name", descriptor.get("source_file", descriptor.get("filename", "")))),

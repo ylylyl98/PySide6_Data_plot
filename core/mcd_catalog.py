@@ -6,8 +6,43 @@ import json
 from pathlib import Path
 from typing import List
 
+from collections import OrderedDict
+from threading import RLock
+
 from core.file_ops import _nat_key, list_root_csvs
-from core.source_identity import match_source_identity
+from core.source_identity import SourceIdentityIndex
+
+
+# Every picker scan used to parse all saved-settings files again, twice. Keep
+# only the fields the history lookups read, for the exact file version seen.
+_HISTORY_FIELDS = ("workflow", "sources", "source_relative_path", "source_path", "source_file",
+                   "filename", "created_utc", "windows", "mcd_b")
+_HISTORY_SETTINGS: OrderedDict = OrderedDict()
+_HISTORY_SETTINGS_LOCK = RLock()
+
+
+def read_history_settings(path: str | Path) -> dict | None:
+    """Return the history fields of one saved-settings file; treat as read-only.
+
+    ``None`` means the file does not hold a JSON object. Errors are raised as
+    by reading and decoding the file directly.
+    """
+    path = Path(path)
+    stat = path.stat()
+    key, signature = str(path), (stat.st_mtime_ns, stat.st_size)
+    with _HISTORY_SETTINGS_LOCK:
+        cached = _HISTORY_SETTINGS.get(key)
+        if cached is not None and cached[0] == signature:
+            _HISTORY_SETTINGS.move_to_end(key)
+            return cached[1]
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    fields = {name: payload[name] for name in _HISTORY_FIELDS if name in payload} if isinstance(payload, dict) else None
+    with _HISTORY_SETTINGS_LOCK:
+        _HISTORY_SETTINGS[key] = (signature, fields)
+        _HISTORY_SETTINGS.move_to_end(key)
+        while len(_HISTORY_SETTINGS) > 8192:
+            _HISTORY_SETTINGS.popitem(last=False)
+    return fields
 
 
 def list_mcd_csv_files(folder: str) -> List[str]:
@@ -46,18 +81,21 @@ def discover_mcd_processing_status(
     *, ambiguous_sources: set[str] | None = None,
 ) -> dict[str, str]:
     """Map raw MCD sources to the newest matching saved-analysis timestamp."""
+    from core.load_cancellation import check_load_cancelled
+
     root = Path(experiment_root)
     metadata_root = root / "Processed Data" / "MCD"
     if not metadata_root.is_dir():
         return {}
-    raw_sources = [str(source) for source in sources]
+    identities = SourceIdentityIndex(root, sources)
     status: dict[str, str] = {}
     ambiguous: set[str] = set()
     try:
         settings_files = metadata_root.rglob("*_MCD_settings*.json")
         for settings_path in settings_files:
+            check_load_cancelled()
             try:
-                payload = json.loads(settings_path.read_text(encoding="utf-8"))
+                payload = read_history_settings(settings_path)
             except (OSError, UnicodeError, json.JSONDecodeError):
                 continue
             if not isinstance(payload, dict):
@@ -69,8 +107,7 @@ def discover_mcd_processing_status(
                 descriptor = next((item for item in descriptor if isinstance(item, dict) and str(item.get("role", "")).casefold() == "measurement"), {})
             elif not isinstance(descriptor, dict):
                 descriptor = {}
-            matched, uncertain = match_source_identity(
-                root, raw_sources,
+            matched, uncertain = identities.match(
                 relative_path=str(payload.get("source_relative_path", descriptor.get("source_relative_path", "") if descriptor else "")),
                 path=str(payload.get("source_path", descriptor.get("source_path", "") if descriptor else "")),
                 legacy_name=str(payload.get("source_file", descriptor.get("source_file", descriptor.get("filename", "")) if descriptor else payload.get("filename", ""))),

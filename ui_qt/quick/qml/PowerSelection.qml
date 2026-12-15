@@ -9,17 +9,18 @@ Rectangle {
     objectName: "power_selection"
     required property var bridge
     required property var colors
-    readonly property var state: bridge.snapshot
+    readonly property var state: bridge.viewState
     readonly property var draft: state.draft || ({})
     readonly property var selected: state.selectedMeasurement && state.selectedMeasurement.key ? state.selectedMeasurement : undefined
+    readonly property string optionsSignature: JSON.stringify(options())
+    readonly property var choices: JSON.parse(optionsSignature)
     property bool combineMode: state.combinationKeys.length > 0
     color: colors.inset
     Accessible.role: Accessible.Pane
     Accessible.name: combineMode ? "Choose same-channel power segments" : "Choose a power measurement group"
 
     function sourceLabel(key) {
-        let source = state.availableSweeps.find(function(source) { return source.key === key })
-        return source ? source.title : key ? "Missing source: " + key : "Unassigned"
+        return key ? state.sourceLabels[key] ?? ("Missing source: " + key) : "Unassigned"
     }
     function options() {
         let keys = selected ? selected.sources : []
@@ -38,17 +39,15 @@ Rectangle {
             objectName: "power_draft_" + row.role
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            readonly property string optionsSignature: JSON.stringify(page.options())
-            readonly property var choices: JSON.parse(optionsSignature)
-            model: choices.map(function(option) { return option.label })
-            currentIndex: choices.findIndex(function(option) { return option.value === (page.draft[row.role] || "") })
+            model: page.choices.map(function(option) { return option.label })
+            currentIndex: page.choices.findIndex(function(option) { return option.value === (page.draft[row.role] || "") })
             Accessible.name: row.role + " source sweep"
             Accessible.description: page.sourceLabel(page.draft[row.role] || "")
             hoverEnabled: true
             Basic.ToolTip.visible: hovered
             Basic.ToolTip.text: Accessible.description
             Basic.ToolTip.delay: 700
-            onActivated: function(index) { page.bridge.setParameter("draft." + row.role, choices[index].value) }
+            onActivated: function(index) { page.bridge.setParameter("draft." + row.role, page.choices[index].value) }
         }
     }
     ColumnLayout {
@@ -104,33 +103,30 @@ Rectangle {
                         Layout.fillHeight: true
                         clip: true
                         spacing: 2
-                        model: page.combineMode ? page.state.availableSweeps.filter(function(source) {
-                            return (!page.state.query || (source.title + " " + source.key).toLowerCase().indexOf(page.state.query.toLowerCase()) >= 0)
-                                && (page.state.historyFilter === "all" || source.status.toLowerCase() === page.state.historyFilter)
-                        }) : page.state.measurementGroups
+                        model: page.combineMode ? page.bridge.availableSweepsModel : page.bridge.measurementGroupsModel
                         delegate: Basic.ItemDelegate {
-                            id: entry
-                            required property var modelData
+                            id: delegateItem
+                            required property var entry
                             required property int index
                             width: catalogList.width
-                            highlighted: page.combineMode ? modelData.chosen : modelData.key === page.state.selectedGroup
+                            highlighted: entry.selected || entry.focused
                             implicitHeight: entryText.implicitHeight + 16
-                            Accessible.name: page.combineMode ? modelData.title : modelData.label
-                            Accessible.description: page.combineMode ? modelData.key : modelData.sources.join("\n")
+                            Accessible.name: entry.title ?? entry.label
+                            Accessible.description: entry.sources ? entry.sources.join("\n") : entry.key
                             contentItem: Column {
                                 id: entryText
                                 spacing: 3
-                                Text { width: parent.width; text: page.combineMode ? entry.modelData.title : entry.modelData.label; color: page.colors.text; wrapMode: Text.Wrap; font.weight: entry.highlighted ? Font.DemiBold : Font.Normal }
-                                Text { width: parent.width; text: page.combineMode ? entry.modelData.status + (entry.modelData.combined ? " · Combined" : "") : entry.modelData.modifiedText; color: page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11 }
+                                Text { width: parent.width; text: delegateItem.Accessible.name; color: page.colors.text; wrapMode: Text.Wrap; font.weight: delegateItem.highlighted ? Font.DemiBold : Font.Normal }
+                                Text { width: parent.width; text: delegateItem.entry.modifiedText ?? (delegateItem.entry.status + (delegateItem.entry.combined ? " · Combined" : "")); color: page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11 }
                             }
-                            background: Rectangle { color: entry.highlighted ? page.colors.selected : entry.hovered ? page.colors.hover : "transparent"; radius: 3 }
+                            background: Rectangle { color: delegateItem.highlighted ? page.colors.selected : delegateItem.hovered ? page.colors.hover : "transparent"; radius: 3 }
                             Basic.ToolTip.visible: hovered
                             Basic.ToolTip.text: Accessible.description
                             Basic.ToolTip.delay: 700
                             onClicked: {
                                 catalogList.currentIndex = index
-                                if (page.combineMode) page.bridge.invoke("toggle-combine:" + modelData.key)
-                                else page.bridge.setParameter("selectedGroup", modelData.key)
+                                if (page.combineMode) page.bridge.invoke("toggle-combine:" + entry.key)
+                                else page.bridge.setParameter("selectedGroup", entry.key)
                             }
                         }
                         Basic.ScrollBar.vertical: Basic.ScrollBar {}
@@ -187,13 +183,13 @@ Rectangle {
                         Layout.fillWidth: true
                         visible: page.combineMode
                         Repeater {
-                            model: page.state.combinationKeys
+                            model: page.bridge.chosenSweepsModel
                             delegate: RowLayout {
                                 id: chosen
-                                required property var modelData
+                                required property var entry
                                 Layout.fillWidth: true
-                                Text { text: page.sourceLabel(chosen.modelData); color: page.colors.text; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.minimumWidth: 0 }
-                                AppButton { colors: page.colors; text: "Remove"; compact: true; onClicked: page.bridge.invoke("toggle-combine:" + chosen.modelData) }
+                                Text { text: chosen.entry.title; color: page.colors.text; wrapMode: Text.Wrap; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                                AppButton { colors: page.colors; text: "Remove"; compact: true; onClicked: page.bridge.invoke("toggle-combine:" + chosen.entry.key) }
                             }
                         }
                         Flow {

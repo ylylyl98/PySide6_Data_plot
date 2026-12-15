@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from importlib import import_module
 from math import isfinite
 from pathlib import Path
 from time import perf_counter
@@ -129,6 +130,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._result = ""
         self._sequence = 0
         self._pending = {}
+        self._drr_preload = None
         self._load_cancellation = None
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dptk-quick")
         self._appearance = QuickAppearance(settings, self)
@@ -202,6 +204,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                     dividerRight=float(self._grid.right) if self._grid is not None else .96,
                     canExport=available and self._cube is not None and self._source is not None and self._export_valid and not self._busy)
         child = self._workflow_bridges.get(self._workflow)
+        child_state = None
         if child is not None:
             child_state = self._child_view_state(child)
             for name in ("busy", "progress", "sourcePath", "status", "exportLabel", "plotTool", "canExport", "parameterGroups",
@@ -229,7 +232,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             state["sideBySide"] = self._child_side_by_side(child_state)
             # Native workspaces own their empty, loading and error states too.
             state["workspaceMessage"] = ""
-        state.update(self._peak_snapshot(), **self._maintenance_snapshot(), appearance=self._appearance.mode,
+        state.update(self._peak_snapshot(child_state), **self._maintenance_snapshot(), appearance=self._appearance.mode,
             drrAnalysisBusy=self._drr_analysis_launcher is not None and self._drr_analysis_launcher.busy,
             canAddDrrAnalysis=self._workflow == "drr" and self._drr_products is not None and not self._busy)
         update_state = self._update_bridge.snapshot if self._update_bridge is not None else {}
@@ -384,7 +387,6 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
 
     def _remember_drr_matching_pools(self):
         """Retain choices in this experiment, without retaining matching approvals."""
-        from ui_qt.quick.drr_background_workflow import matching_pool_draft
         if not self._folder:
             return
         folder = str(Path(self._folder).resolve())
@@ -402,6 +404,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             drafts = {current.kind: current}
         else:
             return
+        from ui_qt.quick.drr_background_workflow import matching_pool_draft
         for kind, draft in drafts.items():
             pool = matching_pool_draft(draft)
             if pool is None:
@@ -678,6 +681,11 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
 
     @staticmethod
     def _child_view_state(child):
+        # MCD keeps the complete file catalog in viewState for API clients.
+        # The shell only needs the same lightweight fields as the workspace.
+        state = getattr(child, "workspaceState", None)
+        if state is not None:
+            return state
         state = getattr(child, "viewState", None)
         return child.snapshot if state is None else state
 
@@ -686,10 +694,11 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         return bool(state.get("sideBySide", state.get("inspectionVisible") and
                          state.get("view") == "intensity" and len(state.get("visibleChannels", ())) > 1))
 
-    def _child_changed(self, key):
+    def _child_changed(self, key, state=None):
         if self._closed:
             return
-        state = self._child_view_state(self._workflow_bridges[key])
+        if state is None:
+            state = self._child_view_state(self._workflow_bridges[key])
         paths = tuple(map(str, state.get("resultPaths", ())))
         if paths != self._child_export_paths.get(key, ()):
             self._child_export_paths[key] = paths
@@ -752,7 +761,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                 return
             if key == "cmp" and purpose in {"sources", "select-files"}:
                 child = self._workflow_bridges[key]
-                folder = child.snapshot.get("sourcePath") or self._folder
+                folder = self._child_view_state(child).get("sourcePath") or self._folder
                 if folder:
                     self._source_catalog.openCompare(folder, child.pickerSelected(), child.pickerOptions())
                     self.sourceCatalogRequested.emit()
@@ -802,8 +811,9 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             child.adoptProducts(self._mcd_shared_products)
         if key == "power":
             self._sync_power_references(child, refresh=True)
-        self._status = self._child_view_state(child)["status"]
-        self._child_changed(key)
+        state = self._child_view_state(child)
+        self._status = state["status"]
+        self._child_changed(key, state)
         return child
 
     def _share_mcd_products(self, source_key, products):
@@ -818,7 +828,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         if references != self._power_compare_references:
             child.setCompareReferences(references)
             self._power_compare_references = references
-            if refresh and child.snapshot.get("sourcePath"):
+            if refresh and self._child_view_state(child).get("sourcePath"):
                 child.invoke("refresh-catalog")
 
     def _publish(self):
@@ -979,6 +989,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             except OSError as exc:
                 self._message(f"Could not clear this center template: {exc}")
                 return
+            self._drr_display.clear_local_regions()
             self._drr_display.set_memory_status(f"Cleared {center} nm center template", available=True)
         elif action == "memory.auto":
             self._message("Restored automatic display ranges for this load.")
@@ -1188,6 +1199,20 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             restore_files=self._drr_display.memory_preferences["files"],
             restore_centers=self._drr_display.memory_preferences["centers"])
 
+    def _prepare_drr_imports(self, *, saved):
+        """Use one worker while browsing, leaving the other free for selection.
+
+        Imports only. Do not inspect inputs, choose a background or construct
+        figures here. Actual loads import their own dependencies as usual, so
+        they never have to wait on a speculative Future or adopt its errors.
+        """
+        if self._closed or self._drr_preload is not None:
+            return
+        def prepare():
+            import_module("scipy.signal")
+            import_module("matplotlib.figure" if saved else "core.data_io")
+        self._drr_preload = self._executor.submit(prepare)
+
     def _load_drr(self, *, reprocess=False, restore_background=False, auto_open_background=False):
         if not self._sources and self._drr_products is None:
             self._publish()
@@ -1239,21 +1264,28 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             from dataclasses import replace
             request = replace(request, background_mode="imported", backgrounds=())
         automatic_bn = self._automatic_bn_enabled()
+        raw_csv = bool(request.files) and all(Path(name).suffix.lower() == ".csv" for name in request.files)
+        imported_dat = len(request.files) == 1 and Path(request.files[0]).suffix.lower() == ".dat"
         def load():
             with load_scope(cancellation):
                 captured = request
-                if restore_background:
+                if restore_background and raw_csv:
                     from ui_qt.quick.drr_background_restore import restore_saved_background
                     captured = restore_saved_background(request, auto_bn_compare=automatic_bn)
-                    if (all(Path(name).suffix.lower() == ".csv" for name in captured.files)
-                            and captured.background_recipe is None):
+                    if captured.background_recipe is None:
                         cancellation.check()
                         return None
+                if imported_dat:
+                    # DAT bypasses the CSV processing stack. Keep first-time
+                    # Matplotlib initialization off the GUI thread as well.
+                    import_module("matplotlib.figure")
                 result = process_drr(source, captured, input_signatures=signatures,
                     background_references=references, raw_snapshot=raw_snapshot) if source is not None else load_drr(captured)
                 cancellation.check()
                 return result
         self._submit("load-drr-selection" if restore_background else "load-drr", load)
+        if restore_background and (raw_csv or imported_dat):
+            self._prepare_drr_imports(saved=imported_dat)
         self._drr_background_auto_open_sequence = self._sequence if auto_open_background else None
 
     def _require_drr_background(self, message="", *, retry_restore=False):
@@ -1429,9 +1461,11 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                     self._drr_processing.update(backgroundMode=result.request.background_mode,
                         backgroundFrame=result.request.background_frame)
                 kind = "load-drr"
+            reprocessed = (result.history_candidates is None and self._drr_products is not None
+                           and result.source is self._drr_products.source)
             self._drr_products = result
             self._source = Path(result.request.files[0]) if result.request.files else None
-            self.set_cube(result.raw, preserve_view=preserve_bn_view)
+            self.set_cube(result.raw, preserve_view=preserve_bn_view or reprocessed, reprocessed=reprocessed)
             if result.history_candidates is not None:
                 self._drr_display.set_memory_status("Checking saved display settings…", available=True)
                 self._drr_display.restore_candidates(result.history_candidates,
@@ -1463,7 +1497,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self.operationCompleted.emit(kind, elapsed * 1000)
         self._maybe_check_bn()
 
-    def set_cube(self, cube, *, preserve_view=False):
+    def set_cube(self, cube, *, preserve_view=False, reprocessed=False):
         """Publish a validated domain cube; also used by isolated parity tests."""
         import numpy as np
         if cube.Z.shape != (len(cube.gate), len(cube.energy)):
@@ -1480,7 +1514,8 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         else:
             self._ensure_drr_display()
             second = self._drr_products.second if self._drr_products is not None else None
-            self._drr_display.sync_cube(cube, second, axis_coordinates=getattr(cube, "gate_coordinates", {}), preserve_view=preserve_view)
+            self._drr_display.sync_cube(cube, second, axis_coordinates=getattr(cube, "gate_coordinates", {}),
+                                        preserve_view=preserve_view, reprocessed=reprocessed)
         self._schedule_plot()
         self._publish()
 

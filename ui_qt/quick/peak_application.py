@@ -7,7 +7,7 @@ class PeakApplicationMixin:
         self._peak_launcher = None
         self._peak_source_key = None
 
-    def _peak_available(self):
+    def _peak_available(self, child_state=None):
         if self._closed or self._workflow not in {"pl", "drr", "cmp", "power"}:
             return False
         owner = self._workflow_bridges.get(self._workflow, self)
@@ -16,16 +16,16 @@ class PeakApplicationMixin:
             return False
         if owner is self:
             return not self._busy and self._cube is not None and bool(self._maps)
-        state = owner.snapshot
+        state = child_state if child_state is not None else self._child_view_state(owner)
         if state.get("busy") or state.get("analysisBusy"):
             return False
         if self._workflow == "cmp":
             return state.get("view") == "intensity" and bool(owner._maps)
         return owner._stage == "plot" and owner._values["mode"] != "vp" and bool(owner._maps)
 
-    def _peak_snapshot(self):
+    def _peak_snapshot(self, child_state=None):
         state = self._peak_launcher.snapshot if self._peak_launcher is not None else {}
-        return dict(canAnalyzePeaks=self._peak_available() and not state.get("busy", False),
+        return dict(canAnalyzePeaks=self._peak_available(child_state) and not state.get("busy", False),
                     peakAnalysisBusy=state.get("busy", False),
                     hasPeakOverlay=state.get("hasOverlay", False),
                     peakOverlayVisible=state.get("overlayVisible", True))

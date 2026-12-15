@@ -8,7 +8,8 @@ Rectangle {
     id: root
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.snapshot : ({})
+    property var shellState: null
+    readonly property var state: shellState || (bridge ? bridge.snapshot : ({}))
     implicitWidth: 320
     color: colors.surface
     objectName: "drr_native_parameters"
@@ -177,9 +178,11 @@ Rectangle {
             }
             AppParameterPane {
                 objectName: "drr_native_processing"
+                property bool opened: false
+                onVisibleChanged: if (visible) opened = true
                 bridge: root.bridge
                 colors: root.colors
-                groups: root.state.processingGroups || []
+                groups: opened || tabs.currentIndex === 1 ? root.state.processingGroups || [] : []
                 message: root.state.processingMessage || ""
             }
         }

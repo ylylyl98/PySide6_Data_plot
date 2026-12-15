@@ -526,6 +526,20 @@ def _isolated():
             self.assertIsNotNone(find("drr_quick_display"))
             self.assertIsNotNone(find("drr_input_raw.vmin"))
             self.assertIsNotNone(find("drr_input_second.vmin"))
+            enable = find("drr_action_memory.enableRegions")
+            self.assertFalse(enable.isVisible())
+            self.state.set_memory_status("Connected", available=True)
+            self.state.restore_candidates({}, folder=self.temporary.name, files=["sample_710nmc.csv"])
+            for key in ("memory.files", "memory.centers"):
+                self.assertTrue(self.state.setFlag(key, False))
+            settle()
+            self.assertTrue(enable.isVisible())
+            self.assertEqual(enable.property("text"), "Enable for file and center")
+            enable.clicked.emit()
+            settle()
+            self.assertFalse(enable.isVisible())
+            self.assertTrue(self.state.memory_preferences["files"])
+            self.assertTrue(self.state.memory_preferences["centers"])
             def send_key(code, text="", modifier=Qt.KeyboardModifier.NoModifier):
                 for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
                     QCoreApplication.sendEvent(window, QKeyEvent(kind, code, modifier, text))

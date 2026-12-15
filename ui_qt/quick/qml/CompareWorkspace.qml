@@ -9,7 +9,7 @@ Rectangle {
     objectName: "quick_compare_workspace"
     required property var bridge
     required property var colors
-    readonly property var state: bridge.snapshot
+    readonly property var state: bridge.viewState
     color: colors.inset
     Accessible.role: Accessible.Pane
     Accessible.name: "Compare maps and spectra"

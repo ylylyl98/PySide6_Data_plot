@@ -74,6 +74,7 @@ class DrrBackgroundBridge(QObject):
         self._file_selection_session = None
         self._inline_selection_bridge = None
         self._inline_selection_session = None
+        self._inline_binding = None
         self._inline_selection_visible = False
         self._raw_snapshot = None
         self._catalog = ()
@@ -226,6 +227,7 @@ class DrrBackgroundBridge(QObject):
 
     def _cancel_inline_selection(self):
         self._inline_selection_session = None
+        self._inline_binding = None
         if self._inline_selection_bridge is not None:
             self._inline_selection_bridge.invoke("cancel")
 
@@ -242,11 +244,15 @@ class DrrBackgroundBridge(QObject):
             return
         chooser = self.inlineFileSelectionBridge
         session = (self._context, self._draft.kind, self._method)
+        files = self._background_files()
         if self._inline_selection_session != session or not chooser.snapshot["selectionOpen"]:
             self._inline_selection_session = session
-            chooser.open_inline_selection(self._context.folder, self._draft.kind, self._background_files())
+            chooser.open_inline_selection(self._context.folder, self._draft.kind, files)
+            self._inline_binding = (files, chooser.portable_selection())
         else:
-            chooser.rebind_inline_selection(self._background_files())
+            if self._inline_binding is None or self._inline_binding[0] != files:
+                chooser.rebind_inline_selection(files)
+                self._inline_binding = (files, chooser.portable_selection())
             chooser.set_edit_enabled(True)
 
     @Slot("QVariantList")
@@ -255,11 +261,21 @@ class DrrBackgroundBridge(QObject):
                 or self._page != "settings"
                 or self._inline_selection_session != (self._context, self._draft.kind, self._method)):
             return
-        names = self._normalized_background_names(values)
+        # The inline chooser sends canonical paths. Retain the original draft
+        # spelling for no-op edits, including aliases and saved assignments.
+        from_chooser = self._inline_binding is not None and self.sender() is self._inline_selection_bridge
+        if from_chooser:
+            names = self._inline_selection_bridge.portable_selection()
+            previous = self._inline_binding[1]
+        else:
+            names = self._normalized_background_names(values)
+            previous = self._normalized_background_names(self._background_files())
         pool = self._draft.bn_candidates if self._draft.kind == "bn" else self._draft.pn_candidates
         explicit_empty_pool = self._method == "matched" and pool is None and not names
-        if names == self._normalized_background_names(self._background_files()) and not explicit_empty_pool:
+        if names == previous and not explicit_empty_pool:
             return
+        if from_chooser:
+            self._inline_binding = (names, names)
         self._set_background_files(names)
         self._refresh()
 

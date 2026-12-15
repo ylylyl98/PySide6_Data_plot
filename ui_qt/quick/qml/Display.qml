@@ -304,6 +304,26 @@ Rectangle {
                     colors: root.colors
                     fieldKey: "regionCount"
                 }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    property var action: root.displayState.actions["memory.enableRegions"] || ({})
+                    visible: action.visible === true
+                    spacing: 4
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Region memory is off. Changes will reset on reload."
+                        wrapMode: Text.Wrap
+                        color: root.colors.muted
+                        font.pointSize: 8
+                    }
+                    DisplayButton {
+                        objectName: "drr_action_memory.enableRegions"
+                        Layout.fillWidth: true
+                        colors: root.colors
+                        text: parent.action.text || ""
+                        onClicked: root.bridge.invoke("memory.enableRegions")
+                    }
+                }
             }
             ColumnLayout {
                 Layout.fillWidth: true

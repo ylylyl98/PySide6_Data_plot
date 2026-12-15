@@ -11,12 +11,20 @@ import unittest
 
 class QuickBackgroundSourceCatalogProcessTests(unittest.TestCase):
     def test_background_catalog_in_isolated_gui_process(self):
+        self.run_isolated("--catalog-only")
+
+    def test_background_dialog_in_fresh_qml_process(self):
+        # On Windows, creating the first QML engine after the other tests'
+        # background workers and file watchers can crash Qt during rendering.
+        self.run_isolated("--qml-only")
+
+    def run_isolated(self, group):
         with TemporaryDirectory(prefix="quick-background-catalog-process-") as temporary:
             environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                 QT_SCALE_FACTOR="1", MPLBACKEND="agg", MPLCONFIGDIR=temporary, LOCALAPPDATA=temporary,
                 XDG_CONFIG_HOME=temporary, XDG_CACHE_HOME=temporary, QML_DISK_CACHE_PATH=temporary,
                 PYTHONIOENCODING="utf-8", PYTHONFAULTHANDLER="1")
-            result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--isolated"],
+            result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--isolated", group],
                 cwd=Path(__file__).resolve().parents[1], env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("BACKGROUND_CATALOG_TESTS=", result.stdout)
@@ -102,6 +110,36 @@ def _isolated():
         def visible_paths(self):
             return {row["id"] for row in self.catalog.filesModel.rows}
 
+        def test_cold_bn_rows_are_checked_before_unrelated_headers(self):
+            alias = self.raw / "copied_BNbackground.csv"
+            alias.write_text("Vbg,BNCalibrationVersion,730\n0,bn_generated,123\n", encoding="utf-8")
+            entered, release = Event(), Event()
+            original = self.catalog._is_generated_bn
+
+            def delayed(path, **kwargs):
+                if Path(path) == self.measurement:
+                    entered.set()
+                    if not release.wait(8):
+                        raise AssertionError("Reference test was not released")
+                return original(path, **kwargs)
+
+            with patch.object(self.catalog, "_is_generated_bn", side_effect=delayed), \
+                    patch.object(self.catalog, "_source_paths", wraps=self.catalog._source_paths) as walk:
+                try:
+                    self.catalog.open_selection(str(self.root), "bn", [])
+                    self.wait(lambda: entered.is_set() and bool(self.visible_paths()))
+                    self.assertTrue(self.catalog.snapshot["busy"])
+                    self.assertEqual(self.visible_paths(), {str(path) for path in self.bn})
+                    self.catalog.selectFile(str(self.bn[0]), True)
+                    self.assertTrue(self.catalog.snapshot["canAccept"])
+                finally:
+                    release.set()
+                self.wait(lambda: not self.catalog.snapshot["busy"])
+                self.assertEqual(walk.call_count, 1)
+            self.assertEqual(self.catalog.snapshot["error"], "")
+            self.assertEqual(self.catalog.snapshot["selected"], [str(self.bn[0])])
+            self.assertNotIn(str(alias), self.visible_paths())
+
         def test_generated_bn_is_hidden_and_cannot_be_browsed_as_measured(self):
             alias = self.raw / 'copied_BNbackground.csv'
             alias.write_text('Vbg,Vtg,BNCalibrationVersion,730\n0,0,bn_generated,123\n', encoding='utf-8')
@@ -164,6 +202,25 @@ def _isolated():
                 self.assertEqual(scan.call_count, 1)
                 self.assertEqual({row['id'] for row in chooser.filesModel.rows}, {str(path) for path in self.bn})
 
+        def test_accept_rechecks_bn_replaced_after_selection(self):
+            self.open_catalog()
+            self.assertTrue(self.catalog.snapshot["canAccept"])
+            self.bn[0].write_text("Vbg,Vtg,BNCalibrationVersion,730\n0,0,bn_new,1\n", encoding="utf-8")
+            self.catalog.invoke("accept")
+            self.assertTrue(self.catalog.snapshot["selectionOpen"])
+            self.assertFalse(self.catalog.snapshot["canAccept"])
+            self.assertIn("original measured BN", self.catalog.snapshot["error"])
+            self.assertEqual(self.catalog.chosenModel.rowCount(), 0)
+
+        def test_unchecking_a_pinned_other_kind_removes_it_from_filtered_list(self):
+            self.open_catalog()
+            self.catalog.setParameter("showAllFiles", True)
+            self.catalog.selectFile(str(self.p), True)
+            self.catalog.setParameter("showAllFiles", False)
+            self.assertIn(str(self.p), self.visible_paths())
+            self.catalog.selectFile(str(self.p), False)
+            self.assertEqual(self.visible_paths(), {str(path) for path in self.bn})
+
         def test_bn_header_cache_rechecks_changed_file(self):
             path = self.raw / 'candidate_BNbackground.csv'
             path.write_text('Vbg,Vtg,730\n0,0,1\n', encoding='utf-8')
@@ -217,6 +274,32 @@ def _isolated():
                 {self.portable(path) for path in (*self.bn, self.p, self.n, self.measurement)})
             self.assertTrue(all(row[0].endswith(".csv") for row in inventory))
 
+        def test_reference_scan_resolves_each_regular_file_directory_once(self):
+            paths = [*self.bn, self.p, self.n, self.measurement]
+            original = Path.resolve
+            resolved = []
+
+            def track(path, *args, **kwargs):
+                resolved.append(path)
+                return original(path, *args, **kwargs)
+
+            with patch.object(Path, "resolve", track):
+                result = self.catalog._scan_catalog(str(self.root), "drr")
+            self.assertEqual(set(resolved).intersection(paths), set())
+            self.assertEqual(resolved.count(self.raw), 1)
+            self.assertEqual({row["id"] for row in result["files"]}, {str(path) for path in paths})
+
+        def test_reference_scan_resolves_leaf_aliases(self):
+            target = self.csv("outside_Pbackground.csv", folder=self.base / "alternate")
+            alias = self.raw / "linked_Pbackground.csv"
+            try:
+                alias.symlink_to(target)
+            except (NotImplementedError, OSError) as error:
+                self.skipTest(f"Filesystem symlinks unavailable: {error}")
+            rows = self.catalog._scan_catalog(str(self.root), "drr")["files"]
+            linked = next(row for row in rows if row["name"] == alias.name)
+            self.assertEqual(linked["id"], str(target))
+
         def test_reopening_standalone_and_inline_reuses_catalog_without_rescanning(self):
             for inline in (False, True):
                 with self.subTest(inline=inline):
@@ -259,6 +342,36 @@ def _isolated():
                 self.wait(lambda: not chooser.snapshot["busy"])
                 self.assertEqual(scan.call_count, 1)
             self.assertNotIn(str(outside), {row["id"] for row in chooser.filesModel.rows})
+
+        def test_reopen_discovers_added_and_removed_references_without_writer_delay(self):
+            for inline in (False, True):
+                with self.subTest(inline=inline):
+                    folder = self.raw / str(inline)
+                    removed = self.csv("removed_BNbackground.csv", folder=folder)
+                    chooser = BackgroundSourceCatalogBridge(settings=self.settings, inline=inline)
+                    self.addCleanup(chooser.close)
+                    edit = chooser.open_inline_selection if inline else chooser.open_selection
+                    edit(str(self.root), "bn", [])
+                    self.wait(lambda: not chooser.snapshot["busy"])
+                    self.assertIn(str(removed), {row["id"] for row in chooser.filesModel.rows})
+                    chooser.invoke("cancel")
+                    removed.unlink()
+                    added = self.csv("added_BNbackground.csv", folder=folder)
+                    chooser._watch_settle_ms = 60_000
+                    edit(str(self.root), "bn", [])
+                    self.wait(lambda: not chooser.snapshot["busy"] and
+                              str(added) in {row["id"] for row in chooser.filesModel.rows})
+                    self.assertNotIn(str(removed), {row["id"] for row in chooser.filesModel.rows})
+
+        def test_reopen_rechecks_a_replaced_bn_header_without_writer_delay(self):
+            self.open_catalog()
+            self.assertIn(str(self.bn[1]), self.visible_paths())
+            self.catalog.invoke("cancel")
+            self.bn[1].write_text("Vbg,Vtg,BNCalibrationVersion,730\n0,0,bn_new,1\n", encoding="utf-8")
+            self.catalog._watch_settle_ms = 60_000
+            self.open_catalog()
+            self.wait(lambda: not self.catalog.snapshot["busy"] and str(self.bn[1]) not in self.visible_paths())
+            self.assertIn(str(self.bn[0]), self.visible_paths())
 
         def test_cancel_discards_edits_and_accept_replaces_only_current_kind_draft(self):
             self.open_catalog()
@@ -398,7 +511,7 @@ def _isolated():
             self.assertEqual(self.applied, [])
 
         def test_cancelled_inventory_cannot_replace_a_new_folder_session(self):
-            from core.drr_sources import drr_source_paths
+            from core.drr_inventory import drr_source_paths
             entered, release = Event(), Event()
             self.addCleanup(release.set)
             alternate = self.base / "second-experiment"
@@ -413,7 +526,7 @@ def _isolated():
 
             chooser = BackgroundSourceCatalogBridge(settings=self.settings)
             self.addCleanup(chooser.close)
-            with patch("core.drr_sources.drr_source_paths", side_effect=delayed):
+            with patch("core.drr_inventory.drr_source_paths", side_effect=delayed):
                 try:
                     chooser.open_selection(str(self.root), "bn", [str(self.bn[0])])
                     self.assertTrue(entered.wait(3))
@@ -546,6 +659,12 @@ Basic.ApplicationWindow {
             self.assertEqual(self.applied, [])
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Cases)
+    if "--qml-only" in sys.argv or "--catalog-only" in sys.argv:
+        qml_only = "--qml-only" in sys.argv
+        suite = unittest.TestSuite(case for case in suite
+                                   if case._testMethodName.startswith("test_real_qml_") == qml_only)
+        if not suite.countTestCases():
+            raise AssertionError("Empty background catalog test group")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     print(f"BACKGROUND_CATALOG_TESTS={result.testsRun}")
     return 0 if result.wasSuccessful() else 1

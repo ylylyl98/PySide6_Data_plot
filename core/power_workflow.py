@@ -112,14 +112,12 @@ def _active_files(folder, suffix):
 
 @lru_cache(maxsize=2048)
 def _sweep_header(path, size, modified):
-    from core.data_io import _power_table_columns, processing_impl
+    from core.data_io import _power_table_header
     from core.processing import parse_power_series_file
     try:
-        sep = processing_impl._guess_sep_from_first_line(Path(path))
-        columns = pd.read_csv(path, sep=sep, nrows=0).columns
-        power, _, spectra = _power_table_columns(columns)
-        if power is not None:
-            return 'table' if len(spectra) >= 2 else None
+        header = _power_table_header(path, modified, size)
+        if header.power_column is not None:
+            return 'table' if header.spectra_count >= 2 else None
         return 'legacy' if parse_power_series_file(Path(path).name) is not None else None
     except (OSError, ValueError):
         return False
@@ -127,18 +125,20 @@ def _sweep_header(path, size, modified):
 
 def discover_power_files(folder, *, include_legacy=False):
     """Header-only recursive discovery, excluding archives and analysis tables."""
+    from core.load_cancellation import check_load_cancelled
     root = Path(folder)
     found = []
     if any(part.casefold() in ARCHIVE_FOLDERS | {'initial data'} for part in root.parts):
         return found
     legacy = []
-    for path in _active_files(folder, '.csv'):
+    for path in _active_files(root, '.csv'):
+        check_load_cancelled()
         try:
             stat = path.stat()
             relative = path.relative_to(root)
             if 'initial data' in {part.casefold() for part in relative.parts[:-1]}:
                 continue
-            kind = _sweep_header(str(path), stat.st_size, stat.st_mtime_ns)
+            kind = _sweep_header(str(path.absolute()), stat.st_size, stat.st_mtime_ns)
             if not kind:
                 continue
             if 'processed data' in {p.casefold() for p in relative.parts[:-1]} and not is_combined(folder, str(relative)):
@@ -208,7 +208,10 @@ def processed_source_names(folder):
 
 @lru_cache(maxsize=256)
 def _combined_flag(path, size, modified):
+    from core.data_io import _power_table_header
     try:
+        if not _power_table_header(path, modified, size).has_provenance:
+            return False
         data = pd.read_csv(path, usecols=["source_provenance"], nrows=8)
         return any(isinstance(v, str) and '"sources"' in v for v in data.source_provenance)
     except (ValueError, OSError):
@@ -218,7 +221,7 @@ def _combined_flag(path, size, modified):
 def is_combined(folder, filename):
     if not filename:
         return False
-    p = Path(folder) / filename
+    p = (Path(folder) / filename).absolute()
     try:
         stat = p.stat()
         return _combined_flag(str(p), stat.st_size, stat.st_mtime_ns)
@@ -324,13 +327,15 @@ def _power_metadata_identity(folder, name, catalog=None):
 
 
 def group_power_measurement_sources(folder, sources, *, angle_refs=None,
-                                    angle_tolerance=45.0, processed_names=(), individual=False):
+                                    angle_tolerance=45.0, processed_names=(), individual=False,
+                                    table_power_values=None):
     """Group complete Power sources by session/sample context.
 
     ``sources`` is the mapping returned by :func:`get_power_series_sources`.
     Unlike Compare grouping, power values never create buckets.  A source is
     one complete sweep, so unequal KK/KKp grids remain together.
     """
+    from core.load_cancellation import check_load_cancelled
     if not sources:
         return []
     buckets = {}
@@ -339,6 +344,7 @@ def group_power_measurement_sources(folder, sources, *, angle_refs=None,
     manifest_catalog = manifest_assignments(folder, _active_files(folder, '.json'), angle_refs, angle_tolerance)
     processed = {str(v).replace('\\', '/').casefold() for v in processed_names}
     for key, source in dict(sources or {}).items():
+        check_load_cancelled()
         names = [source.file_name] if source.file_name else [r.file_name for r in source.records]
         names = [str(v) for v in names if v]
         if not names:
@@ -424,6 +430,7 @@ def group_power_measurement_sources(folder, sources, *, angle_refs=None,
     groups = []
     built = []
     for context, entry in sorted(buckets.items()):
+        check_load_cancelled()
         source_keys = tuple(dict.fromkeys(entry['sources']))
         mapping = {role: values[0] for role, values in entry['channels'].items() if len(values) == 1}
         duplicates = {role: tuple(values) for role, values in entry['channels'].items() if len(values) > 1}
@@ -455,19 +462,15 @@ def group_power_measurement_sources(folder, sources, *, angle_refs=None,
             # Table sources intentionally have no PowerSeriesFile records;
             # derive their range/count from the Power_uW column for the picker.
             if not source.records and source.file_name:
-                try:
-                    from core.data_io import _power_header_column, processing_impl
-                    csv_path = Path(folder) / source.file_name
-                    sep = processing_impl._guess_sep_from_first_line(csv_path)
-                    stat = csv_path.stat()
-                    power_col = _power_header_column(str(csv_path.resolve()), stat.st_mtime_ns, stat.st_size)
-                    if power_col is None:
-                        raise ValueError('missing power column')
-                    frame = pd.read_csv(csv_path, sep=sep, usecols=[power_col])
-                    values = frame[power_col].to_numpy(float)
-                    powers.extend(float(value) for value in values if np.isfinite(value))
-                except (OSError, ValueError, KeyError):
-                    pass
+                if table_power_values is not None and key in table_power_values:
+                    powers.extend(table_power_values[key])
+                else:
+                    try:
+                        from core.data_io import _read_power_column
+                        values = _read_power_column(Path(folder) / source.file_name).to_numpy(float)
+                        powers.extend(float(value) for value in values if np.isfinite(value))
+                    except (OSError, ValueError, KeyError):
+                        pass
         source_completion = []
         for key in source_keys:
             source = sources[key]

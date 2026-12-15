@@ -63,14 +63,69 @@ class WorkflowPaletteTests(unittest.TestCase):
             review.assert_called_once_with()
             schedule.assert_called_once_with()
 
-    def test_empty_drr_controls_defer_scientific_imports_until_data_is_loaded(self):
+    def test_first_drr_selection_imports_science_on_workers_and_dat_skips_csv_stack(self):
+        script = dedent(r"""
+            import importlib.abc
+            from pathlib import Path
+            import sys, threading, time
+            from PySide6.QtCore import QSettings, QUrl
+            from PySide6.QtGui import QGuiApplication
+            from ui_qt.quick.application_bridge import QuickApplicationBridge
+
+            app = QGuiApplication([])
+            root = Path(sys.argv[1]).parent
+            bridge = QuickApplicationBridge(settings=QSettings(sys.argv[1], QSettings.Format.IniFormat))
+            seen = {}
+            class Imports(importlib.abc.MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname in {"numpy", "matplotlib", "pandas", "scipy.signal", "core.data_io"}:
+                        seen[fullname] = threading.current_thread()
+            sys.meta_path.insert(0, Imports())
+            def wait(done):
+                deadline = time.monotonic() + 40
+                while not done():
+                    app.processEvents()
+                    assert time.monotonic() < deadline, bridge.snapshot["status"]
+                    time.sleep(.003)
+            try:
+                bridge.selectWorkflow("drr")
+                path = root / ("sample." + sys.argv[2])
+                if path.suffix == ".dat":
+                    path.write_text("X\t0\t1\n" + "".join(f"{i}\t{i}\t{i+1}\n" for i in range(1, 26)))
+                    bridge.selectFiles([QUrl.fromLocalFile(str(path))])
+                    wait(lambda: not bridge._pending and not bridge._busy)
+                    assert bridge.snapshot["derivativeAvailable"], bridge.snapshot["status"]
+                    assert not {"core.data_io", "core.processing_run", "pandas"}.intersection(sys.modules)
+                else:
+                    path.write_text("Vbg,Vtg,730,731\n0,0,1,2\n1,2,3,4\n")
+                    bridge.setSourcePath(str(root))
+                    bridge.invoke("select-files")
+                    wait(lambda: bridge._drr_preload is not None)
+                    assert not bridge._sources and not bridge._busy
+                    bridge._drr_preload.result(timeout=40)
+                    assert {"pandas", "core.data_io"} <= seen.keys(), seen
+                assert {"numpy", "scipy.signal", "matplotlib"} <= seen.keys(), seen
+                assert threading.main_thread() not in seen.values(), seen
+            finally:
+                bridge.close()
+        """)
+        environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+                           MPLBACKEND="agg", MPLCONFIGDIR=str(Path(self.settings.fileName()).parent))
+        for suffix in ("dat", "csv"):
+            with self.subTest(suffix=suffix):
+                result = subprocess.run([sys.executable, "-c", script, self.settings.fileName(), suffix],
+                                        cwd=Path(__file__).resolve().parents[1], env=environment,
+                                        capture_output=True, text=True, timeout=90)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_empty_workflows_defer_scientific_imports_until_data_is_loaded(self):
         script = dedent("""
             import importlib.abc
             import sys
             class NoScientificStack(importlib.abc.MetaPathFinder):
                 def find_spec(self, fullname, path=None, target=None):
-                    if fullname.split('.')[0] in {'numpy', 'matplotlib', 'scipy'} or fullname in {'core.plotting', 'core.color_limits'}:
-                        raise AssertionError('Empty DRR workflow imported ' + fullname)
+                    if fullname.split('.')[0] in {'numpy', 'matplotlib', 'scipy', 'pandas'} or fullname in {'core.plotting', 'core.color_limits'}:
+                        raise AssertionError('Empty workflow imported ' + fullname)
             sys.meta_path.insert(0, NoScientificStack())
             from PySide6.QtCore import QSettings
             from PySide6.QtGui import QGuiApplication
@@ -84,8 +139,11 @@ class WorkflowPaletteTests(unittest.TestCase):
                 assert bridge.drrDisplayBridge.snapshot['regionCount'] == 1
                 assert bridge.drrDisplayBridge.snapshot['choices']['raw.cmap']['options']
                 app.processEvents()
-                bridge.selectWorkflow('pl')
-                app.processEvents()
+                for key in ('cmp', 'mcd', 'mcd_peak_shift', 'shg', 'power', 'megasweep', 'slides', 'tools', 'pl'):
+                    bridge.selectWorkflow(key)
+                    assert bridge.snapshot['workflow'] == key
+                    app.processEvents()
+                assert not set(sys.modules).intersection({'numpy', 'matplotlib', 'scipy', 'pandas'})
             finally:
                 bridge.close()
         """)

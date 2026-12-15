@@ -9,7 +9,7 @@ Rectangle {
     objectName: "quick_power_workspace"
     required property var bridge
     required property var colors
-    readonly property var state: bridge.snapshot
+    readonly property var state: bridge.viewState
     color: colors.inset
     Accessible.name: "Power measurement and analysis workspace"
     onColorsChanged: bridge.setPalette(colors)

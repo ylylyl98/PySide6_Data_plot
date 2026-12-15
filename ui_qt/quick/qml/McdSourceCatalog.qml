@@ -7,16 +7,7 @@ Basic.Popup {
     id: dialog
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.viewState : ({})
-    // Selection/status snapshots must not reset the list model or its scroll.
-    readonly property string inventorySignature: visible ? JSON.stringify(state.catalog || []) : ""
-    readonly property var catalogRows: inventorySignature ? JSON.parse(inventorySignature) : []
-    readonly property string statusFilter: state.values?.historyFilter || "all"
-    readonly property var files: catalogRows.filter(function(row) {
-        const terms = search.text.toLowerCase().trim().split(/\s+/).filter(function(term) { return !!term })
-        const name = (row.name + " " + row.path).toLowerCase()
-        return (dialog.statusFilter === "all" || row.status === dialog.statusFilter) && terms.every(function(term) { return name.indexOf(term) >= 0 })
-    })
+    readonly property var state: bridge ? bridge.sourcePickerState : ({})
     objectName: "mcd_source_catalog"
     parent: Basic.Overlay.overlay
     width: Math.max(280, Math.min(1100, parent ? parent.width - 32 : 900))
@@ -48,6 +39,7 @@ Basic.Popup {
                 Layout.fillWidth: true
                 selectByMouse: true
                 placeholderText: "Search filename or folder…"
+                onTextChanged: if (dialog.bridge) dialog.bridge.setSourceQuery(text)
                 Accessible.name: "Search MCD files"
             }
             AppComboBox {
@@ -55,7 +47,7 @@ Basic.Popup {
                 colors: dialog.colors
                 model: ["All", "New", "Processed", "History unknown"]
                 readonly property var values: ["all", "new", "processed", "unknown"]
-                currentIndex: values.indexOf(dialog.state.values?.historyFilter || "all")
+                currentIndex: values.indexOf(dialog.state.historyFilter || "all")
                 Accessible.name: "MCD source status"
                 onActivated: dialog.bridge.setParameter("historyFilter", values[currentIndex])
             }
@@ -68,30 +60,26 @@ Basic.Popup {
             Layout.fillHeight: true
             clip: true
             spacing: 5
-            model: dialog.files
+            model: dialog.bridge ? dialog.bridge.sourceModel : null
             Basic.ScrollBar.vertical: Basic.ScrollBar {}
             delegate: CatalogFileRow {
                 id: row
-                required property var modelData
                 width: list.width
                 colors: dialog.colors
-                objectName: "mcd_source_file_" + modelData.path
-                entry: ({id: modelData.path, name: modelData.name, source: modelData.path,
-                         selected: dialog.state.sourceDraft === modelData.path,
-                         detail: "Select this MCD sweep, then choose Open selected."})
-                onSelectionRequested: selected => dialog.bridge.setSourceDraft(selected ? modelData.path : "")
+                objectName: "mcd_source_file_" + entry.path
+                onSelectionRequested: selected => dialog.bridge.setSourceDraft(selected ? entry.path : "")
                 Text {
-                    objectName: "mcd_source_filename_" + row.modelData.path
+                    objectName: "mcd_source_filename_" + row.entry.path
                     Layout.fillWidth: true
-                    text: row.modelData.name
+                    text: row.entry.name
                     font: row.font
                     color: dialog.colors.text
                     wrapMode: Text.WrapAnywhere
                 }
                 RowLayout {
                     Layout.fillWidth: true
-                    SourceStatusBadge { colors: dialog.colors; status: row.modelData.status }
-                    Text { Layout.fillWidth: true; text: row.modelData.processedAt || ""; color: dialog.colors.muted; font.pixelSize: 11 }
+                    SourceStatusBadge { colors: dialog.colors; status: row.entry.status; visible: !!status }
+                    Text { Layout.fillWidth: true; text: row.entry.processedAt || ""; color: dialog.colors.muted; font.pixelSize: 11 }
                 }
             }
             Text {

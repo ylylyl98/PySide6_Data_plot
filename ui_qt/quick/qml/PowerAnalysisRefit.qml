@@ -9,7 +9,7 @@ Rectangle {
     id: page
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.snapshot.refit : ({})
+    readonly property var state: bridge ? bridge.viewState.refit : ({})
     objectName: "power_analysis_refit"
     color: colors.inset
     Accessible.role: Accessible.Pane

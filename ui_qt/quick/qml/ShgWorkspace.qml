@@ -10,7 +10,7 @@ Rectangle {
     objectName: "quick_shg_workspace"
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.snapshot : ({mode: "single", busy: false,
+    readonly property var state: bridge ? bridge.viewState : ({mode: "single", busy: false,
         inspectionVisible: false, showTable: false, canExport: false, sources: {}, rows: [],
         workspaceMessage: "", fitSummary: "", fitMessage: "", summary: "", status: "", error: "",
         compactInspection: false, spectrumPanel: "raw"})

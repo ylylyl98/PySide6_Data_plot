@@ -13,6 +13,11 @@ ColumnLayout {
     required property var colors
     property bool expanded: true
     readonly property bool collapsible: descriptor.advanced === true || descriptor.collapsible === true
+    // Create collapsed editors on first use, then retain their drafts.
+    property bool editorsCreated: false
+    readonly property bool showEditors: !collapsible || expanded
+    onShowEditorsChanged: if (showEditors) editorsCreated = true
+    Component.onCompleted: if (showEditors) editorsCreated = true
     signal toggleRequested()
     spacing: 7
 
@@ -59,7 +64,7 @@ ColumnLayout {
     ColumnLayout {
         objectName: "app_parameter_group_body_" + group.schema.key
         Layout.fillWidth: true
-        visible: !group.collapsible || group.expanded
+        visible: group.showEditors
         spacing: 9
         Basic.Label {
             Layout.fillWidth: true
@@ -69,7 +74,7 @@ ColumnLayout {
             wrapMode: Text.WordWrap
         }
         Repeater {
-            model: group.schema.rows
+            model: group.editorsCreated ? group.schema.rows : []
             delegate: Loader {
                 id: row
                 required property var modelData
