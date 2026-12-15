@@ -8,7 +8,8 @@ Rectangle {
     id: root
     required property var bridge
     required property var colors
-    readonly property var state: bridge.snapshot
+    property var shellState: null
+    readonly property var state: shellState || bridge.snapshot
     property int page: 0
     objectName: "pl_native_parameters"
     implicitWidth: 320
@@ -44,8 +45,10 @@ Rectangle {
             PlDisplay { id: display; bridge: root.bridge.plDisplayBridge; colors: root.colors; colorRangesInFooter: true; colorRangeController: root.bridge.colorRangeController }
             AppParameterPane {
                 objectName: "pl_options"
+                property bool opened: false
+                onVisibleChanged: if (visible) opened = true
                 bridge: root.bridge; colors: root.colors
-                groups: (root.state.parameterGroups || []).filter(function(group) { return ["data", "display", "axes", "plNormalization"].indexOf(group.key) < 0 })
+                groups: opened || root.page === 1 ? (root.state.parameterGroups || []).filter(function(group) { return ["data", "display", "axes", "plNormalization"].indexOf(group.key) < 0 }) : []
             }
         }
     }

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from core.typography import FONT_FAMILY, save_figure, with_plot_font
+from functools import lru_cache
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -1306,7 +1307,13 @@ def _csv_has_header_row(path: Path, sep: str) -> bool:
 
 
 def _norm_colname(c) -> str:
-    s = str(c).strip().lower()
+    return _norm_column_text(str(c))
+
+
+@lru_cache(maxsize=1 << 16)
+def _norm_column_text(text: str) -> str:
+    # Detector tables repeat the same thousand-odd headers in every file.
+    s = text.strip().lower()
     # remove common punctuation/units separators
     s = re.sub(r"\(.*?\)", "", s)          # drop "(V)" etc
     s = s.replace(" ", "").replace("_", "")
@@ -1423,6 +1430,18 @@ def _numeric_array(values):
     return result
 
 
+def _numeric_spectrum_block(table, columns):
+    """Use a column slice when acquisition order is already monotonic."""
+    if table.columns.is_unique:
+        positions = table.columns.get_indexer(columns)
+        steps = np.diff(positions)
+        if np.all(steps == 1):
+            return _numeric_array(table.iloc[:, positions[0]:positions[-1] + 1])
+        if np.all(steps == -1):
+            return _numeric_array(table.iloc[:, positions[-1]:positions[0] + 1])[:, ::-1]
+    return _numeric_array(table[columns])
+
+
 def _parse_raw_spectrum(csv_path):
     """Parse both CSV formats into energy, acquisition-order gates and intensity."""
     sep = _guess_sep_from_first_line(csv_path)
@@ -1509,7 +1528,7 @@ def _parse_raw_spectrum(csv_path):
         spec_cols_sorted = [spec_cols[i] for i in order]
 
         # Z: rows are gate points
-        Z_gateE = _numeric_array(df[spec_cols_sorted])
+        Z_gateE = _numeric_spectrum_block(df, spec_cols_sorted)
 
         # Gate vectors
         vbg = _numeric_array(df[bg_col])

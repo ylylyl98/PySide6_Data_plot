@@ -242,6 +242,56 @@ def _run_isolated():
             self.assertFalse(surface._image.isNull())
             self.assertEqual(surface._image.cacheKey(), self.bridge._canvas.image.cacheKey())
 
+        def test_shell_uses_compact_state_once_per_workflow_snapshot(self):
+            from unittest.mock import PropertyMock
+            bridge = self.bridge
+            for key in ("cmp", "power", "mcd", "mcd_peak_shift"):
+                with self.subTest(workflow=key):
+                    bridge.selectWorkflow(key)
+                    child = bridge.workflowBridge
+                    view = "workspaceState" if key.startswith("mcd") else "viewState"
+                    state = getattr(child, view)
+                    with patch.object(type(child), view, new_callable=PropertyMock, return_value=state) as compact, \
+                         patch.object(type(child), "snapshot", new_callable=PropertyMock) as full:
+                        self.assertEqual(bridge.snapshot["status"], state["status"])
+                        compact.assert_called_once_with()
+                        full.assert_not_called()
+
+        def test_control_panes_reuse_the_last_pair_and_evict_older_pages(self):
+            window, _ = self.native_window()
+            find = lambda name: window.findChild(QObject, name)
+            pl = find("pl_native_parameters")
+            self.assertIsNotNone(pl)
+            pl.setProperty("page", 1)
+            self.bridge.selectWorkflow("drr")
+            wait(lambda: find("drr_native_parameters") is not None)
+            drr = find("drr_native_parameters")
+            self.assertFalse(pl.isVisible())
+            self.assertFalse(pl.isEnabled())
+            self.assertEqual(pl.property("state")["workflow"], "pl")
+            tabs = find("drr_native_parameter_tabs")
+            tabs.setProperty("currentIndex", 1)
+            self.bridge.selectWorkflow("pl")
+            wait(pl.isVisible)
+            self.assertIs(find("pl_native_parameters"), pl)
+            self.assertEqual(pl.property("page"), 1)
+            self.bridge._message("Updated PL status")
+            wait(lambda: pl.property("state")["status"] == "Updated PL status")
+            self.assertEqual(drr.property("state")["workflow"], "drr")
+            self.bridge.selectWorkflow("drr")
+            wait(drr.isVisible)
+            self.assertIs(find("drr_native_parameters"), drr)
+            self.assertEqual(tabs.property("currentIndex"), 1)
+            self.bridge.selectWorkflow("cmp")
+            wait(lambda: find("quick_compare_parameters") is not None)
+            self.assertIsNone(find("pl_native_parameters"))
+            self.assertFalse(drr.isVisible())
+            self.bridge.selectWorkflow("megasweep")
+            wait(lambda: find("quick_megasweep_controls") is not None)
+            self.bridge.selectWorkflow("cmp")
+            wait(lambda: find("quick_compare_parameters").isVisible())
+            self.assertIsNone(find("quick_megasweep_controls"))
+
         def test_loaded_pl_drr_revisits_reuse_figures_data_zoom_and_overlays(self):
             contexts = self.load_pair()
             before = list(self.bridge.rebuilds)

@@ -9,7 +9,7 @@ Rectangle {
     objectName: "quick_mcd_peak_workspace"
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.viewState : ({})
+    readonly property var state: bridge ? bridge.workspaceState : ({})
     color: colors.inset
     onColorsChanged: if (bridge) bridge.setPalette(colors)
     Component.onCompleted: if (bridge) bridge.setPalette(colors)

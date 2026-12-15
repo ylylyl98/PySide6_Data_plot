@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict
+from datetime import datetime
 from math import isfinite
 from pathlib import Path
 from time import perf_counter
@@ -12,6 +13,7 @@ from PySide6.QtCore import QObject, Property, QSettings, QTimer, QUrl, Signal, S
 
 from ui_qt.quick.power_plot import PowerPlotMixin
 from ui_qt.quick.power_analysis import PowerAnalysisMixin
+from ui_qt.quick.source_catalog import CatalogModel
 
 
 def _path(value, folder=""):
@@ -38,6 +40,19 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
         self._status = "Choose a complete power measurement, or review same-channel sweep segments."
         self._error = ""
         self._catalog = None
+        self._indexed_catalog = None
+        self._groups_by_key = {}
+        self._sweep_rows = {}
+        self._serialized_groups = {}
+        self._group_filter = self._sweep_filter = self._model_group_filter = None
+        self._shown_groups = ()
+        self._shown_group_keys = set()
+        self._total_groups = 0
+        self._marked_group = ""
+        self._marked_queue = None
+        self._groups_model = CatalogModel(self)
+        self._sweeps_model = CatalogModel(self)
+        self._chosen_model = CatalogModel(self)
         self._extra = ()
         self._selected_group = ""
         self._drafts = {}
@@ -81,7 +96,7 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
         self._plot_viewport = (1000, 700, 1.)
         self._publish_timer = QTimer(self)
         self._publish_timer.setSingleShot(True)
-        self._publish_timer.timeout.connect(self.snapshotChanged)
+        self._publish_timer.timeout.connect(self._publish_state)
         self._plot_timer = QTimer(self)
         self._plot_timer.setSingleShot(True)
         self._plot_timer.timeout.connect(self._render)
@@ -99,12 +114,37 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
     @Property("QVariantMap", notify=snapshotChanged)
     def snapshot(self):
         state = self._selection_snapshot()
+        state.update(self._workflow_state(include_hidden_details=True))
+        return state
+
+    @Property("QVariantMap", notify=snapshotChanged)
+    def viewState(self):
+        state = self._selection_details()
+        keys = list(state["selectedMeasurement"].get("sources", ()))
+        keys.extend(state["draft"].get(role, "") for role in ("single", "KK", "KKp"))
+        state["sourceLabels"] = {key: self._sweep_rows[key]["title"] for key in keys if key in self._sweep_rows}
+        state.update(self._workflow_state())
+        return state
+
+    @Property(QObject, constant=True)
+    def measurementGroupsModel(self):
+        return self._groups_model
+
+    @Property(QObject, constant=True)
+    def availableSweepsModel(self):
+        return self._sweeps_model
+
+    @Property(QObject, constant=True)
+    def chosenSweepsModel(self):
+        return self._chosen_model
+
+    def _workflow_state(self, *, include_hidden_details=False):
         plot_ready = (self._products is not None and bool(self._products["cubes"])
                       and self._products.get("mode", self._values["mode"]) == self._values["mode"]
                       and (self._values["mode"] != "vp" or self._products.get("pairing") == self._values["pairing"]))
         busy = bool(self._running & {"load", "products", "review", "save", "export"})
-        analysis = self._analysis_snapshot()
-        state.update(workflow="power", title="Power dependence", stage=self._stage, sourcePath=self._folder,
+        analysis = self._analysis_snapshot(include_hidden_details=include_hidden_details)
+        return dict(workflow="power", title="Power dependence", stage=self._stage, sourcePath=self._folder,
             status=self._status, error=self._error, busy=busy, catalogBusy="catalog" in self._running,
             progress=-1 if busy else 0, exportLabel="Save power package", plotTool=self._plot_tool,
             inspectionVisible=plot_ready or self._stage in {"review", "refit", "law"},
@@ -117,8 +157,11 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
             pairing=self._values["pairing"], pairingErrors=dict(self._pair_errors), vpAvailable=bool(self._raw_results) and "KKp" in self._raw_results,
             parameterGroups=self._parameter_groups(), resultPaths=list(self._result_paths),
             workspaceMessage=self._error or ("" if plot_ready else "Select a power measurement to begin."),
-            review=self._review_snapshot(), **analysis)
-        return state
+            review=self._review_snapshot(include_details=include_hidden_details or self._stage == "review"), **analysis)
+
+    def _publish_state(self):
+        self._refresh_selection_models()
+        self.snapshotChanged.emit()
 
     def _publish(self):
         if not self._closed and not self._publish_timer.isActive():
@@ -313,37 +356,107 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
                     self._drafts[group.key].update(single=key, mode="single")
                     self._open_selection("single")
 
-    def _selection_snapshot(self):
-        groups = self._catalog["groups"] if self._catalog is not None else ()
-        query = self._values["query"].casefold().split()
-        filtered = [group for group in groups if (self._values["historyFilter"] == "all" or group.status.casefold() == self._values["historyFilter"])
-                    and all(word in (group.label + " " + " ".join(group.sources)).casefold() for word in query)]
-        shown_groups = filtered if self._values["showOlder"] else filtered[:20]
-        selected = next((group for group in groups if group.key == self._selected_group), None)
-        def serialize(group):
-            group = asdict(group)
+    def _index_selection_catalog(self):
+        if self._catalog is self._indexed_catalog:
+            return
+        self._indexed_catalog = self._catalog
+        catalog = self._catalog or {}
+        self._groups_by_key = {group.key: (group, group.status.casefold(), (group.label + " " + " ".join(group.sources)).casefold())
+                               for group in catalog.get("groups", ())}
+        self._serialized_groups.clear()
+        self._sweep_rows = {}
+        for key, source in catalog.get("sources", {}).items():
+            names = (source.file_name,) if source.file_name else tuple(record.file_name for record in source.records)
+            combined = key in catalog["combined"]
+            processed = combined or bool(names) and all(name.replace("\\", "/").casefold() in catalog["processed"] for name in names)
+            self._sweep_rows[key] = dict(key=key, title=source.file_name or source.title,
+                                        format=source.source_format, combined=combined, status="Processed" if processed else "New")
+        self._group_filter = self._sweep_filter = self._model_group_filter = None
+        self._marked_queue = None
+
+    def _matching_groups(self):
+        self._index_selection_catalog()
+        filters = (self._values["query"], self._values["historyFilter"], self._values["showOlder"])
+        if filters == self._group_filter:
+            return
+        self._group_filter = filters
+        query, status, show_older = filters
+        words = query.casefold().split()
+        filtered = [group.key for group, group_status, search_text in self._groups_by_key.values()
+                    if (status == "all" or group_status == status) and all(word in search_text for word in words)]
+        self._total_groups = len(filtered)
+        self._shown_groups = filtered if show_older else filtered[:20]
+        self._shown_group_keys = set(self._shown_groups)
+
+    def _serialize_group(self, key):
+        if key not in self._serialized_groups:
+            group = asdict(self._groups_by_key[key][0])
             # QVariant maps do not turn nested Python tuples into QML arrays.
             group["sources"] = list(group["sources"])
             group["issues"] = list(group["issues"])
             group["duplicates"] = {role: list(keys) for role, keys in group["duplicates"].items()}
-            return group
-        shown = [serialize(group) for group in shown_groups]
-        sources = self._catalog["sources"] if self._catalog is not None else {}
-        from datetime import datetime
-        for group in shown:
-            group["modifiedText"] = datetime.fromtimestamp(group["modified"]).strftime("%Y-%m-%d %H:%M") if group["modified"] else "date unavailable"
-        available = []
-        for key, source in sources.items():
-            names = (source.file_name,) if source.file_name else tuple(record.file_name for record in source.records)
-            processed = key in self._catalog["combined"] or bool(names) and all(name.replace("\\", "/").casefold() in self._catalog["processed"] for name in names)
-            available.append(dict(key=key, title=source.file_name or source.title, format=source.source_format,
-                combined=key in self._catalog["combined"], chosen=key in self._queue, status="Processed" if processed else "New"))
-        return dict(measurementGroups=shown, totalGroups=len(filtered), olderCount=max(0, len(filtered) - len(shown)),
-            selectedMeasurement=next((row for row in shown if row["key"] == self._selected_group), None) or (serialize(selected) if selected is not None else {}),
-            selectedGroup=self._selected_group, draft=deepcopy(self._drafts.get(self._selected_group, {})),
-            availableSweeps=available, combinationKeys=list(self._queue), activeSelection=deepcopy(self._active_selection or {}),
+            self._serialized_groups[key] = group
+        return self._serialized_groups[key]
+
+    @staticmethod
+    def _modified_text(timestamp):
+        return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M") if timestamp else "date unavailable"
+
+    def _refresh_selection_models(self):
+        self._matching_groups()
+        if self._model_group_filter != self._group_filter:
+            self._model_group_filter = self._group_filter
+            self._groups_model.replace([
+                dict(id=group.key, key=group.key, label=group.label, sources=list(group.sources),
+                     modifiedText=self._modified_text(group.modified), selected=False, focused=group.key == self._selected_group)
+                for group in (self._groups_by_key[key][0] for key in self._shown_groups)
+            ])
+        elif self._marked_group != self._selected_group:
+            self._groups_model.update_marks((self._marked_group, self._selected_group), (), self._selected_group)
+
+        query, status = self._values["query"].lower(), self._values["historyFilter"]
+        queue = tuple(self._queue)
+        queue_changed = queue != self._marked_queue
+        selected = set(queue)
+        if (query, status) != self._sweep_filter:
+            self._sweep_filter = (query, status)
+            self._sweeps_model.replace([
+                dict(row, id=key, selected=key in selected, focused=False)
+                for key, row in self._sweep_rows.items()
+                if (status == "all" or row["status"].lower() == status) and query in (row["title"] + " " + key).lower()
+            ])
+        elif queue_changed:
+            self._sweeps_model.update_marks(selected.symmetric_difference(self._marked_queue), selected, "")
+        if queue_changed:
+            self._chosen_model.replace_chosen([
+                dict(id=key, key=key, title=self._sweep_rows[key]["title"] if key in self._sweep_rows else "Missing source: " + key)
+                for key in queue
+            ])
+        self._marked_group, self._marked_queue = self._selected_group, queue
+
+    def _selection_details(self):
+        self._matching_groups()
+        selected = {}
+        if self._selected_group in self._groups_by_key:
+            selected = deepcopy(self._serialize_group(self._selected_group))
+            if self._selected_group in self._shown_group_keys:
+                selected["modifiedText"] = self._modified_text(selected["modified"])
+        return dict(totalGroups=self._total_groups, olderCount=self._total_groups - len(self._shown_groups),
+            selectedMeasurement=selected, selectedGroup=self._selected_group, draft=deepcopy(self._drafts.get(self._selected_group, {})),
+            combinationKeys=list(self._queue), activeSelection=deepcopy(self._active_selection or {}),
             selectionWarnings=list(self._catalog["warnings"]) if self._catalog else [],
             includeLegacy=self._values["includeLegacy"], query=self._values["query"], historyFilter=self._values["historyFilter"])
+
+    def _selection_snapshot(self):
+        state = self._selection_details()
+        shown = [deepcopy(self._serialize_group(key)) for key in self._shown_groups]
+        for group in shown:
+            group["modifiedText"] = self._modified_text(group["modified"])
+        selected = set(self._queue)
+        state.update(measurementGroups=shown, availableSweeps=[
+            dict(row, chosen=key in selected) for key, row in self._sweep_rows.items()
+        ])
+        return state
 
     @Slot(str, "QVariantList")
     def openFiles(self, kind, urls):
@@ -396,8 +509,8 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
         self._message("Computing combination review…")
         self._start("review", lambda cancellation: review(folder, current, keys, state, cancellation=cancellation))
 
-    def _review_snapshot(self):
-        details = deepcopy(self._review["details"]) if self._review else []
+    def _review_snapshot(self, *, include_details=True):
+        details = deepcopy(self._review["details"]) if self._review and include_details else []
         for row in details:
             row["excludedText"] = ", ".join(str(value + 1) for value in row["excluded"])
             acquisition = []
@@ -409,10 +522,12 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
                     acquisition[-1] += f", {frames} frame(s)"
                 acquisition[-1] += ", gain " + gain
             row["acquisitionText"] = "; ".join(acquisition)
-        pairs, reference, other = self._review_pairs() if self._review else ([], 0, 0)
+        valid_pairing = details and list(self._queue) == [row["key"] for row in details]
+        pairs, reference, other = self._review_pairs() if valid_pairing else ([], 0, 0)
         pair_choices = [dict(value=index, label=f"Reference {self._review['inputs'][reference].cube.gate[first]:.6g} / sweep {other + 1} {self._review['inputs'][other].cube.gate[second]:.6g} uW")
                         for index, (first, second) in enumerate(pairs)]
-        return dict(state=deepcopy(self._review_state), details=details, compatible=self._compatible, pairs=pair_choices,
+        state = deepcopy(self._review_state) if include_details else {}
+        return dict(state=state, details=details, compatible=self._compatible, pairs=pair_choices,
             ready=self._review is not None, accepted=self._review["accepted"] if self._review else False,
             canSave=bool(self._review) and self._review_valid and self._review["accepted"] and self._compatible and "review" not in self._running and "save" not in self._running,
             needsExistingChoice=self._existing_choice, existing=list(self._review["existing"]) if self._review else [],

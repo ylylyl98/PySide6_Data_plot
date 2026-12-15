@@ -24,13 +24,28 @@ def _eligible(mesh, axis):
     coordinates = mesh.get_coordinates()
     if values is None or values.ndim != 2 or values.size < 100_000:
         return False
+    rows, columns = values.shape
+    if coordinates.shape != (rows + 1, columns + 1, 2) or np.ma.is_masked(coordinates):
+        return False
+    coordinates = np.ma.getdata(coordinates)
     x, y = coordinates[0, :, 0], coordinates[:, 0, 1]
-    return (coordinates.shape == (*np.add(values.shape, 1), 2)
-            and np.isfinite(x).all() and np.isfinite(y).all()
-            and (np.all(np.diff(x)>0) or np.all(np.diff(x)<0))
-            and (np.all(np.diff(y)>0) or np.all(np.diff(y)<0))
+    return (np.isfinite(x).all() and np.isfinite(y).all()
+            and (np.all(np.diff(x) > 0) or np.all(np.diff(x) < 0))
+            and (np.all(np.diff(y) > 0) or np.all(np.diff(y) < 0))
             and np.all(coordinates[:, :, 0] == x[None, :])
             and np.all(coordinates[:, :, 1] == y[:, None]))
+
+
+def _visible_cell_range(edges, limits):
+    lower, upper = sorted(limits)
+    descending = edges[-1] < edges[0]
+    ascending = edges[::-1] if descending else edges
+    count = len(edges) - 1
+    # PcolorImage uses left-sided searchsorted. At an interior edge the
+    # pixel belongs to the preceding cell, even on an inverted view.
+    start = max(0, int(ascending.searchsorted(lower)) - 1)
+    stop = min(count, int(ascending.searchsorted(upper)))
+    return (count - stop, count - start) if descending else (start, stop)
 
 
 def _draw_cells(mesh, fallback, renderer):
@@ -38,14 +53,18 @@ def _draw_cells(mesh, fallback, renderer):
         # Even a synchronous save triggered inside a screen draw context must
         # use the original full-resolution export renderer.
         return fallback(renderer)
+    import numpy as np
+    from matplotlib.colors import LinearSegmentedColormap, ListedColormap, LogNorm, Normalize, TwoSlopeNorm
     from matplotlib.image import PcolorImage
-    coordinates = mesh.get_coordinates()
-    x, y = coordinates[0, :, 0], coordinates[:, 0, 1]
+
+    coordinates = np.ma.getdata(mesh.get_coordinates())
+    # Match the edge precision used by PcolorImage for its pixel lookup.
+    x = np.asarray(coordinates[0, :, 0], dtype=float)
+    y = np.asarray(coordinates[:, 0, 1], dtype=float)
     values = mesh.get_array()
     if getattr(mesh.figure.canvas, "color_range_preview", False):
         # This temporary nearest-cell preview trades resolution for latency.
         # Keep the mesh and its full-resolution scientific data untouched.
-        import numpy as np
         from math import ceil
         rows, cols = values.shape
         width, height = mesh.axes.bbox.width, mesh.axes.bbox.height
@@ -56,7 +75,19 @@ def _draw_cells(mesh, fallback, renderer):
         x = x[np.append(col_index, cols)]
         y = y[np.append(row_index, rows)]
         values = values[np.ix_(row_index, col_index)]
-    image = PcolorImage(mesh.axes, x, y, values, norm=mesh.norm, cmap=mesh.get_cmap(),
+    norm, cmap = mesh.norm, mesh.get_cmap()
+    if (type(norm) in (Normalize, LogNorm, TwoSlopeNorm) and norm.scaled()
+            and type(cmap) in (ListedColormap, LinearSegmentedColormap)):
+        # Fixed limits make the color of each cell independent of the rest of
+        # the array. Keep every visible cell and its original boundaries.
+        col_start, col_stop = _visible_cell_range(x, mesh.axes.viewLim.intervalx)
+        row_start, row_stop = _visible_cell_range(y, mesh.axes.viewLim.intervaly)
+        if row_start == row_stop or col_start == col_stop:
+            return
+        x = x[col_start:col_stop + 1]
+        y = y[row_start:row_stop + 1]
+        values = values[row_start:row_stop, col_start:col_stop]
+    image = PcolorImage(mesh.axes, x, y, values, norm=norm, cmap=cmap,
                         alpha=mesh.get_alpha())
     image.set_figure(mesh.figure)
     image.set_clip_on(mesh.get_clip_on())

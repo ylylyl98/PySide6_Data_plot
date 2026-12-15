@@ -18,6 +18,7 @@ from typing import Any, Literal
 from dataclasses import asdict, replace
 import hashlib
 from pathlib import Path
+from stat import S_ISREG
 
 
 @dataclass(frozen=True)
@@ -68,34 +69,46 @@ def history_settings_key(folder):
     return "mcd/history_roots/"+hashlib.sha256(str(Path(folder).resolve()).casefold().encode("utf-8")).hexdigest()
 
 
-def catalog_mcd(folder, extras=(), *, history_roots=()):
+def catalog_mcd(folder, extras=(), *, history_roots=(), publish_inventory=None):
+    from core.resolved_paths import resolved_path_scope
+    # Both history passes name the same sources and settings files.
+    with resolved_path_scope():
+        return _catalog_mcd(folder, extras, history_roots=history_roots, publish_inventory=publish_inventory)
+
+
+def _catalog_mcd(folder, extras=(), *, history_roots=(), publish_inventory=None):
     from core.mcd_catalog import list_mcd_csv_files, discover_mcd_processing_status
     from core.load_cancellation import check_load_cancelled
     root = Path(folder).resolve()
-    paths = {(root/name).resolve() for name in list_mcd_csv_files(str(root))}
+    listed_sources = list_mcd_csv_files(str(root))
+    paths = {(root/name).resolve() for name in listed_sources}
     paths.update(Path(name).resolve() for name in extras if Path(name).is_file())
-    names = {path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path) for path in paths}
-    if not names:
-        return ()
-    ambiguous = set()
-    processed = discover_mcd_processing_status(root, tuple(names), ambiguous_sources=ambiguous)
-    if history_roots:
-        from core.mcd_center_history import read_center_history
-        for name in names:
-            check_load_cancelled()
-            history=read_center_history(root,name,extra_roots=history_roots)
-            if history:
-                processed[name]=max(processed.get(name,""),max(row["last_used"] for row in history))
+    paths_by_name = {path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path): path for path in paths}
     rows = []
-    for name in names:
+    for name, path in paths_by_name.items():
         check_load_cancelled()
-        path = (root/name).resolve()
-        if not path.is_file():
+        try:
+            stat = path.stat()
+        except OSError:
             continue
-        rows.append(dict(path=str(path), name=name, modified=path.stat().st_mtime,
-            status="processed" if name in processed else "unknown" if name in ambiguous else "new",
-            processedAt=processed.get(name, "")))
-    return tuple(sorted(rows, key=lambda row: (-row["modified"], row["path"].casefold())))
+        if S_ISREG(stat.st_mode):
+            rows.append(dict(path=str(path), name=name, modified=stat.st_mtime, status="", processedAt=""))
+    if not rows:
+        return ()
+    rows.sort(key=lambda row: (-row["modified"], row["path"].casefold()))
+    if publish_inventory is not None:
+        publish_inventory(tuple(rows))
+
+    ambiguous = set()
+    processed = discover_mcd_processing_status(root, tuple(paths_by_name), ambiguous_sources=ambiguous)
+    if history_roots:
+        from core.mcd_center_history import discover_center_history_status
+        history = discover_center_history_status(root, paths_by_name, listed_sources, extra_roots=history_roots)
+        for name, stamp in history.items():
+            processed[name] = max(processed.get(name, ""), stamp)
+    return tuple(dict(row,
+        status="processed" if row["name"] in processed else "unknown" if row["name"] in ambiguous else "new",
+        processedAt=processed.get(row["name"], "")) for row in rows)
 
 
 def detect_catalog(result, mode, *, width_mev=5., folder="", history_roots=()):

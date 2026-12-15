@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Event
 from time import perf_counter
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
+from core.megasweep import display_axis_name
 from ui_qt.quick.megasweep_state import new_state, restore_export_resolution
 from ui_qt.quick.megasweep_plot import MegasweepPlotMixin
 
@@ -154,12 +155,13 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 if key in diagnostics and isinstance(diagnostics[key], (str, int, float)):
                     summary += ' · ' + label + ': ' + str(diagnostics[key])
         groups, reference_groups = self._groups()
+        picker_folder = self._picker_folder()
         return dict(workflow='megasweep', title='Megasweep', mode=self._mode, values=deepcopy(state['values']),
             parameterGroups=groups, referenceParameterGroups=reference_groups, status=self._status, error=self._error, busy=self._busy,
             savedFigureActive=self._saved_figure is not None,
             progress=-1 if self._busy else 0, canExport=bool(result) and not self._busy and not self._error and not self._reflection_visible, reflectionPreviewVisible=self._reflection_visible,
-            sourcePath=self._picker_folder(), sourceFile=state['source'], selectedSources=[state['source']] if state['source'] else [],
-            pickerFolder=self._picker_folder(),
+            sourcePath=picker_folder, sourceFile=state['source'], selectedSources=[state['source']] if state['source'] else [],
+            pickerFolder=picker_folder,
             experimentRoot=self._existing_path(state['experiment_root'], directory=True),
             pickerSelected=[selected] if (selected := self._existing_path(state['source'] or state['recent_source'], directory=False)) else [],
             backgroundFolder=self._background_folder(),
@@ -768,8 +770,6 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         self.operationCompleted.emit(kind, elapsed)
 
     def _reference_point(self):
-        from core.megasweep.megasweep_analysis import display_axis_name
-
         preview = self._reflection_preview
         if not preview or 'points' not in preview:
             return {}
@@ -1039,7 +1039,6 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         cache = next((data for key,data in self._dataset_cache.items() if key[0] == self._state['source'] and key[1] == mode), None)
         current_data = self._dataset_cache.get((self._state['source'], mode, values['x_column'], values['y_column']))
         axes = {}
-        from core.megasweep.megasweep_analysis import display_axis_name
         for axis in ('x', 'y'):
             name = values[axis + '_column'] or (current_data or {}).get(axis + '_name', '')
             axes[axis] = f'{axis.upper()} ({display_axis_name(name)})' if name else axis.upper()

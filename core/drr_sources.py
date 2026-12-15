@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from array import array
+from contextlib import contextmanager
+from dataclasses import dataclass, field, fields, replace
 from contextvars import ContextVar
 from collections import OrderedDict
 from threading import RLock
@@ -22,18 +24,13 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-from core.measurement_names import split_group_and_sort_key
+from core.drr_inventory import SUPPORTED_DRR_SUFFIXES, drr_source_paths, is_background_name, measurement_group_key
 from core.load_cancellation import check_load_cancelled, check_load_checkpoint
+from core.resolved_paths import resolve_path
 from core.spectral_header import parse_spectral_column_name
 from core.drr_background_regions import DrrBackgroundRegion, normalize_regions
 
 
-SUPPORTED_DRR_SUFFIXES = {".csv", ".xlsx"}
-_BACKGROUND_TOKEN = re.compile(
-    r"(?:^|[_\-\s])(?:[np]?back(?:ground)?\d*|bg\d*|dark|i0|reference|ref)"
-    r"(?=$|[_\-\s(\[])",
-    re.IGNORECASE,
-)
 _WAVELENGTH_CENTER_TOKEN = re.compile(
     r"(?<![A-Za-z0-9])(?P<value>\d+(?:[pP.]\d+)?)\s*(?:nmc|nm[_\-\s]?center)(?![A-Za-z0-9])",
     re.IGNORECASE,
@@ -42,6 +39,7 @@ _CENTER_WAVELENGTH_TOKEN = re.compile(
     r"(?<![A-Za-z0-9])(?:center|cent)[_\-\s]?(?P<value>\d+(?:[pP.]\d+)?)\s*nm(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
+_NORMALIZE_ASCII_DIGITS = str.maketrans("0123456789", "0000000000")
 
 
 @dataclass(frozen=True)
@@ -92,6 +90,35 @@ class DrrSourceGroup:
     grid_complete: bool = False
 
 
+_JSON_SCALARS = frozenset({str, bool, int, float, type(None)})
+_JSON_NUMBERS = frozenset({int, float})
+_FLOAT_ONLY = frozenset({float})
+
+
+# Parsed inspection caches, keyed by file and valid for one on-disk signature.
+# A picker refresh otherwise decodes and validates every entry again.
+_PARSED_SOURCE_CACHES: OrderedDict = OrderedDict()
+_PARSED_SOURCE_CACHES_LOCK = RLock()
+
+
+def _source_cache_signature(path: Path):
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _remember_parsed_source_cache(path: Path, signature, entries: dict) -> None:
+    if signature is None:
+        return
+    with _PARSED_SOURCE_CACHES_LOCK:
+        _PARSED_SOURCE_CACHES[str(path)] = (signature, dict(entries))
+        _PARSED_SOURCE_CACHES.move_to_end(str(path))
+        while len(_PARSED_SOURCE_CACHES) > 4:
+            _PARSED_SOURCE_CACHES.popitem(last=False)
+
+
 class DrrSourceCache:
     """Incremental cache for the per-file work used by catalog discovery.
 
@@ -101,7 +128,7 @@ class DrrSourceCache:
     reused while a file's size and modification timestamp are unchanged.
     """
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     @staticmethod
     def default_path() -> Path:
@@ -125,6 +152,9 @@ class DrrSourceCache:
     @staticmethod
     def _restore_metadata(value: object) -> object:
         if isinstance(value, list):
+            # Rows of plain numbers or labels need no per-item recursion.
+            if _JSON_SCALARS.issuperset(map(type, value)):
+                return tuple(value)
             return tuple(DrrSourceCache._restore_metadata(item) for item in value)
         if isinstance(value, dict):
             return {
@@ -144,6 +174,8 @@ class DrrSourceCache:
             return False
         number = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool)
         sequence = lambda value: isinstance(value, (list, tuple))
+        # Exact int/float rows are the usual case; other rows take the full check.
+        numeric = lambda row: _JSON_NUMBERS.issuperset(map(type, row)) or not any(not number(value) for value in row)
         if metadata["gate_varies"] is not None and not isinstance(metadata["gate_varies"], bool):
             return False
         if metadata["frame_count"] is not None and (
@@ -152,18 +184,14 @@ class DrrSourceCache:
         ):
             return False
         if not sequence(metadata["gate_grid"]) or any(
-            not sequence(row) or any(not number(value) for value in row)
+            not sequence(row) or not numeric(row)
             for row in metadata["gate_grid"]
-        ):
-            return False
-        if not sequence(metadata["spectral_grid"]) or any(
-            not number(value) for value in metadata["spectral_grid"]
         ):
             return False
         if not isinstance(metadata["gate_direction"], str):
             return False
         if not sequence(metadata["gate_ranges"]) or any(
-            not sequence(row) or len(row) != 2 or any(not number(value) for value in row)
+            not sequence(row) or len(row) != 2 or not numeric(row)
             for row in metadata["gate_ranges"]
         ):
             return False
@@ -178,19 +206,48 @@ class DrrSourceCache:
             return False
         return isinstance(metadata["wavelength_center_source"], str)
 
+    @staticmethod
+    def _valid_spectral_grid(grid: object) -> bool:
+        return isinstance(grid, (list, tuple)) and _JSON_NUMBERS.issuperset(map(type, grid))
+
+    @staticmethod
+    def _poolable_spectral_axis(axis: object) -> bool:
+        # Preserve exact numeric tokens on round-trip, including signed zero.
+        return (isinstance(axis, tuple) and bool(axis) and _FLOAT_ONLY.issuperset(map(type, axis))
+                and min(axis) > 0)
+
     def load(self) -> None:
         """Load valid persisted entries; malformed data is treated as empty."""
         memory_entries = dict(self._entries)
         loaded_entries: dict[str, tuple[int, int, dict[str, object]]] = {}
+        upgrade = False
+        signature = _source_cache_signature(self.path)
+        if signature is not None:
+            with _PARSED_SOURCE_CACHES_LOCK:
+                parsed = _PARSED_SOURCE_CACHES.get(str(self.path))
+            if parsed is not None and parsed[0] == signature:
+                # Entries are replaced, never edited in place, so the validated
+                # metadata can be shared with this instance.
+                loaded_entries = dict(parsed[1])
+                loaded_entries.update(memory_entries)
+                self._entries = loaded_entries
+                return
+        parsed_entries = None
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(payload, dict) or payload.get("schema_version") != self.SCHEMA_VERSION:
+            if not isinstance(payload, dict) or payload.get("schema_version") not in (1, self.SCHEMA_VERSION):
                 self._entries = memory_entries
                 return
             raw_entries = payload.get("entries")
             if not isinstance(raw_entries, dict):
                 self._entries = memory_entries
                 return
+            grids = ()
+            legacy_axes = set()
+            if payload["schema_version"] == self.SCHEMA_VERSION:
+                raw_grids = payload.get("spectral_grids", ())
+                if isinstance(raw_grids, list):
+                    grids = tuple(tuple(grid) if self._valid_spectral_grid(grid) else None for grid in raw_grids)
             for identity, raw in raw_entries.items():
                 if not isinstance(identity, str) or not isinstance(raw, dict):
                     continue
@@ -203,32 +260,69 @@ class DrrSourceCache:
                     or not isinstance(metadata, dict)
                 ):
                     continue
-                restored = self._restore_metadata(metadata)
+                spectral_grid = metadata.get("spectral_grid")
+                if type(spectral_grid) is int:
+                    if not 0 <= spectral_grid < len(grids) or grids[spectral_grid] is None:
+                        continue
+                    axis = grids[spectral_grid]
+                elif self._valid_spectral_grid(spectral_grid):
+                    axis = tuple(spectral_grid)
+                else:
+                    continue
+                restored = {key: self._restore_metadata(value) for key, value in metadata.items()
+                            if key != "spectral_grid"}
+                restored["spectral_grid"] = axis
                 if self._valid_metadata(restored):
                     loaded_entries[identity] = (modified_ns, size_bytes, restored)
+                    if payload["schema_version"] == 1 and not upgrade:
+                        if self._poolable_spectral_axis(axis):
+                            upgrade = axis in legacy_axes
+                            legacy_axes.add(axis)
+            parsed_entries = loaded_entries
         except (OSError, ValueError, TypeError):
             loaded_entries = {}
+        if parsed_entries is not None and not upgrade and signature == _source_cache_signature(self.path):
+            _remember_parsed_source_cache(self.path, signature, parsed_entries)
         # A worker receives an in-memory clone from the last completed scan.
         # Keep those entries if disk persistence is absent or stale, then let
         # discovery's mtime/size check decide whether each one is reusable.
         loaded_entries.update(memory_entries)
         self._entries = loaded_entries
+        self._dirty |= upgrade
 
     def save(self, *, only_dirty: bool = False) -> None:
         """Persist inspection metadata without affecting source data files."""
         if only_dirty and not self._dirty and self.path.is_file():
             return
-        payload = {
-            "schema_version": self.SCHEMA_VERSION,
-            "entries": {
-                identity: {
-                    "modified_ns": modified_ns,
-                    "size_bytes": size_bytes,
-                    "metadata": metadata,
-                }
-                for identity, (modified_ns, size_bytes, metadata) in self._entries.items()
-            },
-        }
+        grids: list[tuple[float, ...]] = []
+        grid_ids: dict[tuple[float, ...], int] = {}
+        first_use: dict[tuple[float, ...], str] = {}
+        entries = {}
+        poolable: dict[int, bool] = {}
+        for identity, (modified_ns, size_bytes, metadata) in self._entries.items():
+            axis = metadata.get("spectral_grid")
+            # Files of one acquisition share an axis object; validate it once.
+            # The entries keep every axis alive, so ids cannot repeat here.
+            usable = poolable.get(id(axis))
+            if usable is None:
+                usable = poolable[id(axis)] = self._poolable_spectral_axis(axis)
+            if usable:
+                grid_id = grid_ids.get(axis)
+                if grid_id is None and axis in first_use:
+                    grid_id = len(grids)
+                    grids.append(axis)
+                    grid_ids[axis] = grid_id
+                    original = entries[first_use.pop(axis)]
+                    original["metadata"] = {**original["metadata"], "spectral_grid": grid_id}
+                if grid_id is not None:
+                    metadata = {**metadata, "spectral_grid": grid_id}
+                else:
+                    first_use[axis] = identity
+            entries[identity] = {"modified_ns": modified_ns, "size_bytes": size_bytes, "metadata": metadata}
+        if grids:
+            payload = {"schema_version": self.SCHEMA_VERSION, "spectral_grids": grids, "entries": entries}
+        else:
+            payload = {"schema_version": 1, "entries": entries}
         temporary: Path | None = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -245,6 +339,8 @@ class DrrSourceCache:
                     handle.write(serialized)
             temporary.replace(self.path)
             self._dirty = False
+            # The next scan in this process continues from these entries.
+            _remember_parsed_source_cache(self.path, _source_cache_signature(self.path), self._entries)
         except (OSError, TypeError, ValueError):
             return
         finally:
@@ -454,6 +550,8 @@ class DrrGateProfile:
     gate_ranges: tuple[tuple[float, float], ...] = ()
     gate_labels: tuple[str, ...] = ()
     grid_complete: bool = False
+    # An optional catalog hint, independent of gate/grid compatibility.
+    spectral_center_nm: float | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -484,7 +582,7 @@ def resolve_source_path(root: str | Path, source: str | Path) -> Path:
     absolute = path if path.is_absolute() else Path(root) / path
     paths = _METADATA_PATHS.get()
     if paths is None:
-        return absolute.resolve()
+        return resolve_path(absolute)
     if absolute not in paths:
         stamp = _history_file_signature(absolute)
         paths[absolute] = (absolute.resolve(), stamp)
@@ -492,15 +590,15 @@ def resolve_source_path(root: str | Path, source: str | Path) -> Path:
 
 
 def portable_source_name(root: str | Path, source: str | Path) -> str:
-    path = resolve_source_path(Path.cwd(), source)
+    cwd = Path.cwd()
+    return _portable_resolved_source_name(resolve_source_path(cwd, root), resolve_source_path(cwd, source))
+
+
+def _portable_resolved_source_name(root: Path, path: Path) -> str:
     try:
-        return path.relative_to(resolve_source_path(Path.cwd(), root)).as_posix()
+        return path.relative_to(root).as_posix()
     except ValueError:
         return str(path)
-
-
-def is_background_name(name: str) -> bool:
-    return bool(_BACKGROUND_TOKEN.search(Path(name).stem))
 
 
 def extract_wavelength_center_nm(name: str) -> float | None:
@@ -514,18 +612,23 @@ def extract_wavelength_center_nm(name: str) -> float | None:
         return None
 
 
-def inspect_csv_wavelength_center(path: str | Path) -> float | None:
+def inspect_csv_wavelength_center(path: str | Path, *, first_line: str | None = None) -> float | None:
     """Estimate the spectrometer center from the first-row spectral axis."""
-    source = Path(path)
-    try:
-        with source.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
-            first = next((line for line in handle if line.strip()), "")
-    except OSError:
-        return None
+    first = first_line
+    if first is None:
+        try:
+            with Path(path).open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+                first = next((line for line in handle if line.strip()), "")
+        except OSError:
+            return None
     if not first:
         return None
     delimiter = max((",", "\t", ";"), key=first.count)
-    row = next(csv.reader([first], delimiter=delimiter), [])
+    return _csv_header_wavelength_center(tuple(next(csv.reader([first], delimiter=delimiter), [])))
+
+
+@lru_cache(maxsize=32)
+def _csv_header_wavelength_center(row: tuple[str, ...]) -> float | None:
     header_is_text = any(_as_float(token) is None for token in row)
     spectral_tokens = row if header_is_text else row[4:]
     values = [
@@ -694,6 +797,125 @@ class _MetadataSourceResolver:
 
 _DRR_HISTORY_CACHE: OrderedDict = OrderedDict()
 _DRR_HISTORY_LOCK = RLock()
+_HISTORY_STORE: ContextVar[Path | None] = ContextVar('drr_history_store', default=None)
+_HISTORY_RECORD_TYPES = {cls.__name__: cls for cls in (DrrSavedRecipe, DrrMeasurementAssignment, DrrBackgroundRegion)}
+_HISTORY_PLAIN = (str, bool, int, float)
+
+
+@contextmanager
+def drr_history_store(directory: str | Path | None):
+    """Keep parsed saved-result history in ``directory`` between app sessions.
+
+    A stored result is used under exactly the conditions that keep the
+    in-memory one: every metadata file and every source it names must still
+    have the recorded file signature.
+    """
+    directory = Path(directory) if directory is not None else None
+    token = _HISTORY_STORE.set(directory)
+    known = _load_grid_digests(directory)
+    try:
+        yield
+    finally:
+        _HISTORY_STORE.reset(token)
+        _store_grid_digests(directory, known)
+
+
+def _history_encode(value):
+    if value is None or type(value) in _HISTORY_PLAIN:
+        return value
+    if type(value) is tuple:
+        return {"t": [_history_encode(item) for item in value]}
+    if _HISTORY_RECORD_TYPES.get(type(value).__name__) is type(value):
+        return {"c": type(value).__name__,
+                "f": {item.name: _history_encode(getattr(value, item.name)) for item in fields(value)}}
+    raise TypeError(f"Unsupported history value: {type(value).__name__}")
+
+
+def _history_decode(value):
+    if value is None or type(value) in _HISTORY_PLAIN:
+        return value
+    if type(value) is dict:
+        if set(value) == {"t"} and type(value["t"]) is list:
+            return tuple(_history_decode(item) for item in value["t"])
+        # Fixed record types only: a cache file cannot name other objects.
+        if set(value) == {"c", "f"} and value["c"] in _HISTORY_RECORD_TYPES and type(value["f"]) is dict:
+            return _HISTORY_RECORD_TYPES[value["c"]](
+                **{str(name): _history_decode(item) for name, item in value["f"].items()})
+    raise ValueError("Invalid history value")
+
+
+def _history_store_file(root: Path, strict: bool) -> Path | None:
+    directory = _HISTORY_STORE.get()
+    if directory is None:
+        return None
+    identity = f"drr-history-v1\0{os.path.normcase(str(root))}\0{int(strict)}"
+    return directory / (hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".json")
+
+
+def _history_stamps(rows) -> tuple:
+    result = []
+    for path, stamp in rows:
+        if type(path) is not str or not (stamp is None or (
+                type(stamp) is list and len(stamp) == 4 and all(type(item) is int for item in stamp))):
+            raise ValueError("Invalid history dependency")
+        result.append((Path(path), None if stamp is None else tuple(stamp)))
+    return tuple(result)
+
+
+def _load_stored_history(root: Path, strict: bool):
+    target = _history_store_file(root, strict)
+    if target is None:
+        return None
+    try:
+        record = json.loads(target.read_text(encoding="utf-8"))
+        if (type(record) is not dict or record.get("schema") != 1 or record.get("strict") is not strict
+                or record.get("root") != os.path.normcase(str(root))):
+            return None
+        roles = {}
+        for identity, values in record["roles"].items():
+            if type(values) is not list or any(type(item) is not str for item in values):
+                return None
+            roles[identity] = set(values)
+        records = tuple(_history_decode(item) for item in record["records"])
+        if any(type(item) is not DrrSavedRecipe for item in records):
+            return None
+        return _history_stamps(record["files"]), _history_stamps(record["dependencies"]), roles, records
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None
+
+
+def _store_history(root: Path, strict: bool, signature, dependencies, roles, records) -> None:
+    target = _history_store_file(root, strict)
+    if target is None:
+        return
+    temporary = None
+    try:
+        stamps = lambda rows: [[str(path), None if stamp is None else list(stamp)] for path, stamp in rows]
+        encoded = [_history_encode(item) for item in records]
+        # Persist only what reads back as the same records.
+        if tuple(_history_decode(item) for item in encoded) != tuple(records):
+            return
+        record = {"schema": 1, "strict": strict, "root": os.path.normcase(str(root)),
+                  "files": stamps(signature), "dependencies": stamps(dependencies),
+                  "roles": {identity: sorted(values) for identity, values in roles.items()},
+                  "records": encoded}
+        serialized = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        if _history_stamps(json.loads(serialized)["files"]) != tuple(signature):
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                         suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(serialized)
+        os.replace(temporary, target)
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _history_file_signature(path: Path) -> tuple | None:
@@ -727,11 +949,21 @@ def _read_drr_metadata(
     key = (root, require_drr_operation)
     with _DRR_HISTORY_LOCK:
         cached = _DRR_HISTORY_CACHE.get(key)
+    stored = cached is None
+    if stored:
+        # After a restart, reuse the last parse under the same conditions.
+        cached = _load_stored_history(root, require_drr_operation)
     if cached is not None:
         previous, dependencies, roles, records = cached
         if previous == signature and all(
             _history_file_signature(path) == stamp for path, stamp in dependencies
         ):
+            if stored:
+                with _DRR_HISTORY_LOCK:
+                    _DRR_HISTORY_CACHE[key] = cached
+                    _DRR_HISTORY_CACHE.move_to_end(key)
+                    while len(_DRR_HISTORY_CACHE) > 8:
+                        _DRR_HISTORY_CACHE.popitem(last=False)
             return {name: set(values) for name, values in roles.items()}, list(records)
     paths: dict[Path, tuple] = {}
     token = _METADATA_PATHS.set(paths)
@@ -747,6 +979,7 @@ def _read_drr_metadata(
             _DRR_HISTORY_CACHE.move_to_end(key)
             while len(_DRR_HISTORY_CACHE) > 8:
                 _DRR_HISTORY_CACHE.popitem(last=False)
+        _store_history(root, require_drr_operation, signature, dependencies, roles, records)
     return {name: set(values) for name, values in roles.items()}, list(records)
 
 
@@ -1730,17 +1963,6 @@ def _conditions_compatible(measurements: Sequence[DrrSource], candidate: DrrSour
     )
 
 
-def measurement_group_key(name: str) -> str:
-    key, _sort = split_group_and_sort_key(Path(name).name)
-    key = re.sub(
-        r"(?:[_\-](?:run|scan|repeat|part)\d+)$",
-        "",
-        key,
-        flags=re.IGNORECASE,
-    )
-    return key.strip(" _-") or Path(name).stem
-
-
 def _as_float(value: str) -> float | None:
     try:
         result = float(str(value).strip())
@@ -1770,14 +1992,21 @@ def inspect_csv_gate_profile(
             if first is None:
                 return DrrGateProfile(None, 0)
             delimiter = max((",", "\t", ";"), key=first.count)
-            return _inspect_csv_gate_rows(csv.reader(chain((first,), lines), delimiter=delimiter))
+            # csv.reader consumes continuation lines from the same iterator.
+            header = next(csv.reader(chain((first,), lines), delimiter=delimiter))
+            profile = _inspect_csv_gate_rows(tuple(header), lines, delimiter)
+            if max_rows is None and extract_wavelength_center_nm(source.name) is None:
+                # The catalog needs the first physical line, including for
+                # numeric headers whose center uses a different column range.
+                center = inspect_csv_wavelength_center(source, first_line=first)
+                profile = replace(profile, spectral_center_nm=center)
+            return profile
     except OSError:
         return DrrGateProfile(None, None)
 
 
-def _inspect_csv_gate_rows(rows) -> DrrGateProfile:
-    """Retain only gate columns; validate spectra without per-cell Python calls."""
-    header = next(rows)
+@lru_cache(maxsize=32)
+def _csv_gate_header(header: tuple[str, ...]):
     header_values = [_as_float(value) for value in header]
     header_is_text = any(value is None for value in header_values)
     if header_is_text:
@@ -1802,26 +2031,72 @@ def _inspect_csv_gate_rows(rows) -> DrrGateProfile:
         ]
         spectral_grid = tuple(header_values[index] for index in spectral_indices)
         gate_labels = tuple(f"gate {index + 1}" for index in range(len(gate_indices)))
+    return tuple(gate_indices), tuple(spectral_indices), spectral_grid, gate_labels
+
+
+@lru_cache(maxsize=32)
+def _plain_spectral_tail(delimiter: str, size: int) -> re.Pattern:
+    # The supported mantissa and exponent bounds guarantee finiteness.
+    # Quoted fields, longer exponents and other float syntax use the CSV path.
+    number = r"[+-]?[0-9]{1,32}+(?:\.[0-9]{0,32}+)?(?:[eE][+-]?[0-9]{1,2}+)?"
+    return re.compile(rf"(?:{number}{re.escape(delimiter)}){{{size - 1}}}+{number}")
+
+
+def _csv_gate_spectral_rows(lines, delimiter, gate_indices, spectral_indices, header_size):
+    def inspect(row):
+        gates = tuple(row[index] if index < len(row) else "" for index in gate_indices)
+        if not spectral_indices:
+            return gates, True
+        if spectral_indices[-1] >= len(row):
+            return gates, False
+        try:
+            values = row[spectral_slice] if spectral_slice is not None else (row[i] for i in spectral_indices)
+            return gates, all(map(math.isfinite, map(float, values)))
+        except (TypeError, ValueError):
+            return gates, False
 
     spectral_slice = None
     if spectral_indices and spectral_indices[-1] - spectral_indices[0] + 1 == len(spectral_indices):
         spectral_slice = slice(spectral_indices[0], spectral_indices[-1] + 1)
-    data_rows, complete_spectra = [], []
-    for row in rows:
+    if spectral_slice is None or spectral_slice.stop != header_size or any(
+        index >= spectral_slice.start for index in gate_indices
+    ):
+        for row in csv.reader(lines, delimiter=delimiter):
+            check_load_cancelled()
+            yield inspect(row)
+        return
+
+    # A fully populated, unquoted spectral tail can be checked in one pass
+    # without allocating CSV fields or converting values we would discard.
+    start = spectral_slice.start
+    matches = _plain_spectral_tail(delimiter, len(spectral_indices)).fullmatch
+    field_limit = csv.field_size_limit()
+    validated_shape = None
+    for line in lines:
         check_load_cancelled()
-        data_rows.append([row[index] if index < len(row) else '' for index in gate_indices])
-        complete = True
-        if spectral_indices:
-            if spectral_indices[-1] >= len(row):
-                complete = False
-            else:
-                values = row[spectral_slice] if spectral_slice is not None else (row[i] for i in spectral_indices)
-                try:
-                    # csv.reader returns strings; float accepts the same syntax
-                    # as _as_float, including whitespace and numeric underscores.
-                    complete = all(map(math.isfinite, map(float, values)))
-                except (TypeError, ValueError):
-                    complete = False
+        if len(line) <= field_limit and '"' not in line:
+            unquoted = line.rstrip("\r\n")
+            parts = unquoted.split(delimiter, start)
+            if len(parts) == start + 1:
+                # Rows written at the same precision often have identical digit
+                # positions. Different digits in that shape are still finite.
+                shape = parts[-1].translate(_NORMALIZE_ASCII_DIGITS)
+                if shape == validated_shape or matches(shape):
+                    validated_shape = shape
+                    yield tuple(parts[index] for index in gate_indices), True
+                    continue
+            row = unquoted.split(delimiter)
+        else:
+            row = next(csv.reader(chain((line,), lines), delimiter=delimiter))
+        yield inspect(row)
+
+
+def _inspect_csv_gate_rows(header, lines, delimiter) -> DrrGateProfile:
+    """Retain gate columns and validate all spectrum cells."""
+    gate_indices, spectral_indices, spectral_grid, gate_labels = _csv_gate_header(header)
+    data_rows, complete_spectra = [], []
+    for gates, complete in _csv_gate_spectral_rows(lines, delimiter, gate_indices, spectral_indices, len(header)):
+        data_rows.append(gates)
         complete_spectra.append(complete)
     if not data_rows:
         return DrrGateProfile(None, 0)
@@ -1920,29 +2195,13 @@ def _processed_measurement_paths(root: Path) -> set[str]:
     }
 
 
-def drr_source_paths(root: str | Path, *, include_all: bool = False) -> list[Path]:
-    """Raw DRR inventory including legacy flat files alongside the REF partition."""
-    experiment_root = Path(root).resolve()
-    if not experiment_root.is_dir():
-        return []
-    candidates = [path for path in experiment_root.iterdir() if path.is_file()]
-    initial_root = next((path for path in experiment_root.iterdir()
-                         if path.is_dir() and path.name.casefold() == "initial data"), None)
-    if initial_root is not None:
-        # Older acquisitions live directly in Initial Data. Creating the newer
-        # REF partition must not make those measurement/background files vanish.
-        candidates.extend(path for path in initial_root.iterdir() if path.is_file())
-        ref_root = next((path for path in initial_root.iterdir()
-                         if path.is_dir() and path.name.casefold() == "ref"), None)
-        search_root = initial_root if include_all else (ref_root or initial_root)
-        candidates.extend(path for path in search_root.rglob("*") if path.is_file())
-    return sorted({path for path in candidates if path.suffix.lower() in SUPPORTED_DRR_SUFFIXES})
+_COMPOSITE_FIELD = "composite_background"
+_COMPOSITE_REASON = "saved composite background"
 
 
 def _inspection_metadata(path: Path, profile: DrrGateProfile) -> dict[str, object]:
     named_center = extract_wavelength_center_nm(path.name)
-    spectral_center = (inspect_csv_wavelength_center(path)
-                       if path.suffix.lower() == ".csv" and named_center is None else None)
+    spectral_center = profile.spectral_center_nm
     return {
         "gate_varies": profile.varies, "frame_count": profile.frame_count,
         "gate_grid": profile.gate_grid, "spectral_grid": profile.spectral_grid,
@@ -1954,7 +2213,7 @@ def _inspection_metadata(path: Path, profile: DrrGateProfile) -> dict[str, objec
     }
 
 
-def _cache_inspection(cache, path, signature, metadata):
+def _cache_inspection(cache, path, signature, metadata, *, identity=None):
     if cache is None:
         return
     try:
@@ -1963,7 +2222,7 @@ def _cache_inspection(cache, path, signature, metadata):
         return
     # Do not certify a profile read across an acquisition append/replacement.
     if (stat.st_mtime_ns, stat.st_size) == signature:
-        cache.put(str(path.resolve()).casefold(), modified_ns=signature[0],
+        cache.put(identity or str(resolve_path(path)).casefold(), modified_ns=signature[0],
                   size_bytes=signature[1], metadata=metadata)
 
 
@@ -1996,7 +2255,7 @@ def discover_drr_sources(
                 stat = path.stat()
             except OSError:
                 continue
-            identity = str(path.resolve()).casefold()
+            identity = str(resolve_path(path)).casefold()
             if cache is None or cache.get(identity, modified_ns=stat.st_mtime_ns,
                                           size_bytes=stat.st_size) is None:
                 signatures[path] = stat.st_mtime_ns, stat.st_size
@@ -2014,7 +2273,8 @@ def discover_drr_sources(
         check_load_checkpoint()
         if path.suffix.lower() not in SUPPORTED_DRR_SUFFIXES:
             continue
-        identity = str(path.resolve()).casefold()
+        resolved = resolve_path(path)
+        identity = str(resolved).casefold()
         if identity in seen:
             continue
         seen.add(identity)
@@ -2032,7 +2292,8 @@ def discover_drr_sources(
             if cache is not None
             else None
         )
-        if cached is None:
+        fresh = cached is None
+        if fresh:
             profile = profiles.pop(path, None) if signatures.get(path) == (modified_ns, size_bytes) else None
             profile = profile if profile is not None else (
                 inspect_csv_gate(path, max_rows=None, include_profile=True)
@@ -2040,11 +2301,20 @@ def discover_drr_sources(
                 else DrrGateProfile(None, None)
             )
             cached = _inspection_metadata(path, profile)
-            _cache_inspection(cache, path, (modified_ns, size_bytes), cached)
+        if type(cached.get(_COMPOSITE_FIELD)) is not bool:
+            # The marker is a header property of this exact file version, so it
+            # is kept with the inspection instead of reopening every CSV after
+            # each restart.
+            from core.drr_composite_background import is_composite_background
+            cached = {**cached, _COMPOSITE_FIELD: path.suffix.lower() == ".csv" and is_composite_background(path)}
+            fresh = True
+        if fresh:
+            _cache_inspection(cache, path, (modified_ns, size_bytes), cached, identity=identity)
         inspected.append(
             {
                 "path": path,
                 "identity": identity,
+                "source_name": _portable_resolved_source_name(experiment_root, resolved),
                 "modified": modified,
                 "size_bytes": size_bytes,
                 **cached,
@@ -2062,18 +2332,22 @@ def preview_drr_sources(root: str | Path, *, include_all: bool = False,
     """List identities, retaining validated summaries for unchanged files."""
     experiment_root = Path(root).resolve()
     inspected = []
-    for path in drr_source_paths(experiment_root, include_all=include_all):
+    stats = {}
+    for path in drr_source_paths(experiment_root, include_all=include_all, stats=stats):
         check_load_cancelled()
         if path.suffix.lower() not in SUPPORTED_DRR_SUFFIXES:
             continue
         try:
-            stat = path.stat()
+            stat = stats.get(path) or path.stat()
         except OSError:
             continue
+        resolved = resolve_path(path)
+        identity = str(resolved).casefold()
+        source_name = _portable_resolved_source_name(experiment_root, resolved)
         center = extract_wavelength_center_nm(path.name)
-        cached = (cache.get(str(path.resolve()).casefold(), modified_ns=stat.st_mtime_ns,
+        cached = (cache.get(identity, modified_ns=stat.st_mtime_ns,
                             size_bytes=stat.st_size) if cache is not None else None)
-        inspected.append(dict(path=path, identity=str(path.resolve()).casefold(),
+        inspected.append(dict(path=path, identity=identity, source_name=source_name,
                               modified=stat.st_mtime, size_bytes=stat.st_size,
                               **(cached if cached is not None else dict(gate_varies=None, frame_count=None,
                               wavelength_center_nm=center,
@@ -2093,7 +2367,10 @@ def refresh_drr_source_history(root: str | Path, sources: Sequence[DrrSource]) -
         path = resolve_source_path(experiment_root, source.source)
         inspected.append({
             "path": path, "identity": str(path).casefold(),
+            "source_name": _portable_resolved_source_name(experiment_root, path),
             "modified": source.modified_time, "size_bytes": source.size_bytes,
+            # Only a marked header yields this reason, whatever history says.
+            _COMPOSITE_FIELD: source.classification_reason == _COMPOSITE_REASON,
             **{name: getattr(source, name) for name in (
                 "gate_varies", "frame_count", "gate_grid", "spectral_grid",
                 "gate_direction", "gate_ranges", "gate_labels", "grid_complete",
@@ -2133,9 +2410,12 @@ def _assemble_drr_sources(experiment_root: Path, inspected: list[dict], *, inclu
             item["frame_count"] is not None
             and item["frame_count"] <= max(3, int(0.25 * median_frames))
         )
-        if path.suffix.lower() == ".csv" and is_composite_background(path):
+        composite = item.get(_COMPOSITE_FIELD)
+        if type(composite) is not bool:
+            composite = path.suffix.lower() == ".csv" and is_composite_background(path)
+        if composite:
             classification = "background"
-            reason = "saved composite background"
+            reason = _COMPOSITE_REASON
             metadata_role = "background"
         elif metadata_role == "measurement":
             classification = "measurement"
@@ -2186,7 +2466,7 @@ def _assemble_drr_sources(experiment_root: Path, inspected: list[dict], *, inclu
         saved_modes = tuple(dict.fromkeys(record.baseline_selection for record in links))
         sources.append(
             DrrSource(
-                source=portable_source_name(experiment_root, path),
+                source=item["source_name"],
                 filename=path.name,
                 group_key=measurement_group_key(path.name),
                 session_date=datetime.fromtimestamp(item["modified"]).strftime("%Y-%m-%d") if item["modified"] else "Unknown date",
@@ -2233,10 +2513,98 @@ def _same_drr_acquisition_grid(first: DrrSource, second: DrrSource) -> bool:
     return True
 
 
+_GRID_DIGESTS: OrderedDict = OrderedDict()
+_HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
+_GRID_DIGESTS_LOCK = RLock()
+
+
 def _drr_grid_digest(source: DrrSource) -> str:
-    identity = (tuple(label.strip().casefold() for label in source.gate_labels),
-                source.gate_grid, source.spectral_grid, source.frame_count)
-    return hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
+    labels = tuple(label.strip().casefold() for label in source.gate_labels)
+    identity = (labels, source.gate_grid, source.spectral_grid, source.frame_count)
+    # Formatting a detector axis dominates grouping, and the same grids recur
+    # in every file of an acquisition. Equal numbers can print differently
+    # (0.0 and -0.0, 1 and 1.0), so reuse a digest only for identical bits.
+    key = None
+    try:
+        if (type(source.gate_grid) is tuple and type(source.spectral_grid) is tuple
+                and _FLOAT_ONLY.issuperset(map(type, source.spectral_grid))
+                and all(type(row) is tuple and _FLOAT_ONLY.issuperset(map(type, row))
+                        for row in source.gate_grid)
+                and (source.frame_count is None or type(source.frame_count) is int)):
+            # A short name for those exact bits, also kept between sessions.
+            # Every part is preceded by its length, so parts cannot run together.
+            name = hashlib.sha256(repr((labels, source.frame_count, len(source.gate_grid))).encode("utf-8"))
+            for row in (*source.gate_grid, source.spectral_grid):
+                name.update(len(row).to_bytes(8, "little"))
+                name.update(array("d", row).tobytes())
+            key = name.hexdigest()
+    except (TypeError, ValueError, OverflowError):
+        key = None
+    if key is not None:
+        with _GRID_DIGESTS_LOCK:
+            cached = _GRID_DIGESTS.get(key)
+            if cached is not None:
+                _GRID_DIGESTS.move_to_end(key)
+                return cached
+    digest = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
+    if key is not None:
+        with _GRID_DIGESTS_LOCK:
+            _GRID_DIGESTS[key] = digest
+            while len(_GRID_DIGESTS) > 8192:
+                _GRID_DIGESTS.popitem(last=False)
+    return digest
+
+
+_GRID_DIGEST_FILE = "drr-grid-digests-v1.json"
+_GRID_DIGEST_SOURCES: set[Path] = set()
+
+
+def _load_grid_digests(directory: Path | None) -> int:
+    """Read stored digests once per directory; return the count now known."""
+    if directory is None:
+        return 0
+    with _GRID_DIGESTS_LOCK:
+        if directory in _GRID_DIGEST_SOURCES:
+            return len(_GRID_DIGESTS)
+        _GRID_DIGEST_SOURCES.add(directory)
+    try:
+        stored = json.loads((directory / _GRID_DIGEST_FILE).read_text(encoding="utf-8"))
+        valid = {key: value for key, value in stored.items()
+                 if type(key) is str and type(value) is str and len(key) == len(value) == 64
+                 and _HEX_DIGEST.fullmatch(key) and _HEX_DIGEST.fullmatch(value)} if type(stored) is dict else {}
+    except (OSError, ValueError, TypeError, RecursionError):
+        valid = {}
+    with _GRID_DIGESTS_LOCK:
+        for key, value in valid.items():
+            _GRID_DIGESTS.setdefault(key, value)
+        while len(_GRID_DIGESTS) > 8192:
+            _GRID_DIGESTS.popitem(last=False)
+        return len(_GRID_DIGESTS)
+
+
+def _store_grid_digests(directory: Path | None, known: int) -> None:
+    if directory is None:
+        return
+    with _GRID_DIGESTS_LOCK:
+        if len(_GRID_DIGESTS) <= known:
+            return
+        snapshot = dict(_GRID_DIGESTS)
+    temporary = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                         suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(snapshot, handle, separators=(",", ":"))
+        os.replace(temporary, directory / _GRID_DIGEST_FILE)
+    except (OSError, TypeError, ValueError):
+        pass
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def group_drr_sources(sources: Sequence[DrrSource]) -> list[DrrSourceGroup]:

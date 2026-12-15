@@ -9,7 +9,7 @@ Rectangle {
     id: page
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.snapshot.law : ({})
+    readonly property var state: bridge ? bridge.viewState.law : ({})
     objectName: "power_analysis_law"
     property bool advancedOpen: false
     color: colors.inset

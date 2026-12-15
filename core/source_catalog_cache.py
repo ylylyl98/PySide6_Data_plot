@@ -18,6 +18,9 @@ from threading import RLock
 
 
 _DRR_SNAPSHOTS = OrderedDict()
+# Inventories of snapshots found stale, so an unchanged stale file is not
+# parsed again by every refresh during a long acquisition.
+_STALE_INVENTORIES = OrderedDict()
 _SNAPSHOT_LOCK = RLock()
 
 
@@ -66,6 +69,10 @@ def _encode(value, grids=None, grid_ids=None):
     raise TypeError(f'Unsupported catalog value: {type(value).__name__}')
 
 
+_PLAIN = frozenset({str, bool, int, float, type(None)})
+_SEQUENCES = {'tuple': tuple, 'list': list, 'set': set}
+
+
 def _decode(value, grids=()):
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
@@ -78,8 +85,11 @@ def _decode(value, grids=()):
         return grids[payload]
     if tag == 'dict' and isinstance(payload, list):
         return {_decode(k, grids): _decode(v, grids) for k, v in payload}
-    if tag in ('tuple', 'list', 'set') and isinstance(payload, list):
-        return {'tuple': tuple, 'list': list, 'set': set}[tag](_decode(v, grids) for v in payload)
+    if tag in _SEQUENCES and isinstance(payload, list):
+        # Numeric grids are most of a snapshot; plain items decode to themselves.
+        if _PLAIN.issuperset(map(type, payload)):
+            return _SEQUENCES[tag](payload)
+        return _SEQUENCES[tag](_decode(v, grids) for v in payload)
     cls = _record_type(tag)
     if cls is not None and isinstance(payload, dict):
         return cls(**{k: _decode(v, grids) for k, v in payload.items()})
@@ -139,7 +149,12 @@ class SourceCatalogCache:
                         records.append([relative, stat.st_size, stat.st_mtime_ns])
         return sorted(records)
 
-    def _read_record(self):
+    def _read_record(self, expected=None):
+        """Read the snapshot; with ``expected``, only if its inventory matches.
+
+        A stale snapshot which nobody previews is rejected before the large
+        payload is turned back into objects.
+        """
         try:
             signature = _signature(self.path)
             key = (self.path, self._identity, self.namespace)
@@ -147,10 +162,22 @@ class SourceCatalogCache:
                 cached = _DRR_SNAPSHOTS.get(key)
                 if cached is not None and cached[0] == signature:
                     _DRR_SNAPSHOTS.move_to_end(key)
+                    if expected is not None and cached[1] != expected:
+                        return None
                     return [row[:] for row in cached[1]], list(cached[2])
+                stale = _STALE_INVENTORIES.get(key)
+                if expected is not None and stale is not None and stale[0] == signature and stale[1] != expected:
+                    return None
             record = json.loads(self.path.read_text(encoding='utf-8'))
             if (record['schema'] not in (1, self.SCHEMA_VERSION) or record['folder'] != self._identity
                     or record['namespace'] != self.namespace or not isinstance(record['inventory'], list)):
+                return None
+            if expected is not None and record['inventory'] != expected:
+                with _SNAPSHOT_LOCK:
+                    _STALE_INVENTORIES[key] = (signature, record['inventory'])
+                    _STALE_INVENTORIES.move_to_end(key)
+                    while len(_STALE_INVENTORIES) > 4:
+                        _STALE_INVENTORIES.popitem(last=False)
                 return None
             grids = tuple(_decode(grid) for grid in record.get('grids', ()))
             if any(not isinstance(grid, tuple) or any(type(v) not in (int, float) for v in grid) for grid in grids):
@@ -180,6 +207,14 @@ class SourceCatalogCache:
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             return None
 
+    def read_with_inventory(self) -> tuple[list, Any] | None:
+        """Return the stored inventory and snapshot without scanning the folder."""
+        return self._read_record()
+
+    def store(self, inventory: list, payload: Any) -> None:
+        """Save a snapshot with the inventory its caller checked it against."""
+        self._write(inventory, payload)
+
     def read(self) -> Any | None:
         """Return the last snapshot without scanning the source directory."""
         record = self._read_record()
@@ -189,7 +224,9 @@ class SourceCatalogCache:
                 publish_cached: Callable[[Any], None] | None = None,
                 accept_cached: Callable[[Any], bool] | None = None) -> Any:
         # One decoded record supplies both immediate preview and validation.
-        record = self._read_record() if publish_cached is not None or not force else None
+        # Without a preview, the inventory decides whether the snapshot is read.
+        deferred = publish_cached is None and accept_cached is None and not force
+        record = self._read_record() if not deferred and (publish_cached is not None or not force) else None
         if record is not None and accept_cached is not None and not accept_cached(record[1]):
             record = None
         if record is not None and publish_cached is not None:
@@ -198,6 +235,8 @@ class SourceCatalogCache:
             before = self.inventory()
         except OSError:
             return builder()
+        if deferred:
+            record = self._read_record(before)
         if not force and record is not None and record[0] == before:
             return record[1]
         payload = builder()

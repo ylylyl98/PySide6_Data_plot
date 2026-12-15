@@ -61,10 +61,11 @@ def catalog(folder, *, legacy=False, extra=(), angle_refs=None, angle_tolerance=
                                     processed_source_names, is_combined)
     with load_scope(cancellation):
         files = list(dict.fromkeys([*discover_power_files(folder, include_legacy=legacy), *map(str, extra)]))
-        sources = get_power_series_sources(folder, files)
+        table_power_values = {}
+        sources = get_power_series_sources(folder, files, table_power_values=table_power_values)
         processed = processed_source_names(folder)
         groups = group_power_measurement_sources(folder, sources, angle_refs=angle_refs,
-            angle_tolerance=angle_tolerance, processed_names=processed)
+            angle_tolerance=angle_tolerance, processed_names=processed, table_power_values=table_power_values)
         check_load_cancelled()
         warnings = []
         try:

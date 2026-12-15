@@ -802,6 +802,48 @@ class QuickDrrWorkflowTests(unittest.TestCase):
         self.assertEqual(file_only.drrDisplayBridge.snapshot["flags"]["fix.raw.vmin"]["text"], "Fix F")
         self.assertEqual(file_only.drrDisplayBridge.snapshot["numbers"]["raw.vmin"]["value"], -.4)
 
+    def test_last_file_regions_survive_reopen_and_derivative_reprocessing(self):
+        source = self.dat("last_730nmc.dat")
+        bridge = self.load_native(source)
+        state = bridge.drrDisplayBridge
+        self.assertTrue(state.setChoice("regionCount", 2))
+        self.assertTrue(state.setNumber("boundary.x0", "1.81"))
+        self.assertTrue(state.setNumber("boundary.x1", "1.91"))
+        bridge.close()
+        reopened = self.load_native(source)
+        state = reopened.drrDisplayBridge
+        self.assertEqual(state.snapshot["regionCount"], 3)
+        reopened.setParameter("rawDerivative", "first")
+        self.wait(lambda: not reopened.snapshot["busy"] and not reopened._pending)
+        self.wait_plot(reopened)
+        self.assertEqual(reopened._drr_products.request.raw_derivative, 1)
+        self.assertEqual(state.snapshot["regionCount"], 3)
+        split = state.heatmap_params(reopened._drr_products.raw).split_scale
+        self.assertEqual((split.split_x, split.split_x2), (1.81, 1.91))
+
+    def test_native_region_edits_follow_center_without_export_and_can_be_cleared(self):
+        source = self.csv("first_660nmc_TG_rep01.csv")
+        other = self.csv("next_660nmc_TG_rep01.csv", offset=5.)
+        bridge = self.load_native(source)
+        state = bridge.drrDisplayBridge
+        self.assertTrue(state.setChoice("regionCount", 2))
+        self.assertTrue(state.setNumber("boundary.x0", "1.84"), state.error)
+        self.assertTrue(state.setNumber("boundary.x1", "1.925"), state.error)
+        self.assertTrue(state.setFlag("boundary.show", False))
+        self.wait_plot(bridge)
+        bridge.close()
+
+        reopened = self.load_native(other)
+        state = reopened.drrDisplayBridge
+        self.assertEqual(state.snapshot["regionCount"], 3)
+        split = state.heatmap_params(reopened._drr_products.raw).split_scale
+        self.assertEqual((split.split_x, split.split_x2), (1.84, 1.925))
+        self.assertFalse(split.show_boundary)
+        state.invoke("memory.clear")
+        reopened.close()
+        cleared = self.load_native(source)
+        self.assertEqual(cleared.drrDisplayBridge.snapshot["regionCount"], 1)
+
     def test_reloaded_dat_axis_controls_replace_saved_zoom_in_rendered_frame(self):
         source = self.dat()
         bridge = self.load_native(source)

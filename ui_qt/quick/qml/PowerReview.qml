@@ -10,7 +10,7 @@ Rectangle {
     objectName: "power_combination_review"
     required property var bridge
     required property var colors
-    readonly property var state: bridge.snapshot
+    readonly property var state: bridge.viewState
     readonly property var review: state.review
     readonly property bool advanced: review.state.advanced === true
     property var reviewKeys: []

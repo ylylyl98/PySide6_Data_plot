@@ -134,6 +134,9 @@ class PlApplicationMixin:
         if opened != self._catalog_dialog_seen:
             self._catalog_dialog_seen = opened
             self._sync_source_catalog()
+        if (opened and self._workflow == self._source_catalog._workflow == "drr"
+                and self._source_catalog.filesModel.rowCount()):
+            self._prepare_drr_imports(saved=self._source_catalog._saved_only)
 
     def _pl_open_catalog(self,saved=False):
         if self._workflow not in {"pl","drr"}:return False

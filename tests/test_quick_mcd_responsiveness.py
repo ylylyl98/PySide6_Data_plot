@@ -54,6 +54,29 @@ class McdSnapshotResponsivenessTests(unittest.TestCase):
         snapshot["featurePayload"]["tracks"][0]["points"][0]["energy_ev"] = 0
         self.assertEqual(bridge.snapshot["featurePayload"]["tracks"][0]["points"][0]["energy_ev"], 1.7)
 
+    def test_workspace_builds_candidates_once_and_only_exposes_open_sheet_details(self):
+        bridge = McdBridge(settings=QSettings())
+        self.addCleanup(bridge.close)
+        bridge._manual_candidates = [dict(id="manual", energy_ev=1.7, manual=True)]
+        bridge._manual_links = [dict(mcd_id="manual", spectrum_id="reference")]
+        bridge._window = dict(center_ev=1.7, width_mev=5., metric="mean", slopes=dict(fits=[]))
+        bridge._review_regions = [dict(low=1.69, high=1.71, enabled=True)]
+        with patch.object(bridge, "_candidates", wraps=bridge._candidates) as candidates:
+            state = bridge.workspaceState
+            candidates.assert_called_once()
+        self.assertEqual([row["id"] for row in state["candidates"]], ["manual"])
+        for key in ("allCandidates", "manualLinks", "reviewRegions"):
+            self.assertEqual(state[key], [])
+        self.assertEqual(state["slopes"], {})
+        bridge._sheet = "connections"
+        self.assertEqual(bridge.workspaceState["manualLinks"], bridge._manual_links)
+        self.assertEqual(bridge.workspaceState["allCandidates"], bridge._manual_candidates)
+        self.assertEqual(bridge.snapshot["slopes"], dict(fits=[]))
+        bridge._sheet = "slope-details"
+        self.assertEqual(bridge.workspaceState["slopes"], dict(fits=[]))
+        bridge._sheet = "protection"
+        self.assertEqual(bridge.workspaceState["reviewRegions"], bridge._review_regions)
+
     def test_shared_auto_limits_are_reused_and_locks_are_respected(self):
         first = McdBridge(settings=QSettings())
         second = McdBridge(settings=QSettings())

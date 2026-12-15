@@ -8,7 +8,7 @@ Rectangle {
     id: page
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.viewState : ({})
+    readonly property var state: bridge ? bridge.workspaceState : ({})
     color: colors.inset
     objectName: "quick_mcd_workspace"
     onColorsChanged: if (bridge) bridge.setPalette(colors)

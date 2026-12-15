@@ -104,6 +104,27 @@ def _isolated():
         def visible_paths(self):
             return {row["id"] for row in self.catalog.filesModel.rows}
 
+        def test_inline_edits_only_check_new_file_and_preserve_other_rows(self):
+            self.open_inline()
+            chooser = self.catalog
+            resets = []
+            chooser.chosenModel.modelReset.connect(lambda: resets.append("chosen"))
+            chooser.filesModel.modelReset.connect(lambda: resets.append("available"))
+            with patch.object(chooser, "_is_generated_bn", wraps=chooser._is_generated_bn) as checks, \
+                 patch.object(chooser, "_refresh_models", wraps=chooser._refresh_models) as rebuilds, \
+                 patch.object(chooser, "rebind_inline_selection", wraps=chooser.rebind_inline_selection) as rebinds:
+                chooser.selectFile(str(self.bn[1]), True)
+                self.assertTrue(chooser.snapshot["canAccept"])
+                chooser.selectFile(str(self.bn[0]), False)
+                self.assertEqual(chooser.snapshot["selected"], [str(self.bn[1])])
+                self.assertEqual(self.background.draft.files, (self.portable(self.bn[1]),))
+                checks.assert_called_once_with(str(self.bn[1]))
+                rebuilds.assert_not_called()
+                rebinds.assert_not_called()
+            self.assertEqual(resets, [])
+            self.background.removeBackgroundFile(self.portable(self.bn[1]))
+            self.assertEqual(chooser.snapshot["selected"], [])
+
         def test_metadata_only_inventory_and_edits_do_not_rescan_or_apply(self):
             from ui_qt.quick.background_source_catalog import BackgroundSourceCatalogBridge
             scan = BackgroundSourceCatalogBridge._scan_catalog

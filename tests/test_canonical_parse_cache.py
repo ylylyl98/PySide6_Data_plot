@@ -48,6 +48,31 @@ class CanonicalParseTests(unittest.TestCase):
         result = self.load(y_axis='BG')
         np.testing.assert_array_equal(result['Z'], [[np.inf, 10], [np.nan, 40]])
 
+    def test_spectrum_block_preserves_numeric_values_across_column_orders(self):
+        columns = {
+            'Vbg': '0;1',
+            '710': '-0.0;0.12547485703112643',
+            '700': 'bad;-1.015849486881412',
+            '690': 'inf;1000',
+            'Vtg': '2;3',
+        }
+        orders = (
+            ('Vbg', '710', '700', '690', 'Vtg'),
+            ('Vtg', '690', '700', '710', 'Vbg'),
+            ('700', 'Vbg', '710', 'Vtg', '690'),
+        )
+        for order in orders:
+            with self.subTest(order=order):
+                rows = zip(*(columns[column].split(';') for column in order))
+                content = '\n'.join([','.join(order), *(','.join(row) for row in rows)])
+                self.path.write_text(content, encoding='utf-8')
+                table = P.pd.read_csv(self.path)
+                expected = table[['710', '700', '690']].apply(
+                    P.pd.to_numeric, errors='coerce').to_numpy(dtype=float)
+                result = self.load(y_axis='BG')
+                np.testing.assert_array_equal(result['Z'].view(np.uint64), expected.view(np.uint64))
+                np.testing.assert_array_equal(result['energy'], 1240 / np.array([710, 700, 690]))
+
     def test_scientific_notation_spectrum_headers_are_parsed(self):
         from core.drr_sources import inspect_csv_spectral_grid
         self.path.write_text(

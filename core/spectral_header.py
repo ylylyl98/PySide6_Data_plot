@@ -6,6 +6,7 @@ both use this single recognizer.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 import re
 from typing import Optional
@@ -27,7 +28,13 @@ _SPEC_COL_RE = re.compile(
 
 def parse_spectral_column_name(col) -> Optional[float]:
     """Return the spectral value named by a column header, or ``None``."""
-    match = _SPEC_COL_RE.match(str(col).strip())
+    return _parse_spectral_text(str(col))
+
+
+@lru_cache(maxsize=1 << 16)
+def _parse_spectral_text(text: str) -> Optional[float]:
+    # Files of one acquisition share their column headers.
+    match = _SPEC_COL_RE.match(text.strip())
     if not match:
         return None
     try:

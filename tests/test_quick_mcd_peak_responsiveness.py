@@ -81,6 +81,30 @@ def isolated():
                 np.testing.assert_array_equal(line.get_xdata(), grid)
                 np.testing.assert_allclose(line.get_ydata(), -expected[0], equal_nan=True)
 
+        def test_field_changes_reuse_labels_and_keep_curves_out_of_workspace_state(self):
+            bridge = self.bridge
+            bridge._products.candidates = ()
+            source = bridge._products.result
+            source.maps = {}
+            source.reference_b = 0.
+            source.pair_interpolated_pos[0] = True
+            bridge._result_curves = (dict(x=list(range(401)), y=[1.7] * 401),)
+            initial = bridge.workspaceState
+            labels = bridge._field_labels
+            bridge._peak_field = 4
+            changed = bridge.workspaceState
+            self.assertEqual(changed["selectedField"], 4)
+            self.assertEqual(changed["peakCandidates"], initial["peakCandidates"])
+            self.assertIs(bridge._field_labels, labels)
+            self.assertFalse(changed["curves"])
+            snapshot = bridge.snapshot
+            self.assertTrue(snapshot["peakFields"][0]["label"].endswith(" · interpolated"))
+            self.assertEqual(snapshot["curves"][0]["y"][0], 1.7)
+            snapshot["curves"][0]["y"][0] = -1
+            self.assertEqual(bridge.snapshot["curves"][0]["y"][0], 1.7)
+            bridge._branch = "B decreasing"
+            self.assertFalse(bridge.snapshot["peakFields"])
+
         def test_structural_redraw_reuses_source_and_invalidates_for_new_source(self):
             bridge = self.bridge
             with patch.object(plotting, "source_spectra", wraps=plotting.source_spectra) as source:

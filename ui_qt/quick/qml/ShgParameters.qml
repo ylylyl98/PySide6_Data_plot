@@ -9,7 +9,7 @@ Basic.Control {
     objectName: "quick_shg_parameters"
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.snapshot : ({})
+    readonly property var state: bridge ? bridge.viewState : ({})
     readonly property var modeField: {
         for (let group of (state.parameterGroups || []))
             for (let field of (group.fields || []))

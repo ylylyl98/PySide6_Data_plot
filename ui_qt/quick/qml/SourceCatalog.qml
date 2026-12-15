@@ -217,9 +217,9 @@ Basic.Dialog {
                                 objectName: "source_catalog_group_status_" + groupRow.entry.id
                                 colors: dialog.colors
                                 Layout.maximumWidth: groupRow.availableWidth - groupCount.implicitWidth - 5
-                                status: dialog.compareSelection ? (groupRow.entry.status || "unknown") : groupRow.entry.processedCount >= groupRow.entry.count ? "processed" : groupRow.entry.processedCount > 0 ? "partial" : "new"
+                                status: dialog.compareSelection ? (groupRow.entry.status || "unknown") : groupRow.entry.status === "checking" ? "checking" : groupRow.entry.processedCount >= groupRow.entry.count ? "processed" : groupRow.entry.processedCount > 0 ? "partial" : "new"
                                 text: dialog.compareSelection ? (status === "processed" ? "Processed" : status === "partial" ? "Panels saved" : status === "new" ? "Unprocessed" : "History unknown")
-                                    : status === "partial" ? "Partial · " + groupRow.entry.processedCount + "/" + groupRow.entry.count : status === "processed" ? "Processed" : "Unprocessed"
+                                    : status === "checking" ? "Checking…" : status === "partial" ? "Partial · " + groupRow.entry.processedCount + "/" + groupRow.entry.count : status === "processed" ? "Processed" : "Unprocessed"
                             }
                             Text { id: groupCount; Layout.fillWidth: true; text: groupRow.entry.count + (groupRow.entry.count === 1 ? " file" : " files"); horizontalAlignment: Text.AlignRight; color: dialog.colors.muted; font.pixelSize: 11 }
                         }
@@ -360,7 +360,7 @@ Basic.Dialog {
                     Basic.MenuItem {
                         objectName: "source_catalog_add_compatible"
                         text: "Add compatible repeats"
-                        enabled: dialog.state.canAddGroup
+                        enabled: dialog.state.canAddRepeats
                         onTriggered: dialog.bridge.invoke("compatible")
                     }
                 }

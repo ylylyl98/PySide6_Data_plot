@@ -29,7 +29,7 @@ def _run_isolated():
     import time
     from threading import Event
     from unittest.mock import patch
-    from PySide6.QtCore import QCoreApplication, QSettings
+    from PySide6.QtCore import QCoreApplication, QEvent, QSettings
     from ui_qt.quick import source_catalog
     import core.drr_sources as sources
     import core.drr_catalog as layers
@@ -62,9 +62,16 @@ def _run_isolated():
             self.raw.mkdir(parents=True)
             self.history.mkdir(parents=True)
             self.measurement = self.write_measurement("measurement_700nmc_rep01.csv")
-            self.bridge = source_catalog.SourceCatalogBridge(settings=QSettings(
+            self.bridge = self.create_bridge()
+
+        def create_bridge(self):
+            bridge = source_catalog.SourceCatalogBridge(settings=QSettings(
                 str(self.base / "settings.ini"), QSettings.IniFormat))
-            self.addCleanup(self.bridge.close)
+            # Dispose the watcher on its Qt thread before removing the fixture.
+            self.addCleanup(app.sendPostedEvents, bridge, QEvent.DeferredDelete)
+            self.addCleanup(bridge.deleteLater)
+            self.addCleanup(bridge.close)
+            return bridge
 
         def write_measurement(self, name):
             path = self.raw / name
@@ -75,6 +82,48 @@ def _run_isolated():
             self.bridge.open("drr", str(self.root), [], False)
             wait(lambda: not self.bridge.snapshot["busy"])
             self.assertEqual(self.bridge.snapshot["error"], "")
+
+        def test_first_list_is_selectable_before_history_or_header_checks(self):
+            for workflow, target in (
+                ("drr", "ui_qt.quick.source_catalog._saved_drr_inventory"),
+                ("pl", "core.pl_sources.discover_pl_processing_status"),
+                ("cmp", "core.pl_sources.discover_pl_processing_status"),
+                ("megasweep", "core.megasweep_catalog.scan"),
+            ):
+                with self.subTest(workflow=workflow):
+                    root = self.base / workflow
+                    root.mkdir()
+                    path = root / "sample_PL_730nmc_01.csv"
+                    path.write_text("Vbg,730,731\n0,1,2\n1,2,3\n", encoding="utf-8")
+                    entered, release = Event(), Event()
+                    from importlib import import_module
+                    module, name = target.rsplit(".", 1)
+                    original = getattr(import_module(module), name)
+
+                    def delayed(*args, **kwargs):
+                        entered.set()
+                        if not release.wait(10):
+                            raise AssertionError("First-load test was not released")
+                        return original(*args, **kwargs)
+
+                    with patch(target, side_effect=delayed):
+                        try:
+                            self.bridge.open(workflow, str(root), [], False)
+                            wait(lambda: entered.is_set() and self.bridge.filesModel.rowCount() == 1)
+                            row = self.bridge.filesModel.rows[0]
+                            self.assertEqual(row["id"], str(path))
+                            self.assertEqual(row["status"], "checking")
+                            self.assertTrue(self.bridge.snapshot["busy"])
+                            self.assertFalse(self.bridge.snapshot["canAddGroup"])
+                            self.bridge.selectFile(row["id"], True)
+                            self.assertTrue(self.bridge.snapshot["canAccept"])
+                        finally:
+                            release.set()
+                        wait(lambda: not self.bridge.snapshot["busy"])
+                    self.assertEqual(self.bridge.snapshot["error"], "")
+                    self.assertEqual(self.bridge.snapshot["selected"], [str(path)])
+                    self.assertTrue(self.bridge.filesModel.rows[0]["selected"])
+                    self.assertNotEqual(self.bridge.filesModel.rows[0]["status"], "checking")
 
         def test_cache_writes_and_generated_outputs_do_not_invalidate_raw_sources(self):
             # Deliberately put caches within the experiment so their atomic
@@ -152,7 +201,9 @@ def _run_isolated():
                     self.assertTrue(self.bridge.snapshot["canAccept"])
                     self.assertEqual(scan.call_count, 0)
                 self.assertNotIn(True, busy_transitions)
-                wait(lambda: self.bridge._generation == generation + 1 and not self.bridge.snapshot["busy"])
+                # The settled recheck runs behind the validated list.
+                wait(lambda: self.bridge._generation == generation + 1 and not self.bridge._busy)
+                self.assertNotIn(True, busy_transitions)
                 self.assertEqual(scan.call_count, 1)
                 self.assertEqual(self.bridge.snapshot["selected"], [str(self.measurement)])
                 self.assertTrue(self.bridge.snapshot["canAccept"])
@@ -160,12 +211,93 @@ def _run_isolated():
                 self.assertEqual(self.bridge._generation, generation + 1)
                 self.assertEqual(scan.call_count, 1)
 
+        def test_reopen_and_refresh_show_membership_changes_before_grid_inspection(self):
+            self.open()
+            self.bridge._watch_settle_ms = 60000
+            old = self.measurement
+            for index, action in enumerate(("reopen", "refresh")):
+                with self.subTest(action=action):
+                    if action == "reopen":
+                        self.bridge.invoke("cancel")
+                    old.unlink()
+                    new = self.write_measurement(f"new_{index}_700nmc_rep01.csv")
+                    entered, release = Event(), Event()
+                    original = self.bridge._scan_catalog
+                    def inspect(*args, **kwargs):
+                        entered.set()
+                        if not release.wait(18):
+                            raise AssertionError("Refresh test was not released")
+                        return original(*args, **kwargs)
+                    with patch.object(self.bridge, "_scan_catalog", side_effect=inspect), \
+                         patch.object(layers, "preview_drr_sources",
+                                      side_effect=AssertionError("Redundant header preview")):
+                        try:
+                            if action == "reopen":
+                                self.bridge._watch_timer.start(60000)
+                                self.bridge.open("drr", str(self.root), [], False)
+                            else:
+                                self.bridge.invoke("refresh")
+                            wait(lambda: entered.is_set() and str(new) in self.bridge._lookup)
+                            self.assertNotIn(str(old), self.bridge._lookup)
+                            self.assertEqual(self.bridge._lookup[str(new)]["status"], "checking")
+                            self.assertTrue(self.bridge.snapshot["busy"])
+                            self.assertFalse(self.bridge.snapshot["canAddGroup"])
+                            self.bridge.selectFile(str(new), True)
+                            self.assertTrue(self.bridge.snapshot["canAccept"])
+                        finally:
+                            release.set()
+                        wait(lambda: not self.bridge.snapshot["busy"])
+                        self.assertEqual(self.bridge.snapshot["error"], "")
+                        self.assertTrue(self.bridge.snapshot["canAddGroup"])
+                        self.assertIn(str(new), self.bridge.snapshot["selected"])
+                        self.assertNotEqual(self.bridge._lookup[str(new)]["status"], "checking")
+                    self.bridge.invoke("clear")
+                    old = new
+
+        def test_reopening_bypasses_pending_settle_for_edited_measurement(self):
+            self.open()
+            self.bridge._watch_settle_ms = 60000
+            self.bridge.invoke("cancel")
+            generation = self.bridge._generation
+            with self.measurement.open("a", encoding="utf-8") as handle:
+                handle.write("2,3,4\n")
+            self.bridge._watch_refresh()
+            wait(lambda: self.bridge._watch_candidate is not None)
+            self.assertEqual(self.bridge._generation, generation)
+            blocked = []
+            self.bridge.snapshotChanged.connect(lambda: blocked.append(
+                self.bridge.snapshot["busy"] or not self.bridge.snapshot["canAddGroup"]))
+            self.bridge.open("drr", str(self.root), [str(self.measurement)], False)
+            wait(lambda: self.bridge._generation > generation and not self.bridge._busy)
+            # An edited file keeps its row, so reopening must not block the list.
+            self.assertNotIn(True, blocked)
+            self.assertEqual(self.bridge._catalog["sources"][0].frame_count, 3)
+            self.assertEqual(self.bridge.snapshot["selected"], [str(self.measurement)])
+
         def test_reopening_warm_picker_does_not_read_measurement_contents(self):
             self.open()
             self.bridge.invoke("cancel")
             with patch.object(sources, "inspect_csv_gate", side_effect=AssertionError("reopened source contents")):
                 self.open()
                 self.assertEqual(len(self.bridge._catalog["sources"]), 1)
+
+        def test_reopening_loaded_group_reuses_canonical_paths_and_directory_watches(self):
+            self.write_measurement("measurement_700nmc_rep02.csv")
+            self.open()
+            selected = [row["id"] for row in self.bridge.filesModel.rows]
+            self.bridge.recordLoaded("drr", str(self.root), selected)
+            self.bridge.invoke("cancel")
+            original_resolve, original_is_dir = Path.resolve, Path.is_dir
+            def resolve(path, *args, **kwargs):
+                self.assertNotIn(str(path), selected, "Resolved an already loaded input on reopen")
+                return original_resolve(path, *args, **kwargs)
+            def is_dir(path, *args, **kwargs):
+                self.assertNotEqual(path, self.raw, "Repeated metadata query for a watched folder")
+                return original_is_dir(path, *args, **kwargs)
+            with patch.object(Path, "resolve", resolve), patch.object(Path, "is_dir", is_dir):
+                self.bridge.open("drr", str(self.root), selected, False)
+            self.assertEqual(self.bridge.snapshot["selected"], selected)
+            self.assertEqual(self.bridge.snapshot["focused"], selected[-1])
 
         def test_live_acquisition_persists_a_provisional_list_before_inventory_validation(self):
             # A changing acquisition cannot produce a certified raw/history
@@ -183,9 +315,7 @@ def _run_isolated():
             raw = SourceCatalogCache(str(self.root), "DRR-raw-v3-composite", cache_root=inventory_cache)
             self.assertIsNone(raw.read(), "An acquisition changed while its raw snapshot was being built")
             self.bridge.close()
-            self.bridge = source_catalog.SourceCatalogBridge(settings=QSettings(
-                str(self.base / "settings.ini"), QSettings.IniFormat))
-            self.addCleanup(self.bridge.close)
+            self.bridge = self.create_bridge()
             entered, release = Event(), Event()
             self.addCleanup(release.set)
             inventory = self.bridge._source_inventory
@@ -202,8 +332,26 @@ def _run_isolated():
                 self.assertFalse(self.bridge.snapshot["canAddGroup"])
                 self.assertEqual(self.bridge._catalog["sources"], ())
                 release.set()
-                wait(lambda: not self.bridge.snapshot["busy"])
+                # The folder still holds the files that list was checked for,
+                # so it becomes usable while they are rechecked behind it.
+                wait(lambda: self.bridge.snapshot["canAddGroup"])
+                self.assertFalse(self.bridge.snapshot["busy"])
+                wait(lambda: not self.bridge._busy)
             self.assertTrue(self.bridge._catalog_validated)
+            self.assertTrue(self.bridge.snapshot["canAddRepeats"])
+
+        def test_restart_with_changed_membership_does_not_trust_the_stored_list(self):
+            self.open()
+            self.bridge.close()
+            added = self.write_measurement("added_700nmc_rep01.csv")
+            self.bridge = self.create_bridge()
+            usable = []
+            self.bridge.snapshotChanged.connect(lambda: usable.append(
+                self.bridge.snapshot["canAddGroup"] and str(added) not in self.bridge._lookup))
+            self.bridge.open("drr", str(self.root), [], False)
+            wait(lambda: self.bridge._catalog_validated and not self.bridge._busy)
+            self.assertNotIn(True, usable, "A list missing a new file was offered as checked")
+            self.assertIn(str(added), self.bridge._lookup)
 
         def test_hidden_folder_preparation_completes_without_changing_selection(self):
             messages = []

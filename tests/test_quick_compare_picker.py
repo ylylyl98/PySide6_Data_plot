@@ -97,8 +97,10 @@ class ComparePickerTests(unittest.TestCase):
         # REF files stay out of the list while Compare filters to PL sources.
         self.assertNotIn("alpha_REF_KK.csv", {row["name"] for row in bridge.filesModel.rows})
         beta = self.group_for(bridge._catalog, "beta")
-        bridge.setParameter("selectedGroup", self.group_for(bridge._catalog, "alpha")["id"])
-        bridge.setParameter("selectedGroup", beta["id"])
+        with patch.object(bridge.groupsModel, "replace", wraps=bridge.groupsModel.replace) as rebuild:
+            bridge.setParameter("selectedGroup", self.group_for(bridge._catalog, "alpha")["id"])
+            bridge.setParameter("selectedGroup", beta["id"])
+            rebuild.assert_not_called()
         self.assertEqual(sorted(bridge.snapshot["selected"]), sorted(self.samples["beta"]))
         self.assertEqual({row["id"] for row in bridge.filesModel.rows}, set(self.samples["beta"]))
         bridge.invoke("accept")

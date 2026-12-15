@@ -336,6 +336,29 @@ def isolated():
             dat.write_text("Energy\t0\t1\t2\n"+"\n".join(f"{energy}\t{value}\t{value*2}\t{value*3}" for energy,value in zip(x,z)))
             return path
 
+        def test_processed_selection_and_search_do_not_reread_membership_or_history(self):
+            self.processed(0)
+            self.processed(1)
+            bridge = self.bridge
+            bridge.refreshCatalog()
+            self.idle()
+            first = bridge.catalogModel.rows[0]["id"]
+            changes = []
+            bridge.catalogModel.dataChanged.connect(lambda a,b,roles: changes.append((a.row(), b.row())))
+            with patch.object(bridge, "_store", side_effect=AssertionError("Unexpected disk read")):
+                bridge.setParameter("processed:" + first, True)
+                self.assertEqual(changes, [(0, 0)])
+                bridge.setParameter("catalogQuery", "no matching file")
+                self.assertEqual(bridge.catalogModel.rowCount(), 0)
+                bridge.setParameter("catalogQuery", "")
+                self.assertTrue(bridge.catalogModel.rows[0]["selected"])
+                bridge.setParameter("groupQuery", "no matching group")
+                self.assertEqual(bridge.groupsModel.rowCount(), 0)
+                bridge.setParameter("groupQuery", "")
+                self.assertTrue(bridge.groupsModel.rows)
+                bridge.setParameter("processed:" + first, False)
+                self.assertFalse(bridge.catalogModel.rows[0]["selected"])
+
         def test_comparison_catalog_members_history_cache_and_source_versions(self):
             one,two,other = self.processed(0),self.processed(1),self.processed(2,"p3n2")
             self.bridge.refreshCatalog(); self.idle()

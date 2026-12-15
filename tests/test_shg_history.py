@@ -54,6 +54,24 @@ class ShgHistoryTests(unittest.TestCase):
             self.assertEqual(roles, {})
             self.assertEqual(ambiguous, set(sources))
 
+    def test_history_builds_one_identity_index_for_all_packages(self) -> None:
+        from core.source_identity import SourceIdentityIndex
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            sources = [f"motion_sweep/sample_{i}.csv" for i in range(100)]
+            for i, source in enumerate(sources[:10]):
+                self._metadata(root, f"{i}_settings.json", {
+                    "workflow": "SHG",
+                    "created_utc": "2026-09-11T12:00:00+00:00",
+                    "inputs": [{"role": "reference", "source_relative_path": source},
+                               {"role": "sample", "source_relative_path": source}],
+                })
+            with patch("core.shg_history.SourceIdentityIndex", wraps=SourceIdentityIndex) as build:
+                snapshot = scan_shg_history(root, sources)
+            build.assert_called_once_with(root, sources)
+            self.assertEqual(set(snapshot.processed_at), set(sources[:10]))
+            self.assertTrue(all(roles == ("reference", "sample") for roles in snapshot.roles.values()))
+
     def test_real_shg_writer_settings_file_is_discoverable(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
