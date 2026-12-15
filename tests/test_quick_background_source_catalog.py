@@ -11,12 +11,20 @@ import unittest
 
 class QuickBackgroundSourceCatalogProcessTests(unittest.TestCase):
     def test_background_catalog_in_isolated_gui_process(self):
+        self.run_isolated("--catalog-only")
+
+    def test_background_dialog_in_fresh_qml_process(self):
+        # On Windows, creating the first QML engine after the other tests'
+        # background workers and file watchers can crash Qt during rendering.
+        self.run_isolated("--qml-only")
+
+    def run_isolated(self, group):
         with TemporaryDirectory(prefix="quick-background-catalog-process-") as temporary:
             environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                 QT_SCALE_FACTOR="1", MPLBACKEND="agg", MPLCONFIGDIR=temporary, LOCALAPPDATA=temporary,
                 XDG_CONFIG_HOME=temporary, XDG_CACHE_HOME=temporary, QML_DISK_CACHE_PATH=temporary,
                 PYTHONIOENCODING="utf-8", PYTHONFAULTHANDLER="1")
-            result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--isolated"],
+            result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--isolated", group],
                 cwd=Path(__file__).resolve().parents[1], env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("BACKGROUND_CATALOG_TESTS=", result.stdout)
@@ -651,6 +659,12 @@ Basic.ApplicationWindow {
             self.assertEqual(self.applied, [])
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(Cases)
+    if "--qml-only" in sys.argv or "--catalog-only" in sys.argv:
+        qml_only = "--qml-only" in sys.argv
+        suite = unittest.TestSuite(case for case in suite
+                                   if case._testMethodName.startswith("test_real_qml_") == qml_only)
+        if not suite.countTestCases():
+            raise AssertionError("Empty background catalog test group")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     print(f"BACKGROUND_CATALOG_TESTS={result.testsRun}")
     return 0 if result.wasSuccessful() else 1
