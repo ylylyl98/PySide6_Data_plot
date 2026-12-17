@@ -328,6 +328,13 @@ MegasweepWorkspace { bridge: win.bridge; colors: win.colors; Layout.fillWidth: t
     assert ("movie.fps", 25) in bridge.actions, (fps.property("text"), bridge.actions)
     bridge.data["busy"] = True; bridge.changed.emit(); app.processEvents()
     assert not first.isEnabled()
+    bridge.data.update(movieExportBusy=True, movieExportProgress=.5)
+    bridge.changed.emit(); app.processEvents()
+    progress = find("megasweep_movie_progress")
+    assert progress.isVisible() and progress.property("value") == .5
+    click("megasweep_movie_cancel_export")
+    assert ("cancel", None) in bridge.actions
+    bridge.data["movieExportBusy"] = False
     bridge.data["busy"] = False; bridge.changed.emit(); app.processEvents()
     click("megasweep_movie_preview")
     assert ("movie-preview", None) in bridge.actions

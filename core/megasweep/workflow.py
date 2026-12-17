@@ -50,7 +50,7 @@ def _check(cancelled):
         raise InterruptedError('Megasweep operation cancelled')
 
 
-def load_dataset(path, mode='PL', x_col=None, y_col=None):
+def load_dataset(path, mode='PL', x_col=None, y_col=None, *, retain_tables=True):
     if mode not in ('PL', 'Reflection', 'Transport'):
         raise ValueError('Unknown measurement mode: ' + str(mode))
     if mode == 'Transport':
@@ -64,7 +64,7 @@ def load_dataset(path, mode='PL', x_col=None, y_col=None):
             x_col=x_col or gx; y_col=y_col or gy
         status=a.validate_axis_selection(x_col,y_col)
         if not status['ok']: raise ValueError(status['message'])
-        data=a.load_megasweep_csv(path,x_col,y_col)
+        data=a.load_megasweep_csv(path,x_col,y_col,retain_tables=retain_tables)
         data['axis_validation']=status
         data['top_gate_axis'] = _top_gate_axis(x_col, y_col)
     data['mode'] = mode
@@ -434,11 +434,15 @@ def export_batch(dataset,parameters,background_paths,directory,cancelled=None):
     return paths
 
 
-def export_video(dataset,parameters,background_paths,directory,cancelled=None):
+def export_video(dataset,parameters,background_paths,directory,cancelled=None,*,progress=None):
     from .spectral_movie import MovieOptions, export_movie, select_values
     p=_params(parameters, dataset)
     if dataset['mode']=='Transport': raise ValueError('Spectral movies require PL or Reflection data.')
+    _check(cancelled)
+    if progress:
+        progress(0, 0, 'Finding measured slice coordinates')
     values=select_values(slice_values(dataset,p),p.get('movie_first'),p.get('movie_last'),p.get('movie_stride',1))
+    _check(cancelled)
     options=MovieOptions(**p['movie_options'])
     class CancelAdapter:
         def is_set(self): return bool(cancelled and cancelled())
@@ -456,7 +460,8 @@ def export_video(dataset,parameters,background_paths,directory,cancelled=None):
         _check(cancelled)
         cut=_cut(dataset,dict(p,cut_value=value),spectra)
         return process_spectral_slice(cut,p['derivative'],int(p['derivative_window']),is_rc=dataset['mode']=='Reflection')
-    result=export_movie(make_cut,values,destination,options=options,ranges=p['movie_ranges'],colors=p['movie_colors'],metadata=metadata,cancel=CancelAdapter())
+    result=export_movie(make_cut,values,destination,options=options,ranges=p['movie_ranges'],
+                        colors=p['movie_colors'],metadata=metadata,cancel=CancelAdapter(),progress=progress)
     return [result['path'],result['sidecar']]
 
 
@@ -546,8 +551,6 @@ class MoviePreviewSession:
             self._cache.close(); raise
 
     def frame(self,frame_index=0,cancelled=None):
-        from io import BytesIO
-        from PIL import Image
         with self._lock:
             if self._closed: raise RuntimeError('Movie preview session is closed')
             self._cancelled=cancelled; _check(cancelled)
@@ -558,9 +561,8 @@ class MoviePreviewSession:
                 if remaining < count: break
                 remaining-=count
             value=self._view['values'][index]
-            image=self._cache.frame(value,self._view,self._options,cancel=self._cancel)
-            _check(cancelled); out=BytesIO(); Image.fromarray(image).save(out,format='PNG')
-            return {'png':out.getvalue(),'value':value,'values':self._view['values'],
+            png=self._cache.frame(value,self._view,self._options,cancel=self._cancel,as_png=True)
+            return {'png':png,'value':value,'values':self._view['values'],
                     'frame_index':frame_index,'frame_count':self.frame_count,'duration':self.duration}
 
     def close(self):

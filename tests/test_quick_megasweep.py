@@ -35,6 +35,45 @@ with TemporaryDirectory() as directory:
         bridge.setParameter('energy_min', 1.7); bridge.setParameter('energy_max', 1.8)
         assert wait_for(lambda: bool(bridge.snapshot['canExport'])), bridge.snapshot['error']
         assert bridge.plotBackend is not None
+        bridge.setParameter('cut_type', 'x')
+        bridge.setParameter('view', 'slice')
+        assert wait_for(lambda: bridge.snapshot['canExport']), bridge.snapshot['error']
+        bridge.invoke('slice-next')
+        assert wait_for(lambda: bridge.snapshot['canExport'] and bridge._result['data']['c_value_used'] == 1.)
+        bridge.setParameter('auto_update', False)
+        bridge.invoke('slice-previous')
+        assert wait_for(lambda: not bridge.snapshot['busy'])
+        assert bridge.snapshot['values']['cut_value'] == 0. and not bridge._timer.isActive()
+        bridge.setParameter('auto_update', True)
+        assert wait_for(lambda: bridge.snapshot['canExport'])
+        bridge.setParameter('movie.width', 420)
+        bridge.setParameter('movie.height', 288)
+        bridge.invoke('movie-preview')
+        assert wait_for(lambda: bool(bridge.snapshot['moviePreviewUrl'])), bridge.snapshot['movieError']
+        url = bridge.snapshot['moviePreviewUrl']
+        bridge.setParameter('movie.previewFrame', 1)
+        assert wait_for(lambda: bridge.snapshot['moviePreviewFrameIndex'] == 1)
+        assert bridge.snapshot['moviePreviewUrl'] == url
+        from unittest.mock import patch
+        with patch('ui_qt.quick.megasweep_bridge._write_preview_png', side_effect=OSError('disk full')):
+            bridge.setParameter('movie.previewFrame', 8)
+            assert wait_for(lambda: 'disk full' in bridge.snapshot['movieError'])
+        assert bridge.snapshot['moviePreviewUrl'] == url and Path(QUrl(url).toLocalFile()).is_file()
+        bridge.setParameter('movie.previewFrame', 8)
+        assert wait_for(lambda: bridge.snapshot['moviePreviewFrameIndex'] == 8)
+        assert bridge.snapshot['moviePreviewUrl'] != url
+        progress = []
+        def record_progress():
+            if bridge.snapshot['movieExportBusy']:
+                progress.append(bridge.snapshot['movieExportProgress'])
+        bridge.snapshotChanged.connect(record_progress)
+        bridge.invoke('export-video')
+        assert wait_for(lambda: not bridge.snapshot['busy']), bridge.snapshot['movieError']
+        bridge.snapshotChanged.disconnect(record_progress)
+        assert 1. in progress and not bridge.snapshot['movieError'], progress
+        assert any(Path(p).suffix == '.mp4' for p in bridge.snapshot['resultPaths'])
+        bridge.setParameter('view', 'intensity')
+        assert wait_for(lambda: bridge.snapshot['canExport'])
         bridge.setParameter('mode', 'Reflection'); assert bridge.snapshot['sourceFile'] == ''
         # Reflection initializes the measured range before requiring a reference.
         import numpy as np

@@ -5,6 +5,56 @@ import pandas as pd
 from core.megasweep.workflow import load_dataset, analyze, export_result, export_batch
 
 class MegasweepExportTests(unittest.TestCase):
+    def test_movie_reuses_layout_and_redraws_changed_measured_cells(self):
+        from unittest.mock import patch
+        import numpy as np
+        from core.megasweep import spectral_movie as movie
+
+        def cut(value):
+            axis = np.array([0., .4, 1.]) if value == 2 else np.array([0., 1.])
+            signal = np.arange(len(axis)*3, dtype=float).reshape(len(axis), 3) + value
+            signal[0, 1] = np.nan
+            return dict(energy=np.array([1.8, 1.73, 1.5]), axis_values=axis,
+                        spectra=signal, cut_type='x', c_value_used=value, axis_label='Vtg')
+
+        options = movie.MovieOptions(width=420, height=288)
+        for mode in ('global', 'manual', 'frame'):
+            # A colorbar expands these nearly identical manual limits.
+            # Replacement grids must use the very same normalization.
+            view = movie.resolve_sequence_view(cut, [0, 1, 2], color_mode=mode,
+                                               colors=dict(min=2., max=np.nextafter(2., 3.)))
+            expected = [movie.render_frame(cut(v), view, options) for v in (0, 1, 2)]
+            renderer = movie.MovieFrameRenderer()
+            try:
+                with patch.object(movie, 'plot_line_cut_spectrogram',
+                                  wraps=movie.plot_line_cut_spectrogram) as setup:
+                    for v in (0, 1, 2, 0):
+                        np.testing.assert_array_equal(renderer.render(cut(v), view, options), expected[v])
+                    if mode != 'frame':
+                        self.assertEqual(setup.call_count, 1)
+            finally:
+                renderer.close()
+
+    def test_forward_render_misses_preserve_the_cached_tail(self):
+        import numpy as np
+        from core.megasweep.spectral_cache import SpectralSliceCache
+
+        calls = []
+        def cut(value):
+            calls.append(value)
+            return dict(spectra=np.array([value], dtype=float))
+
+        cache = SpectralSliceCache(cut, cut_budget=16)
+        try:
+            for v in range(4):
+                cache.get_cut(v)
+            for v in range(4):
+                cache.get_cut(v, store=False)
+            self.assertEqual(calls, [0, 1, 2, 3, 0, 1])
+            self.assertLessEqual(cache.cut_bytes, 16)
+        finally:
+            cache.close()
+
     def test_plot_axis_labels_keep_exported_coordinate_headers(self):
         from unittest.mock import patch
         from core.megasweep import workflow
@@ -153,13 +203,18 @@ class MegasweepExportTests(unittest.TestCase):
             self.assertFalse(list((p/'out').glob('.batch-index-*.tmp')))
 
     def test_preview_cache_and_cancellation(self):
+        from unittest.mock import patch
         from core.megasweep.workflow import MoviePreviewSession
         with TemporaryDirectory() as d:
             p=Path(d); src=p/'sample.csv'
             pd.DataFrame({'x':[0,0,1,1], 'y':[0,1,0,1], '700':[10,11,12,13], '710':[9,10,11,12]}).to_csv(src,index=False)
             session=MoviePreviewSession(load_dataset(src),{'cut_type':'x','movie_options':{'width':320,'height':240,'fps':4,'hold':.5,'direction':'reverse'}})
             try:
-                first=session.frame(0); again=session.frame(1); last=session.frame(3)
+                first=session.frame(0)
+                with patch('PIL.Image.open', side_effect=AssertionError('decoded a held frame')), \
+                     patch('PIL.Image.Image.save', side_effect=AssertionError('encoded a held frame')):
+                    again=session.frame(1)
+                last=session.frame(3)
                 self.assertEqual(first['value'],1); self.assertEqual(last['value'],0)
                 self.assertEqual(first['png'],again['png']); self.assertEqual(first['frame_count'],4)
                 self.assertEqual(len(session._cache.frame_cache),2)

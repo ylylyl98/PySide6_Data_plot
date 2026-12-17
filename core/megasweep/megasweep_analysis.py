@@ -452,7 +452,7 @@ def load_spectral_csv(csv_path):
     }
 
 
-def load_megasweep_csv(csv_path, x_col=None, y_col=None):
+def load_megasweep_csv(csv_path, x_col=None, y_col=None, *, retain_tables=True):
     """
     Load a megasweep CSV file.
 
@@ -474,6 +474,9 @@ def load_megasweep_csv(csv_path, x_col=None, y_col=None):
     y_col : str or None
         Override the name of the y-axis column (e.g. 'Vtg').
         If None, the second column is used.
+    retain_tables : bool
+        Keep the legacy df and raw_data entries for script callers. The
+        desktop only needs the extracted arrays for optical scans.
 
     Returns
     -------
@@ -519,11 +522,10 @@ def load_megasweep_csv(csv_path, x_col=None, y_col=None):
 
     energy = 1240.0 / wavelength  # eV
 
-    raw_data = df.values  # shape: (matrix_size, 2 + n_wavelengths) if x,y are first two cols
     # build a clean matrix with x, y, then spectra in that order
     x_data = df[x_col].values.astype(float)
     y_data = df[y_col].values.astype(float)
-    Intensity = df[spec_cols].values.astype(float)  # (matrix_size, n_wl)
+    Intensity = df[spec_cols].to_numpy(dtype=float, copy=retain_tables)
     ibias_name = find_ibias_column(metadata_cols)
     ibias_data = None
     if ibias_name is not None:
@@ -553,8 +555,11 @@ def load_megasweep_csv(csv_path, x_col=None, y_col=None):
 
     source_name = os.path.splitext(os.path.basename(csv_path))[0]
 
+    tables = {}
+    if retain_tables:
+        tables = dict(df=df, raw_data=np.column_stack([x_data, y_data, Intensity]))
     return {
-        'df': df,
+        **tables,
         'x_name': x_col,
         'y_name': y_col,
         'axis_space': _infer_axis_space(x_col, y_col),
@@ -569,7 +574,6 @@ def load_megasweep_csv(csv_path, x_col=None, y_col=None):
         'ibias_data': ibias_data,
         'vbias_name': vbias_name,
         'vbias_data': vbias_data,
-        'raw_data': np.column_stack([x_data, y_data, Intensity]),
         'source_name': source_name,
         'source_path': os.path.abspath(csv_path),
     }
@@ -642,13 +646,22 @@ def estimate_global_baseline(Intensity, energy, min_energy, max_energy,
         "fallback_percentile": float(fallback_percentile),
     }
 
-    if baseline_channels >= int(min_baseline_channels):
-        region = intensity[:, baseline_mask]
+    if baseline_channels and baseline_channels >= int(min_baseline_channels):
         per_spectrum = []
-        for spectrum in region:
-            finite = spectrum[np.isfinite(spectrum)]
-            if finite.size:
-                per_spectrum.append(float(np.percentile(finite, per_spectrum_percentile)))
+        # Batch the common finite case. Bound the working set independently
+        # of scan length and keep filtering invalid channels row by row.
+        block_rows = max(1, 1_000_000 // max(1, baseline_channels))
+        for start in range(0, len(intensity), block_rows):
+            region = intensity[start:start + block_rows, baseline_mask]
+            valid = np.isfinite(region).all(axis=1)
+            if valid.any():
+                complete = region if valid.all() else region[valid]
+                per_spectrum.extend(np.percentile(complete, per_spectrum_percentile, axis=1,
+                                                  overwrite_input=True))
+            for spectrum in region[~valid]:
+                finite = spectrum[np.isfinite(spectrum)]
+                if finite.size:
+                    per_spectrum.append(float(np.percentile(finite, per_spectrum_percentile)))
         if per_spectrum:
             baseline = float(np.median(per_spectrum))
             info["used_spectrum_count"] = len(per_spectrum)
@@ -657,7 +670,7 @@ def estimate_global_baseline(Intensity, energy, min_energy, max_energy,
     finite_intensity = intensity[np.isfinite(intensity)]
     if finite_intensity.size == 0:
         raise ValueError("Cannot estimate baseline: intensity matrix contains no finite values.")
-    baseline = float(np.percentile(finite_intensity, fallback_percentile))
+    baseline = float(np.percentile(finite_intensity, fallback_percentile, overwrite_input=True))
     info.update({
         "method": "full_spectrum_percentile",
         "fallback": True,
@@ -701,8 +714,9 @@ def compute_peak_energy(Intensity, energy, sg_window=31, sg_poly=3):
     win, poly = _normalize_sg_params(npts, sg_window, sg_poly)
 
     Yf = savgol_filter(Intensity, window_length=win, polyorder=poly, axis=1, mode='interp')
-    Yf_safe = np.where(np.isfinite(Yf), Yf, -np.inf)
-    max_idx = np.nanargmax(Yf_safe, axis=1)
+    # The smoothed matrix is private. Avoid two more scan-sized copies.
+    Yf[~np.isfinite(Yf)] = -np.inf
+    max_idx = np.argmax(Yf, axis=1)
     return energy[max_idx]
 
 
@@ -835,9 +849,11 @@ def build_map_payload(x_data, y_data, quantity_flat):
     x_sorted = x_vals[idx_flat]
     y_sorted = y_vals[idx_flat]
     z_sorted = z_vals[idx_flat]
-    n_x = len(np.unique(x_vals))
-    n_y = len(np.unique(y_vals))
-    pair_count = len({(float(x), float(y)) for x, y in zip(x_vals, y_vals)})
+    x_unique, y_unique = np.unique(x_vals), np.unique(y_vals)
+    n_x, n_y = len(x_unique), len(y_unique)
+    # Identical pairs are adjacent in the lexicographic ordering above.
+    repeated = (x_sorted[1:] == x_sorted[:-1]) & (y_sorted[1:] == y_sorted[:-1])
+    pair_count = x_vals.size - np.count_nonzero(repeated)
     expected_count = n_x * n_y
     measured_count = x_vals.size
     is_complete_grid = bool(
@@ -861,8 +877,6 @@ def build_map_payload(x_data, y_data, quantity_flat):
     is_grid = is_complete_grid or is_masked_grid
 
     if is_grid:
-        x_unique = np.unique(x_vals)
-        y_unique = np.unique(y_vals)
         X2D = np.repeat(x_unique[:, None], n_y, axis=1)
         Y2D = np.repeat(y_unique[None, :], n_x, axis=0)
         Z2D = np.full((n_x, n_y), np.nan, dtype=float)
@@ -1396,15 +1410,24 @@ def extract_line_cut(raw_data, x_data, y_data, energy,
             **metadata,
         }
 
-    unique_vary = np.unique(vary_values[sel_idx] if exact else np.round(vary_values[sel_idx], 9))
-    keep = []
-    for uv in unique_vary:
-        bucket = sel_idx[vary_values[sel_idx] == uv] if exact else sel_idx[np.abs(vary_values[sel_idx] - uv) < 1e-9]
-        if bucket.size > 0:
-            keep.append(int(bucket[np.argmin(dist[bucket])]))
-
-    keep = np.array(keep, dtype=int)
-    keep = keep[np.argsort(vary_values[keep])]
+    selected = vary_values[sel_idx]
+    groups = selected if exact else np.round(selected, 9)
+    if exact or (np.all(np.diff(np.unique(groups)) >= 2e-9)
+                 and np.all(np.abs(selected - groups) < 1e-9)):
+        # Stable tie breaking preserves the first acquired row at equal distance.
+        order = np.lexsort((dist[sel_idx], groups))
+        ordered = groups[order]
+        keep = sel_idx[order[np.r_[True, ordered[1:] != ordered[:-1]]]]
+    else:
+        # Neighbouring rounded buckets can overlap. Keep the original strict
+        # distance test and acquisition order for those transformed cuts.
+        keep = []
+        for uv in np.unique(groups):
+            bucket = sel_idx[np.abs(selected - uv) < 1e-9]
+            if bucket.size > 0:
+                keep.append(int(bucket[np.argmin(dist[bucket])]))
+        keep = np.array(keep, dtype=int)
+        keep = keep[np.argsort(vary_values[keep])]
 
     return {
         'axis_values': vary_values[keep],
@@ -1478,8 +1501,21 @@ def _measured_slice_values(fixed, varying, epsilon, min_points):
     if min_points == 1:
         # Each candidate already has its own finite row, even at zero tolerance.
         return candidates.tolist()
-    return [float(value) for value in candidates
-            if np.unique(varying[np.abs(fixed - value) <= epsilon]).size >= min_points]
+    order = np.argsort(fixed)
+    fixed, varying = fixed[order], varying[order]
+    # Narrow the search, then apply the original inclusive distance test at
+    # the boundaries (subtraction can round differently from addition).
+    margin = np.nextafter(epsilon, np.inf)
+    starts = np.searchsorted(fixed, candidates - margin)
+    stops = np.searchsorted(fixed, candidates + margin, side='right')
+    result = []
+    for value, start, stop in zip(candidates, starts, stops):
+        if stop - start < min_points:
+            continue
+        inside = np.abs(fixed[start:stop] - value) <= epsilon
+        if np.unique(varying[start:stop][inside]).size >= min_points:
+            result.append(float(value))
+    return result
 
 
 def find_all_cut_values(x_data, y_data, cut_type, ratio, epsilon,
@@ -1548,24 +1584,20 @@ def find_all_cut_values(x_data, y_data, cut_type, ratio, epsilon,
     _eps = max(float(epsilon), 1e-3)
     gap_threshold = 2.0 * _eps
 
-    clusters = []
-    current_cluster = [float(finite_values[0])]
-    current_center = float(finite_values[0])
-
-    for value in finite_values[1:]:
-        value = float(value)
-        if value - current_center > gap_threshold:
-            clusters.append(current_cluster)
-            current_cluster = [value]
-        else:
-            current_cluster.append(value)
-        current_center = float(np.mean(current_cluster))
-    clusters.append(current_cluster)
+    # Repeated setpoints only move the cluster mean toward that setpoint.
+    # Check gaps once per distinct value, retaining all rows in the mean.
+    start = 0
+    centers = []
+    for i in np.flatnonzero(np.diff(finite_values)) + 1:
+        center = float(np.mean(finite_values[start:i]))
+        if finite_values[i] - center > gap_threshold:
+            centers.append(center)
+            start = i
+    centers.append(float(np.mean(finite_values[start:])))
 
     cut_values = []
-    for cluster in clusters:
-        c_value = float(np.mean(cluster))
-        count = int(np.count_nonzero(np.abs(candidate_line_values - c_value) <= _eps))
+    for c_value in centers:
+        count = int(np.count_nonzero(np.abs(finite_values - c_value) <= _eps))
         if count >= min_points:
             cut_values.append(c_value)
 
@@ -1699,7 +1731,7 @@ def plot_line_cut_spectrogram(line_cut: dict,
                                z_label: str = 'Intensity',
                                figsize: tuple = (7, 4.8),
                                vmin=None, vmax=None,
-                               ylim=None) -> tuple:
+                               ylim=None, *, tight_layout=True) -> tuple:
     """
     Plot a line-cut spectrogram (energy vs. axis value, colour = intensity).
 
@@ -1744,7 +1776,8 @@ def plot_line_cut_spectrogram(line_cut: dict,
         plot_axis.tick_params(labelsize=12)
         plot_axis.xaxis.get_offset_text().set_fontsize(12)
         plot_axis.yaxis.get_offset_text().set_fontsize(12)
-    fig.tight_layout()
+    if tight_layout:
+        fig.tight_layout()
     return fig, ax
 
 

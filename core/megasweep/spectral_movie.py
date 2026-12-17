@@ -219,65 +219,125 @@ def _slice_title(cut, value_text=None, precision=6):
     return '\n'.join(textwrap.fill(line, width=62) for line in title.splitlines())
 
 
-def render_frame(cut, view, options):
-    """Keep the Megasweep heatmap style with stable margins and white frames."""
-    derivative = cut.get('processing') == 'second_derivative'
-    label = cut.get('signal_label', 'PL Intensity (a.u.)')
-    cmap = 'RdBu_r' if derivative or 'RC' in label else 'jet'
-    clim = view['clim']
-    if clim is None:
-        finite = _visible_signal(cut, view['xlim'], view['ylim'])
-        clim = _signal_limits(float(finite.min()), float(finite.max()), derivative)
-    title = _slice_title(cut, precision=view.get('title_precision', 6))
-    with _render_lock:
+class MovieFrameRenderer:
+    """Reuse a single Agg figure within a movie or preview session."""
+
+    def __init__(self):
+        self.figure = None
+        self.layout = None
+        self.background = None
+
+    def close(self):
+        with _render_lock:
+            if self.figure is not None:
+                self.figure.clear()
+                self.figure = self.axes = self.mesh = self.canvas = None
+                self.layout = self.background = None
+
+    def _setup(self, cut, view, options, title, label, cmap, clim):
         figure, axes = plot_line_cut_spectrogram(
             cut, title=title, cmap=cmap, z_label=label, vmin=clim[0], vmax=clim[1],
-            ylim=view['ylim'], figsize=(7, 4.8))
-        try:
-            # Scale typography with pixels using the existing 7-inch slice
-            # layout, so smaller video dimensions do not crop fixed-size text.
-            scale = min(options.width / 700, options.height / 480)
-            figure.set_dpi(100)
-            figure.set_size_inches(options.width / 100, options.height / 100)
-            figure.set_facecolor('white')
-            axes.set_facecolor('white')
-            axes.set_xlim(view['xlim'])
-            axes.set_ylabel(textwrap.fill(axes.get_ylabel(), width=52))
-            figure.axes[1].set_ylabel(textwrap.fill(label, width=52))
-            axes.set_position([.14, .14, .60, .72])
-            figure.axes[1].set_position([.78, .14, .025, .72])
-            axes.set_title(view.get('title_reference', title), pad=6 * scale)
-            for axis in figure.axes:
-                axis.tick_params(colors='black', pad=3.5 * scale, length=3.5 * scale)
-                axis.xaxis.labelpad = axis.yaxis.labelpad = 4 * scale
-                texts = [axis.title, axis.xaxis.label, axis.yaxis.label,
-                         axis.xaxis.get_offset_text(), axis.yaxis.get_offset_text(),
-                         *axis.get_xticklabels(), *axis.get_yticklabels()]
-                for text in texts:
-                    text.set_color('black')
-                    text.set_fontsize(text.get_fontsize() * scale)
-            canvas = FigureCanvasAgg(figure)
+            ylim=view['ylim'], figsize=(7, 4.8), tight_layout=False)
+        self.figure, self.axes, self.mesh = figure, axes, axes.collections[0]
+        # Scale typography with pixels using the existing 7-inch slice
+        # layout, so smaller video dimensions do not crop fixed-size text.
+        scale = min(options.width / 700, options.height / 480)
+        figure.set_dpi(100)
+        figure.set_size_inches(options.width / 100, options.height / 100)
+        figure.set_facecolor('white')
+        axes.set_facecolor('white')
+        axes.set_xlim(view['xlim'])
+        axes.set_ylabel(textwrap.fill(axes.get_ylabel(), width=52))
+        figure.axes[1].set_ylabel(textwrap.fill(label, width=52))
+        axes.set_position([.14, .14, .60, .72])
+        figure.axes[1].set_position([.78, .14, .025, .72])
+        axes.set_title(view.get('title_reference', title), pad=6 * scale)
+        for axis in figure.axes:
+            axis.tick_params(colors='black', pad=3.5 * scale, length=3.5 * scale)
+            axis.xaxis.labelpad = axis.yaxis.labelpad = 4 * scale
+            texts = [axis.title, axis.xaxis.label, axis.yaxis.label,
+                     axis.xaxis.get_offset_text(), axis.yaxis.get_offset_text(),
+                     *axis.get_xticklabels(), *axis.get_yticklabels()]
+            for text in texts:
+                text.set_color('black')
+                text.set_fontsize(text.get_fontsize() * scale)
+        canvas = FigureCanvasAgg(figure)
+        # Label fitting needs tick positions, not a raster of the entire scan.
+        self.mesh.set_visible(False)
+        canvas.draw()
+        self.mesh.set_visible(True)
+        renderer = canvas.get_renderer()
+        # Long measured column names can need several lines. Fit their
+        # actual glyph bounds into fixed margins, without moving the axes.
+        for axis in figure.axes:
+            for text in (axis.title, axis.xaxis.label, axis.yaxis.label):
+                if not text.get_text():
+                    continue
+                for _ in range(40):
+                    bounds = text.get_window_extent(renderer)
+                    if (bounds.x0 >= 1 and bounds.y0 >= 1 and
+                            bounds.x1 <= options.width - 1 and bounds.y1 <= options.height - 1):
+                        break
+                    text.set_fontsize(text.get_fontsize() * .9)
+                else:
+                    raise ValueError('Plot labels cannot fit this output size. Increase movie dimensions.')
+        self.canvas = canvas
+        # Only the mesh and title vary with fixed limits. Draw the spines
+        # above the mesh as in a full Agg draw. Skip the extra RGBA buffer
+        # for very large canvases or a colorbar that changes every frame.
+        if view['clim'] is not None and options.width * options.height * 4 <= 64 * 1024**2:
+            for artist in (self.mesh, *axes.spines.values(), axes.title):
+                artist.set_animated(True)
             canvas.draw()
-            renderer = canvas.get_renderer()
-            # Long measured column names can need several lines. Fit their
-            # actual glyph bounds into fixed margins, without moving the axes.
-            for axis in figure.axes:
-                for text in (axis.title, axis.xaxis.label, axis.yaxis.label):
-                    if not text.get_text():
-                        continue
-                    for _ in range(40):
-                        bounds = text.get_window_extent(renderer)
-                        if (bounds.x0 >= 1 and bounds.y0 >= 1 and
-                                bounds.x1 <= options.width - 1 and bounds.y1 <= options.height - 1):
-                            break
-                        text.set_fontsize(text.get_fontsize() * .9)
-                    else:
-                        raise ValueError('Plot labels cannot fit this output size. Increase movie dimensions.')
-            axes.title.set_text(title)
-            canvas.draw()
-            return np.asarray(canvas.buffer_rgba())[:, :, :3].copy()
-        finally:
-            figure.clear()
+            self.background = canvas.copy_from_bbox(figure.bbox)
+
+    def render(self, cut, view, options):
+        derivative = cut.get('processing') == 'second_derivative'
+        label = cut.get('signal_label', 'PL Intensity (a.u.)')
+        cmap = 'RdBu_r' if derivative or 'RC' in label else 'jet'
+        clim = view['clim']
+        if clim is None:
+            finite = _visible_signal(cut, view['xlim'], view['ylim'])
+            clim = _signal_limits(float(finite.min()), float(finite.max()), derivative)
+        title = _slice_title(cut, precision=view.get('title_precision', 6))
+        layout = (options.width, options.height, tuple(view['xlim']), tuple(view['ylim']),
+                  view.get('title_reference', title), cut.get('axis_label'), label, cmap, tuple(clim))
+        energy, axis = np.asarray(cut['energy']), np.asarray(cut['axis_values'])
+        with _render_lock:
+            if layout != self.layout:
+                self.close()
+                self._setup(cut, view, options, title, label, cmap, clim)
+                self.layout = layout
+                self.energy, self.axis = energy.copy(), axis.copy()
+            elif np.array_equal(energy, self.energy) and np.array_equal(axis, self.axis):
+                self.mesh.set_array(cut['spectra'])
+            else:
+                # Transformed and incomplete scans can change cell edges or
+                # shape between slices, even with shared display limits.
+                # The colorbar can expand very narrow limits. Retain its
+                # actual normalization when replacing the grid.
+                norm = self.mesh.norm
+                self.mesh.remove()
+                self.mesh = self.axes.pcolormesh(energy, axis, cut['spectra'], shading='auto',
+                                                 cmap=cmap, norm=norm,
+                                                 animated=self.background is not None)
+                self.energy, self.axis = energy.copy(), axis.copy()
+            self.axes.title.set_text(title)
+            if self.background is None:
+                self.canvas.draw()
+            else:
+                self.canvas.restore_region(self.background)
+                for artist in (self.mesh, *self.axes.spines.values(), self.axes.title):
+                    self.axes.draw_artist(artist)
+            return np.asarray(self.canvas.buffer_rgba())[:, :, :3].copy()
+
+
+def render_frame(cut, view, options):
+    renderer = MovieFrameRenderer()
+    try:
+        return renderer.render(cut, view, options)
+    finally:
+        renderer.close()
 
 
 def find_ffmpeg():
@@ -378,6 +438,7 @@ def _export_movie(cache, values, destination, options, ranges, colors, metadata,
     partial = Path(temporary)
     flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
     process = None
+    renderer = MovieFrameRenderer()
     try:
         with tempfile.TemporaryFile() as log:
             command = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
@@ -392,13 +453,16 @@ def _export_movie(cache, values, destination, options, ranges, colors, metadata,
                 for index, count in segments:
                     _check_cancel(cancel)
                     def render():
-                        image = render_frame(cache.get_cut(view['values'][index]), view, options)
+                        # Preserve the preflight cache until those slices play.
+                        # Forward misses must not evict the still-unseen tail.
+                        cut = cache.get_cut(view['values'][index], store=False)
+                        image = renderer.render(cut, view, options)
                         _check_cancel(cancel)
                         return image
                     # A single pass needs no image files. Repeated values reuse
                     # full-resolution frames; preview dimensions never enter here.
                     pixels = cache.cached_frame(index, render) if reuse_images else render()
-                    frame = pixels.tobytes()
+                    frame = memoryview(pixels)
                     for _ in range(count):
                         _check_cancel(cancel)
                         process.stdin.write(frame)
@@ -438,3 +502,4 @@ def _export_movie(cache, values, destination, options, ranges, colors, metadata,
             if process.stdin is not None and not process.stdin.closed:
                 process.stdin.close()
         partial.unlink(missing_ok=True)
+        renderer.close()

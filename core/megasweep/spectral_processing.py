@@ -1,7 +1,26 @@
 """Processing of spectral slices on their measured energy coordinates."""
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
+
+
+def _derivative_weights(energy, window):
+    degree = min(3, window - 1)
+    for channel in range(energy.size):
+        start = min(max(0, channel - window // 2), energy.size - window)
+        offsets = energy[start:start + window] - energy[channel]
+        scale = np.max(np.abs(offsets))
+        design = np.vander(offsets / scale, N=degree + 1, increasing=True)
+        yield start, 2 * np.linalg.pinv(design)[2] / scale**2
+
+
+@lru_cache(maxsize=4)
+def _cached_derivative_weights(sorted_energy_bytes, window):
+    # The fit depends only on the measured grid and window, never on intensity.
+    energy = np.frombuffer(sorted_energy_bytes, dtype=float)
+    return tuple(_derivative_weights(energy, window))
 
 
 def process_spectral_slice(cut, mode='spectrum', window=9, *, is_rc=False):
@@ -30,15 +49,13 @@ def process_spectral_slice(cut, mode='spectrum', window=9, *, is_rc=False):
     order = np.argsort(energy)
     energy_sorted, values = energy[order], spectra[:, order]
     derivative = np.empty_like(values)
-    degree = min(3, window - 1)
-    for channel in range(energy.size):
-        start = min(max(0, channel - window // 2), energy.size - window)
-        indices = slice(start, start + window)
-        offsets = energy_sorted[indices] - energy_sorted[channel]
-        scale = np.max(np.abs(offsets))
-        design = np.vander(offsets / scale, N=degree + 1, increasing=True)
-        weights = 2 * np.linalg.pinv(design)[2] / scale**2
-        derivative[:, channel] = values[:, indices] @ weights
+    # Stream unusually large fits instead of retaining quadratic-sized weights.
+    if energy.size * window <= 1_000_000:
+        fits = _cached_derivative_weights(energy_sorted.tobytes(), int(window))
+    else:
+        fits = _derivative_weights(energy_sorted, window)
+    for channel, (start, weights) in enumerate(fits):
+        derivative[:, channel] = values[:, start:start + window] @ weights
     result['spectra'] = np.empty_like(derivative)
     result['spectra'][:, order] = derivative
     result['derivative_window'] = int(window)

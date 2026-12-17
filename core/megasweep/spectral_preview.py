@@ -2,7 +2,7 @@
 from dataclasses import replace
 from .spectral_cache import SpectralSliceCache
 
-from .spectral_movie import (_check_cancel, render_frame, resolve_sequence_view,
+from .spectral_movie import (_check_cancel, MovieFrameRenderer, resolve_sequence_view,
                             timeline)
 
 
@@ -12,17 +12,25 @@ def preview_dimensions(options):
 
 
 class SpectralPreviewSession(SpectralSliceCache):
-    def frame(self, value, view, options, cancel=None):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.renderer = MovieFrameRenderer()
+
+    def close(self):
+        self.renderer.close()
+        super().close()
+
+    def frame(self, value, view, options, cancel=None, *, as_png=False):
         _check_cancel(cancel)
         width, height = preview_dimensions(options)
         key = (float(value), width, height, tuple(view['xlim']), tuple(view['ylim']),
                tuple(view['clim']) if view['clim'] is not None else None,
                view.get('title_precision', 6), view.get('title_reference'))
         def render():
-            image = render_frame(self.get_cut(value), view, replace(options, width=width, height=height))
+            image = self.renderer.render(self.get_cut(value), view, replace(options, width=width, height=height))
             _check_cancel(cancel)
             return image
-        image = self.cached_frame(key, render)
+        image = self.cached_frame(key, render, as_png=as_png)
         _check_cancel(cancel)
         return image
 

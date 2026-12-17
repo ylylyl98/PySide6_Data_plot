@@ -15,6 +15,29 @@ _MAP_COLORMAPS = ('RdBu_r', 'RdBu')
 
 _DISPLAY_KEYS = ('cmap','color_auto','vmin','vmax','x_auto','x_reverse','xmin','xmax','y_auto','y_reverse','ymin','ymax','export_dpi')
 
+
+def _scan_snapshot(cached, path, mode, values):
+    if cached is not None:
+        return cached
+    from core.megasweep.workflow import load_dataset
+    return load_dataset(path, mode, values.get('x_column') or None,
+                        values.get('y_column') or None, retain_tables=False)
+
+
+def _write_preview_png(png):
+    import tempfile
+    from contextlib import suppress
+    stream = tempfile.NamedTemporaryFile(prefix='dptk-megasweep-', suffix='.png', delete=False)
+    try:
+        with stream:
+            stream.write(png)
+        return QUrl.fromLocalFile(stream.name).toString()
+    except OSError:
+        with suppress(OSError):
+            Path(stream.name).unlink(missing_ok=True)
+        raise
+
+
 def _resolve_reflection_energies(data, values):
     if not (values['auto_energy_window'] or values['auto_energy_target']):
         return
@@ -39,6 +62,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
     operationCompleted = Signal(str, float)
     savedFigureCloseRequested = Signal()
     _completed = Signal(int, str, object, str, float)
+    _movieProgress = Signal(object, float, str)
 
     def __init__(self, *, settings, parent=None, session_directory=None):
         super().__init__(parent)
@@ -68,7 +92,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         self._movie_preview = ''
         self._movie_error = ''
         self._movie_export = False
+        self._movie_progress = -1.
         self._preview_session = None
+        self._preview_value = None
         self._preview_frame = 0
         self._preview_count = 0
         self._preview_duration = 0.0
@@ -80,6 +106,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         self._pending = set()
         self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self._load)
         self._completed.connect(self._finish)
+        self._movieProgress.connect(self._show_movie_progress)
         from ui_qt.quick.background_source_catalog import MegasweepBackgroundSourceCatalogBridge
         self._background = MegasweepBackgroundSourceCatalogBridge(settings=settings, parent=self, inline=True)
         self._background.selectionEdited.connect(self._background_edited)
@@ -169,6 +196,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             backgroundGroups=deepcopy(state['background_groups']),
             backgroundRoleOptions=[dict(value=role, label=label) for role, label in _BACKGROUND_OPTIONS], summary=summary, plotTool=self._plot_tool,
             movieOptions=self._movie_options(), moviePreviewUrl=self._movie_preview, moviePreviewStatus=self._status, movieError=self._movie_error, moviePreviewFrameIndex=self._preview_frame, moviePreviewFrameCount=self._preview_count, movieDuration=self._preview_duration, moviePreviewBusy=self._busy and self._operation == 'preview',
+            movieExportBusy=self._busy and self._operation == 'export' and self._movie_export,
+            movieExportProgress=self._movie_progress,
             resultPaths=list(self._result_paths), inspectionVisible=bool(result), workspaceMessage=self._error or self._status)
 
     def _movie_options(self):
@@ -233,6 +262,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         self._reopen_reference = False
         self._reflection_visible = False; self._reflection_preview = None
         preview = self._preview_session; self._preview_session = None
+        self._preview_value = None
         self._pending_preview_frame = None
         self._preview_frame = self._preview_count = 0; self._preview_duration = 0.0
         if self._movie_preview:
@@ -647,6 +677,14 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         else:
             self._queue(immediate=True)
 
+    @Slot(object, float, str)
+    def _show_movie_progress(self, cancel, fraction, message):
+        if self._closed or cancel is not self._cancel or cancel.is_set() or self._operation != 'export':
+            return
+        self._movie_progress = fraction
+        self._status = message
+        self.snapshotChanged.emit()
+
     def _start(self, kind, fn):
         current = self._current()
         self._sequence += 1; sequence = self._sequence
@@ -675,10 +713,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
         self._status = 'Processing Megasweep…'
         def work(cancel):
-            from core.megasweep.workflow import load_dataset, analyze
+            from core.megasweep.workflow import analyze
             cache_key = (path, mode, values.get('x_column'), values.get('y_column'))
-            data = self._dataset_cache.get(cache_key)
-            if data is None: data = load_dataset(path, mode, values.get('x_column') or None, values.get('y_column') or None)
+            data = _scan_snapshot(self._dataset_cache.get(cache_key), path, mode, values)
             if cancel.is_set(): raise InterruptedError('Cancelled')
             if mode == 'Reflection':
                 _resolve_reflection_energies(data, values)
@@ -705,7 +742,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
 
     @Slot(int, str, object, str, float)
     def _finish(self, sequence, kind, payload, error, elapsed):
-        if self._closed or sequence != self._sequence: return
+        if self._closed or sequence != self._sequence:
+            if kind == 'preview' and payload and payload[0] is not self._preview_session:
+                payload[0].close()
+            return
         self._busy = False; self._operation = ''
         if kind == 'export': self._background.set_edit_enabled(True)
         if error:
@@ -716,8 +756,16 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             return
         if kind == 'preview' or (kind == 'export' and self._movie_export): self._movie_error = ''
         if kind == 'slice-step':
-            if payload is not None: self.setParameter('cut_value', payload)
-            else: self._message('No measured slice coordinates are available.')
+            if payload is None:
+                self._message('No measured slice coordinates are available.')
+            elif payload == self._state['values']['cut_value']:
+                self.snapshotChanged.emit()
+            else:
+                self.setParameter('cut_value', payload)
+                # Stepping is a discrete action. Preserve manual Update mode
+                # but skip the debounce used for typing into a numeric field.
+                if self._timer.isActive():
+                    self._timer.start(0)
         elif kind in ('reflection-preview', 'background-preview'):
             if kind == 'background-preview':
                 values = self._state['values']
@@ -733,14 +781,23 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             self._message('Reference spectra preview ready.')
             self._render_reflection_preview()
         elif kind == 'preview':
-            self._preview_session, payload = payload
-            import tempfile, os
-            fd, preview_path = tempfile.mkstemp(prefix='dptk-megasweep-', suffix='.png')
-            with os.fdopen(fd, 'wb') as stream: stream.write(payload['png'])
-            if self._movie_preview:
-                try: Path(QUrl(self._movie_preview).toLocalFile()).unlink(missing_ok=True)
-                except OSError: pass
-            self._movie_preview = QUrl.fromLocalFile(preview_path).toString()
+            session, payload = payload
+            # A held frame advances the clock without changing the QML image.
+            if session is not self._preview_session or self._preview_value != payload['value']:
+                try:
+                    url = _write_preview_png(payload['png'])
+                except OSError as exc:
+                    if session is not self._preview_session:
+                        self._executor.submit(session.close)
+                    self._movie_error = f'Could not save movie preview: {exc}'
+                    self._message(self._movie_error)
+                    return
+                if self._movie_preview:
+                    try: Path(QUrl(self._movie_preview).toLocalFile()).unlink(missing_ok=True)
+                    except OSError: pass
+                self._movie_preview = url
+                self._preview_value = payload['value']
+            self._preview_session = session
             self._preview_frame = payload.get('frame_index', 0); self._preview_count = payload.get('frame_count', len(payload.get('values', []))); self._preview_duration = payload.get('duration', 0.)
             self._message('Movie preview ready.')
             if self._pending_preview_frame is not None and self._pending_preview_frame != self._preview_frame: self.invoke('movie-preview')
@@ -872,8 +929,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             state = self._state; path = state['source']; mode = self._mode; values = deepcopy(state['values']); cached = self._cached_dataset(path, mode)
             if not path: return
             def step(cancel):
-                from core.megasweep.workflow import load_dataset, slice_values
-                data = cached if cached is not None else load_dataset(path, mode, values.get('x_column') or None, values.get('y_column') or None)
+                from core.megasweep.workflow import slice_values
+                data = _scan_snapshot(cached, path, mode, values)
                 points = slice_values(data, values)
                 if cancel.is_set() or len(points) == 0: return None
                 index = min(range(len(points)), key=lambda i: abs(points[i] - float(values['cut_value'])))
@@ -885,8 +942,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if mode != 'Reflection' or not path: return
             cached = self._cached_dataset(path, mode)
             def reflection_preview(cancel):
-                from core.megasweep.workflow import load_dataset, reflection_preview
-                data = cached if cached is not None else load_dataset(path, mode, values.get('x_column') or None, values.get('y_column') or None)
+                from core.megasweep.workflow import reflection_preview
+                data = _scan_snapshot(cached, path, mode, values)
                 _resolve_reflection_energies(data, values)
                 preview = reflection_preview(data, values, backgrounds, cancelled=cancel.is_set)
                 if values['view'] == 'slice':
@@ -907,10 +964,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             frame_index = self._pending_preview_frame or 0; self._pending_preview_frame = None
             existing = self._preview_session; cached = self._cached_dataset(path, mode)
             def preview(cancel):
-                from core.megasweep.workflow import load_dataset, MoviePreviewSession
+                from core.megasweep.workflow import MoviePreviewSession
                 session = existing
                 if session is None:
-                    data = cached if cached is not None else load_dataset(path, mode, values.get('x_column') or None, values.get('y_column') or None)
+                    data = _scan_snapshot(cached, path, mode, values)
                     session = MoviePreviewSession(data, values, backgrounds, cancelled=cancel.is_set)
                 try: return session, session.frame(frame_index, cancelled=cancel.is_set)
                 except Exception:
@@ -927,12 +984,22 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 values = self._export_values()
             directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(state.get('source_root') or Path(path).parent) / 'Processed Data' / 'Megasweep' / Path(path).stem)
             def work(cancel):
-                from core.megasweep.workflow import export_result, export_batch, export_video, load_dataset
+                from core.megasweep.workflow import export_result, export_batch, export_video
                 if action in ('export', 'save'): return export_result(result, directory, parameters=values)
-                data = cached if cached is not None else load_dataset(path, mode, values.get('x_column') or None, values.get('y_column') or None)
+                data = _scan_snapshot(cached, path, mode, values)
                 if action == 'export-batch': return export_batch(data, values, backgrounds, directory, cancelled=cancel.is_set)
-                return export_video(data, values, backgrounds, directory, cancelled=cancel.is_set)
+                last_update = 0.
+                def progress(current, total, message):
+                    nonlocal last_update
+                    now = perf_counter()
+                    if current != total and now - last_update < .15:
+                        return
+                    last_update = now
+                    self._movieProgress.emit(cancel, current / total if total else -1., message)
+                return export_video(data, values, backgrounds, directory,
+                                    cancelled=cancel.is_set, progress=progress)
             self._movie_export = action == 'export-video'
+            self._movie_progress = -1.
             self._start('export', work); self._message('Exporting Megasweep…')
 
     @Slot('QVariantMap')
@@ -1013,7 +1080,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         if self._closed: return
         self._save(); self._closed = True; self._invalidate()
         self._background.close()
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        # Cancel queued work while letting queued preview cleanup run.
+        for future in self._pending.copy():
+            future.cancel()
+        self._executor.shutdown(wait=False)
         if self._canvas: self._canvas.close()
         if self._movie_preview:
             try: Path(QUrl(self._movie_preview).toLocalFile()).unlink(missing_ok=True)

@@ -6,6 +6,70 @@ import pandas as pd
 from core.megasweep.workflow import load_dataset, load_background, analyze, default_parameters
 
 class MegasweepCoreTests(unittest.TestCase):
+    def test_compact_pl_scan_matches_script_arrays_and_handles_missing_channels(self):
+        from core.megasweep.megasweep_analysis import estimate_global_baseline
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'pl.csv'
+            path.write_text('Vbg,Vtg,700,710,720,730,740,750,760,Note\n'
+                            '0,0,1,2,3,4,5,6,7,a\n0,1,8,,10,11,12,13,14,b\n'
+                            '1,0,,inf,-inf,,,,,c\n1,1,9,1,3,4,8,6,7,d\n')
+            full = load_dataset(path)
+            compact = load_dataset(path, retain_tables=False)
+            self.assertNotIn('df', compact)
+            self.assertNotIn('raw_data', compact)
+            np.testing.assert_array_equal(compact['Intensity'], full['raw_data'][:, 2:])
+            spectra, energy = compact['Intensity'], compact['energy']
+            original = spectra.copy()
+            baseline, info = estimate_global_baseline(spectra, energy, 1.7, 1.73, return_info=True)
+            outside = spectra[:, (energy <= 1.7) | (energy >= 1.73)]
+            expected = [np.percentile(row[np.isfinite(row)], 10) for row in outside if np.isfinite(row).any()]
+            self.assertEqual(baseline, np.median(expected))
+            self.assertEqual(info['used_spectrum_count'], 3)
+            np.testing.assert_array_equal(spectra, original)
+
+    def test_cut_selection_keeps_inclusive_edges_and_first_acquired_ties(self):
+        from core.megasweep.megasweep_analysis import extract_line_cut, find_all_cut_values
+
+        x = np.array([.25, -.25, .1, 0., np.nextafter(.25, 1), 0.])
+        y = np.array([2., 2., 1., 1., 3., np.nan])
+        signals = np.arange(12.).reshape(6, 2)
+        cut = extract_line_cut(None, x, y, [1., 2.], cut_type='x', c_value=0.,
+                               epsilon=.25, spectra=signals)
+        np.testing.assert_array_equal(cut['spectra'], signals[[3, 0]])
+        for eps in (0., .15, .25):
+            expected = [v for v in np.unique(x) if len(set(y[(np.abs(x-v) <= eps) & np.isfinite(y)])) >= 2]
+            self.assertEqual(find_all_cut_values(x, y, 'x', 1., eps), expected)
+
+        # Two adjacent rounded values share the first measured point.
+        cut = extract_line_cut(None, [0., 0.], [.4e-9, 1.2e-9], [1., 2.],
+                               cut_type='doping', axis_space='transformed', spectra=signals[:2])
+        np.testing.assert_array_equal(cut['spectra'], signals[[0, 0]])
+
+    def test_derivative_reuses_only_matching_grid_and_window(self):
+        from unittest.mock import patch
+        from core.megasweep import spectral_processing as processing
+
+        energy = np.array([1.91, 1.72, 1.61, 1.53, 1.47, 1.41, 1.3])
+        def derivative(grid, window, missing=False):
+            spectra = np.array([grid**2])
+            if missing:
+                spectra[0, 0] = np.nan
+            return processing.process_spectral_slice(
+                dict(energy=grid, spectra=spectra), 'second_derivative', window)['spectra'][0]
+
+        processing._cached_derivative_weights.cache_clear()
+        with patch.object(np.linalg, 'pinv', wraps=np.linalg.pinv) as fit:
+            np.testing.assert_allclose(derivative(energy, 3), 2., atol=1e-10)
+            result = derivative(energy.copy(), 3, missing=True)
+            self.assertTrue(np.isnan(result[:2]).all())
+            np.testing.assert_allclose(result[2:], 2., atol=1e-10)
+            self.assertEqual(fit.call_count, len(energy))
+            np.testing.assert_allclose(derivative(energy[::-1], 5), 2., atol=1e-10)
+            energy[0] += .02
+            np.testing.assert_allclose(derivative(energy, 5), 2., atol=1e-10)
+            self.assertEqual(fit.call_count, 3 * len(energy))
+
     def test_frame_weight_and_zero_denominator(self):
         with TemporaryDirectory() as d:
             p=Path(d); pd.DataFrame({'x':[0,1], 'y':[0,0], '700':[4,4], '710':[8,8]}).to_csv(p/'sample.csv',index=False)

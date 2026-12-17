@@ -124,8 +124,10 @@ In a connected DeckCraft presentation, double-click a Megasweep picture to reope
 For optical slices, **Export video…** opens coordinate-range, stride, playback,
 frame-rate, size, color and axis controls. Preview, play/pause and the timeline
 inspect generated frames. FFmpeg is provided by `imageio-ffmpeg` and included in
-the application packaging configuration. Encoding runs in the background.
-Cancelling a batch keeps completed export groups and stops further work.
+the application packaging configuration. The video dialog shows progress as
+DPTK checks the selected slices, encodes frames, verifies the MP4 and saves it
+with its settings. Choose **Cancel export** to stop the movie and discard its
+partial files. Cancelling a batch keeps completed export groups.
 
 ## Saved settings and development
 

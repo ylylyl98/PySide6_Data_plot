@@ -1,5 +1,6 @@
 """Bounded numeric and temporary image caches for spectral rendering jobs."""
 from collections import OrderedDict
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,11 +21,13 @@ class SpectralSliceCache:
         self.frame_cache = OrderedDict()
         self.frame_index = 0
 
-    def get_cut(self, value):
+    def get_cut(self, value, *, store=True):
         if value in self.cuts:
             self.cuts.move_to_end(value)
             return self.cuts[value][0]
         cut = self.cut_factory(value)
+        if not store:
+            return cut
         size = sum(array.nbytes for array in cut.values() if isinstance(array, np.ndarray))
         if size <= self.cut_budget:
             # Own arrays so small views cannot retain an entire source matrix.
@@ -37,19 +40,27 @@ class SpectralSliceCache:
             self.cut_bytes += size
         return cut
 
-    def cached_frame(self, key, render):
+    def cached_frame(self, key, render, *, as_png=False):
         if key in self.frame_cache:
             path, _ = self.frame_cache[key]
-            with Image.open(path) as cached:
-                image = np.array(cached.convert('RGB'))
             self.frame_cache.move_to_end(key)
-            return image
+            if as_png:
+                return path.read_bytes()
+            with Image.open(path) as cached:
+                return np.array(cached.convert('RGB'))
         image = render()
+        if as_png:
+            stream = BytesIO()
+            Image.fromarray(image).save(stream, format='PNG', compress_level=1)
+            image = stream.getvalue()
         if self.frame_budget <= 0:
             return image
         path = Path(self.frame_directory.name) / f'{self.frame_index}.png'
         self.frame_index += 1
-        Image.fromarray(image).save(path, compress_level=1)
+        if as_png:
+            path.write_bytes(image)
+        else:
+            Image.fromarray(image).save(path, compress_level=1)
         size = path.stat().st_size
         if size <= self.frame_budget:
             while self.frame_cache and self.frame_bytes + size > self.frame_budget:

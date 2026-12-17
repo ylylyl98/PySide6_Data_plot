@@ -110,7 +110,13 @@ Basic.Dialog {
                     Text { anchors.centerIn: parent; visible: !dialog.state.moviePreviewUrl; text: dialog.state.moviePreviewBusy ? "Preparing preview…" : "Preview appears here"; color: dialog.colors.muted }
                 }
                 Basic.Label { objectName: "megasweep_movie_preview_status"; Layout.fillWidth: true; text: dialog.state.moviePreviewStatus || dialog.state.movieDuration || ""; color: dialog.colors.muted; wrapMode: Text.Wrap }
-                Basic.ProgressBar { Layout.fillWidth: true; visible: dialog.state.moviePreviewBusy === true; indeterminate: true }
+                Basic.ProgressBar {
+                    objectName: "megasweep_movie_progress"
+                    Layout.fillWidth: true
+                    visible: dialog.state.moviePreviewBusy === true || dialog.state.movieExportBusy === true
+                    indeterminate: dialog.state.moviePreviewBusy === true || dialog.state.movieExportProgress < 0
+                    value: Math.max(0, dialog.state.movieExportProgress ?? 0)
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     AppButton { objectName: "megasweep_movie_play"; colors: dialog.colors; text: dialog.playing ? "Pause" : "Play"; enabled: (dialog.state.moviePreviewFrameCount || 0) > 0; onClicked: { if (dialog.playing) { dialog.playing = false; return } let frame = Number(dialog.state.moviePreviewFrameIndex || 0); if (frame >= Number(dialog.state.moviePreviewFrameCount || 0) - 1) { frame = 0; dialog.bridge.setParameter("movie.previewFrame", 0) } dialog.playbackStartFrame = frame; dialog.playbackStarted = Date.now(); dialog.playing = true } }
@@ -120,6 +126,7 @@ Basic.Dialog {
                 RowLayout {
                     AppButton { objectName: "megasweep_movie_preview"; colors: dialog.colors; text: "Preview"; enabled: !dialog.state.busy && !dialog.state.moviePreviewBusy; onClicked: dialog.bridge.invoke("movie-preview") }
                     AppButton { objectName: "megasweep_movie_cancel_preview"; colors: dialog.colors; text: "Cancel preview"; visible: dialog.state.moviePreviewBusy === true; onClicked: dialog.bridge.invoke("movie-cancel-preview") }
+                    AppButton { objectName: "megasweep_movie_cancel_export"; colors: dialog.colors; text: "Cancel export"; visible: dialog.state.movieExportBusy === true; onClicked: dialog.bridge.invoke("cancel") }
                 }
             }
         }
@@ -127,7 +134,7 @@ Basic.Dialog {
         RowLayout {
             Layout.alignment: Qt.AlignRight
             AppButton { colors: dialog.colors; text: "Close"; onClicked: dialog.close() }
-            AppButton { objectName: "megasweep_movie_export"; colors: dialog.colors; text: "Export MP4…"; primary: true; enabled: !dialog.state.busy && !dialog.state.moviePreviewBusy; onClicked: dialog.bridge.invoke("export-video") }
+            AppButton { objectName: "megasweep_movie_export"; colors: dialog.colors; text: "Export MP4…"; primary: true; enabled: !dialog.state.busy && !dialog.state.moviePreviewBusy; onClicked: { dialog.playing = false; dialog.bridge.invoke("export-video") } }
         }
     }
 }
