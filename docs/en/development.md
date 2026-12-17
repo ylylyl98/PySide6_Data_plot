@@ -471,6 +471,8 @@ checks. The required **quick-checks** job has a
 representative core behavior, and the ordinary measured-BN workflow:
 candidate matching, batch assignments, manual selection,
 group overrides, background settings, saved recipes, and application guards.
+The measured-BN tests run in three parallel Python processes on one runner.
+Each group has its own log and all three must pass.
 These checks do not run the expensive fitted-BN numerical qualification. The
 same workflow is reused by **Windows Build** when manually building a branch
 with `test_scope: quick`; its test-module list is maintained in one place.

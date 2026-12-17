@@ -303,7 +303,13 @@ jobs:
           tests.test_release_version
       - name: Run BN background assignment regressions
         run: >-
-          python -m unittest -v
+          python scripts/run_parallel_tests.py
+          --group
+          tests.test_drr_auto_external
+          --group
+          tests.test_drr_bn_manual_picker
+          tests.test_drr_bn_group_selector_ui
+          --group
           tests.test_drr_measured_bn
           tests.test_drr_bn_candidates
           tests.test_drr_bn_matching
@@ -313,13 +319,10 @@ jobs:
           tests.test_drr_bn_prepared_cache
           tests.test_drr_bn_group_choice
           tests.test_drr_bn_group_display
-          tests.test_drr_bn_group_selector_ui
           tests.test_drr_bn_manual_entry
-          tests.test_drr_bn_manual_picker
           tests.test_drr_background_settings
           tests.test_drr_background_settings_workflow
           tests.test_drr_background_entrypoints
-          tests.test_drr_auto_external
       - name: Run P/N background assignment regressions
         run: >-
           python -m unittest -v

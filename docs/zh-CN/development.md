@@ -222,6 +222,8 @@ git push origin "${candidate}:refs/heads/codex/main-check/$($candidate.Substring
 
 `codex/main-check/` 下的临时分支只运行必需的 **quick-checks**。可选的 `main` PR、手动 **Fast checks** 和 Windows 快速构建还会运行原生 Qt Quick 应用与显示检查。**quick-checks** 限时 10 分钟，覆盖 Arial 字体、来源目录、P/N 分配、代表性核心行为与普通实测 BN 流程，包括候选匹配、批量分配、手动选择、分组覆盖、背景设置、保存配方和应用保护。耗时较长的拟合 BN 数值资格验证单独运行。
 
+普通实测 BN 测试在同一台运行器上分成三个独立的 Python 进程并行执行。每组日志单独显示，三组都必须通过。
+
 修改或使用拟合 BN 标定时，针对相关分支运行 **Actions → BN calibration validation → Run workflow**。八个数值模块各用独立作业，最多四个并行。保留全部数值断言和特征保护阈值。Windows 发布工作流对 tag 和手动 `test_scope: full` 使用十二个并行分片，与打包同时执行。发布仍需要推送 tag、构建成功及每个完整套件分片报告验证成功。
 
 冒烟检查无需测试框架，进行 Qt 应用与核心模块的轻量导入/路径检查。检查和启动应使用项目虚拟环境：
