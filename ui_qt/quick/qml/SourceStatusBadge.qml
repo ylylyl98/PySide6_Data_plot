@@ -6,6 +6,7 @@ Rectangle {
     required property var colors
     property string status: "unknown"
     property string text: status === "processed" ? "Processed"
+                        : status === "checking" ? "Checking…"
                         : status === "partial" ? "Partly processed"
                         : status === "new" ? "Unprocessed"
                         : status === "saved" ? "Saved result" : "History unknown"

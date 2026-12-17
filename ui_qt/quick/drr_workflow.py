@@ -127,8 +127,6 @@ def process_drr(source, request: DrrRequest, *, input_signatures=(), background_
 
 
 def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
-    from core.data_io import load_drr_external_cube, load_drr_map_cube, load_drr_self_cube
-    from core.loader import load_dat
     if not request.files:
         raise ValueError("Select DRR measurement files first.")
     paths = tuple(Path(name) for name in request.files)
@@ -144,8 +142,12 @@ def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
         if len(paths) != 1:
             raise ValueError("Open one precomputed DAT/XLSX map at a time; do not mix it with CSV measurements.")
         path = paths[0]
-        source = (load_dat(path) if path.suffix.lower() == ".dat" else
-                  load_drr_map_cube(str(path.parent), path.name, y_axis=request.y_axis))
+        if path.suffix.lower() == ".dat":
+            from core.loader import load_dat
+            source = load_dat(path)
+        else:
+            from core.data_io import load_drr_map_cube
+            source = load_drr_map_cube(str(path.parent), path.name, y_axis=request.y_axis)
     elif suffixes == {".csv"}:
         folder = str(paths[0].parent)
         _validate_managed_settings(request)
@@ -158,11 +160,13 @@ def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
             # after reading. Reuse its proof instead of rereading every file.
             verified_signatures = loaded.input_signatures
         elif request.background_mode == "external":
+            from core.data_io import load_drr_external_cube
             if not request.backgrounds:
                 raise ValueError("Select external background files before loading this DRR measurement.")
             source = load_drr_external_cube(folder, request.files, request.backgrounds,
                 baseline_which=request.background_frame, y_axis=request.y_axis)
         else:
+            from core.data_io import load_drr_self_cube
             source = load_drr_self_cube(folder, request.files,
                 use_first_frame=request.background_mode == "self-first", y_axis=request.y_axis)
     else:

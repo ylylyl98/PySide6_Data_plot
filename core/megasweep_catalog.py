@@ -5,6 +5,7 @@ import csv
 import os
 from pathlib import Path
 
+from core.load_cancellation import check_load_cancelled
 from core.spectral_header import parse_spectral_column_name
 
 
@@ -15,27 +16,42 @@ def _allowed_directory(name):
     return name.casefold() not in _EXCLUDED and not name.startswith(".") and not name.casefold().endswith("_outputs")
 
 
-def source_paths(folder, recursive=True):
+def source_paths(folder, recursive=True, *, stats=None, watch_dirs=None):
     root = Path(folder).resolve()
-    for directory, directories, files in os.walk(root, followlinks=False):
-        if not recursive:
-            directories[:] = []
-        directories[:] = [name for name in directories if _allowed_directory(name)]
-        for name in sorted(files):
-            if name.lower().endswith(".csv"):
-                yield Path(directory) / name
-
-
-def inventory(folder, cancellation=None, *, recursive=True):
-    root = Path(folder).resolve()
-    rows = []
-    for path in source_paths(root, recursive=recursive):
-        if cancellation:
-            cancellation.check()
+    pending = [str(root)]
+    while pending:
+        directory = pending.pop()
+        files = []
         try:
-            stat = path.stat()
+            with os.scandir(directory) as entries:
+                if watch_dirs is not None:
+                    watch_dirs.append(directory)
+                for entry in entries:
+                    check_load_cancelled()
+                    try:
+                        if entry.is_dir():
+                            if recursive and _allowed_directory(entry.name) and not entry.is_symlink():
+                                pending.append(entry.path)
+                        elif entry.name.lower().endswith(".csv"):
+                            path = Path(entry.path)
+                            if stats is not None:
+                                stats[path] = entry.stat()
+                            files.append(path)
+                    except OSError:
+                        continue
         except OSError:
             continue
+        yield from sorted(files, key=lambda path: path.name)
+
+
+def inventory(folder, cancellation=None, *, recursive=True, watch_dirs=None):
+    root = Path(folder).resolve()
+    rows = []
+    stats = {}
+    for path in source_paths(root, recursive=recursive, stats=stats, watch_dirs=watch_dirs):
+        if cancellation:
+            cancellation.check()
+        stat = stats.pop(path)
         rows.append([path.relative_to(root).as_posix(), stat.st_size, stat.st_mtime_ns])
     return sorted(rows)
 
@@ -43,7 +59,8 @@ def inventory(folder, cancellation=None, *, recursive=True):
 def scan(folder, cancellation=None, *, recursive=True):
     root = Path(folder).resolve()
     rows = []
-    for relative, size, modified_ns in inventory(root, cancellation, recursive=recursive):
+    watch_dirs = []
+    for relative, size, modified_ns in inventory(root, cancellation, recursive=recursive, watch_dirs=watch_dirs):
         if cancellation:
             cancellation.check()
         path = root / relative
@@ -71,12 +88,5 @@ def scan(folder, cancellation=None, *, recursive=True):
         rows.append(dict(id=str(path.resolve()), source=relative, name=path.name, kind=kind,
                          status="unknown", saved=False, modified=modified_ns / 1e9, size=size,
                          processedAt="", background=False, detail=detail))
-    watch_dirs=[]
-    if recursive:
-        for directory, directories, _ in os.walk(root, followlinks=False):
-            if cancellation: cancellation.check()
-            directories[:]=[name for name in directories if _allowed_directory(name)]
-            watch_dirs.append(str(Path(directory)))
-    else: watch_dirs=[str(root)]
     return dict(files=sorted(rows, key=lambda row: (-row["modified"], row["source"].casefold())),
                 groups=[], sources=(), watch_dirs=watch_dirs)

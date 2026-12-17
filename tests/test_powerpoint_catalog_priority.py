@@ -8,7 +8,11 @@ class Catalog:
     def __init__(self): self._dialog_open=False;self.busy=False;self.prepares=[];self._generation=0;self.requests=[];self._busy=False
     def setForegroundBusy(self, value): self.busy=value
     def prepare(self,*args): self.prepares.append(args)
-    def open(self,*args): self._dialog_open=True
+    def open(self, workflow, folder, selected, saved):
+        self._workflow = workflow
+        self._saved_only = saved
+        self.filesModel = SimpleNamespace(rowCount=lambda: 1)
+        self._dialog_open = True
     def refreshCurrent(self,*args,**kwargs):
         self._generation += 1;self._busy=True;self.requests.append((args,kwargs,self.busy))
 
@@ -22,6 +26,10 @@ class Owner(PlApplicationMixin,PowerPointApplicationMixin):
         self._catalog_explicit_scope=None;self._catalog_explicit_generation=None;self._pl_auto_next_pending=None
         self._workflow='drr';self._folder='experiment';self._sources=[];self._ppt_record=None
         self._ppt_applying=False;self.sourceCatalogRequested=Signal()
+        self.preloads = []
+
+    def _prepare_drr_imports(self, *, saved):
+        self.preloads.append(saved)
 
 class CatalogPriorityTests(TestCase):
     def test_applying_and_active_figure_do_not_prepare(self):
@@ -33,8 +41,10 @@ class CatalogPriorityTests(TestCase):
         owner=Owner();owner._ppt_record=object();owner._sync_source_catalog()
         owner._pl_open_catalog(True)
         self.assertFalse(owner._source_catalog.busy)
+        self.assertEqual(owner.preloads, [True])
         owner._source_catalog._dialog_open=False;owner._pl_catalog_dialog_changed()
         self.assertTrue(owner._source_catalog.busy)
+        self.assertEqual(owner.preloads, [True])
     def test_normal_and_failed_apply_resume(self):
         owner=Owner();owner._sync_source_catalog()
         self.assertEqual(owner._source_catalog.prepares,[('drr','experiment')]);self.assertFalse(owner._source_catalog.busy)

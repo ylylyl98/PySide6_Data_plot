@@ -22,6 +22,7 @@ class QuickMcdSourcePickerTests(unittest.TestCase):
 def isolated():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import json
+    from threading import Event
     import time
     from unittest.mock import patch
     from PySide6.QtCore import QObject, QSettings, QUrl
@@ -57,6 +58,61 @@ def isolated():
             pending.extend(item.childItems())
 
     class Cases(unittest.TestCase):
+        def test_first_inventory_appears_while_history_is_still_scanning(self):
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                source = folder/"sweep.csv"
+                source.write_text("cataloging must not parse spectra", encoding="utf-8")
+                bridge = McdBridge(settings=QSettings(str(folder/"settings.ini"), QSettings.IniFormat))
+                entered, release = Event(), Event()
+
+                def slow_history(*args, **kwargs):
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("History was waiting for the inventory to appear")
+                    return {source.name: "2026-10-30T12:00:00Z"}
+
+                try:
+                    with patch("core.mcd_catalog.discover_mcd_processing_status", side_effect=slow_history):
+                        bridge.setExperimentFolder(str(folder))
+                        bridge.invoke("select-files")
+                        self.assertTrue(entered.wait(5))
+                        deadline = time.monotonic() + 3
+                        while not bridge.sourceModel.rowCount() and time.monotonic() < deadline:
+                            settle()
+                        self.assertTrue(bridge.sourcePickerState["catalogBusy"])
+                        self.assertEqual(bridge.sourceModel.rowCount(), 1)
+                        self.assertEqual(bridge.sourceModel.rows[0]["status"], "")
+                        release.set()
+                        deadline = time.monotonic() + 3
+                        while bridge.sourcePickerState["catalogBusy"] and time.monotonic() < deadline:
+                            settle()
+                        self.assertFalse(bridge.sourcePickerState["catalogBusy"])
+                        self.assertEqual(bridge.sourceModel.rows[0]["status"], "processed")
+                finally:
+                    release.set()
+                    bridge.close()
+
+        def test_opening_picker_reuses_inflight_folder_scan(self):
+            for Bridge in (McdBridge, McdPeakBridge):
+                with self.subTest(bridge=Bridge.__name__), TemporaryDirectory() as directory:
+                    folder = Path(directory)
+                    bridge = Bridge(settings=QSettings(str(folder/"settings.ini"), QSettings.IniFormat))
+                    try:
+                        with patch.object(bridge._executor, "submit") as submit:
+                            bridge.setExperimentFolder(str(folder))
+                            bridge.invoke("select-files")
+                            self.assertEqual(submit.call_count, 1)
+                            self.assertTrue(bridge.sourcePickerState["catalogBusy"])
+                            bridge.invoke("refresh-catalog")
+                            self.assertEqual(submit.call_count, 2)
+                            (folder / "mcd").mkdir()
+                            (folder / "mcd" / "fresh.csv").touch()
+                            bridge.invoke("select-files")
+                            self.assertEqual(submit.call_count, 3)
+                    finally:
+                        bridge.close()
+
         def test_mcd_and_peak_use_full_name_picker_and_explicit_selection(self):
             for Bridge, filename in ((McdBridge, "McdWorkspace.qml"), (McdPeakBridge, "McdPeakWorkspace.qml")):
                 with self.subTest(page=filename), TemporaryDirectory() as directory:
@@ -96,14 +152,18 @@ def isolated():
                     window.show()
                     try:
                         with patch.object(bridge, "_queue_load") as load:
-                            bridge.setExperimentFolder(str(folder))
-                            bridge.openFiles("sources", [str(first)])
-                            load.reset_mock()
-                            settle(50)
-                            self.assertIsNone(find_visual(window, "app_parameter_source"))
-                            summary = find_visual(window, "app_parameter_sourceSummary")
-                            self.assertTrue(summary.property("text").endswith("first.csv"))
-                            self.assertFalse(summary.property("truncated"))
+                            # Hold the catalog scan until the picker opens. Showing the
+                            # accepted path must not depend on its completion.
+                            with patch.object(bridge, "_start"):
+                                bridge.setExperimentFolder(str(folder))
+                                bridge.openFiles("sources", [str(first)])
+                                load.reset_mock()
+                                settle(50)
+                                self.assertTrue(bridge.sourcePickerState["catalogBusy"])
+                                self.assertIsNone(find_visual(window, "app_parameter_source"))
+                                summary = find_visual(window, "app_parameter_sourceSummary")
+                                self.assertTrue(summary.property("text").endswith("first.csv"))
+                                self.assertFalse(summary.property("truncated"))
                             find_visual(window, "app_parameter_select-files").clicked.emit()
                             deadline = time.monotonic()+10
                             while (bridge._catalog_busy or len(bridge._catalog) < 2) and time.monotonic() < deadline:
@@ -120,9 +180,13 @@ def isolated():
                             self.assertEqual(files.property("count"), 1)
                             model_changes = []
                             files.modelChanged.connect(lambda: model_changes.append(True))
-                            bridge.setSourceDraft(str(second))
-                            settle()
+                            bridge.sourceModel.modelReset.connect(lambda: model_changes.append(True))
+                            with patch.object(bridge, "_snapshot", wraps=bridge._snapshot) as snapshot:
+                                bridge.setSourceDraft(str(second))
+                                settle()
+                                snapshot.assert_not_called()
                             self.assertEqual(model_changes, [], "Selecting a row reset the file list")
+                            self.assertTrue(bridge.sourceModel.rows[0]["selected"])
                             self.assertEqual(find_visual(window, "mcd_source_full_path").property("text"), str(second))
                             load.assert_not_called()
                             self.assertEqual(bridge._source, str(first))
@@ -132,6 +196,7 @@ def isolated():
                             self.assertEqual(files.property("count"), 1)
                             bridge.setParameter("historyFilter", "all")
                             settle()
+                            self.assertEqual([row["path"] for row in bridge.sourceModel.rows if row["selected"]], [str(second)])
                             capture = os.environ.get("DPTK_MCD_PICKER_CAPTURE")
                             if capture:
                                 window.grabWindow().save(capture+"-"+filename.removesuffix(".qml")+"-wide.png")

@@ -47,6 +47,7 @@ def _path(value, folder=""):
 
 class McdBridge(QObject):
     snapshotChanged = Signal()
+    sourcePickerChanged = Signal()
     plotBackendChanged = Signal()
     reviewBackendChanged = Signal()
     sourceDialogRequested = Signal(str, bool)
@@ -54,6 +55,7 @@ class McdBridge(QObject):
     logMessage = Signal(str)
     operationCompleted = Signal(str, float)
     productsChanged = Signal(object)
+    _catalog_preview = Signal(object, object)
     _completed = Signal(str, int, object, str, float)
 
     def __init__(self, *, settings, parent=None):
@@ -76,6 +78,13 @@ class McdBridge(QObject):
         self._values["historyFilter"] = "new" if preference == "unprocessed" else preference if preference in {"all", "new", "processed", "unknown"} else "all"
         self._products = self._requested = None
         self._catalog, self._angles, self._manual_candidates = (), (), []
+        from ui_qt.quick.source_catalog import CatalogModel
+        self._source_model = CatalogModel(self)
+        self._source_query = ""
+        self._source_filter = None
+        self._source_inventory = None
+        self._marked_source = ""
+        self.snapshotChanged.connect(self.sourcePickerChanged)
         self._selected = ""
         self._feature_payload = self._window = None
         self._traces = {}
@@ -85,6 +94,8 @@ class McdBridge(QObject):
         self._output, self._result_paths = "", []
         self._generation, self._manual_sequence = 0, 0
         self._seq, self._tokens = {}, {}
+        self._catalog_request = None
+        self._catalog_preview.connect(self._accept_catalog_preview)
         self._closed = self._busy = self._catalog_busy = self._analysis_busy = False
         self._exporting = False
         self._status, self._error = "Choose one MCD B-sweep CSV.", ""
@@ -132,33 +143,89 @@ class McdBridge(QObject):
     def _current(self):
         return self._products is not None and self._products.request == self._requested
 
+    @Property(QObject, constant=True)
+    def sourceModel(self):
+        return self._source_model
+
+    @Property("QVariantMap", notify=sourcePickerChanged)
+    def sourcePickerState(self):
+        return dict(sourceDraft=self._source_draft, sourcePath=self._folder, sheet=self._sheet,
+                    historyFilter=self._values["historyFilter"], busy=self._busy,
+                    catalogBusy=self._catalog_busy, error=self._error)
+
+    @Slot(str)
+    def setSourceQuery(self, query):
+        self._source_query = query
+        self._refresh_source_model()
+
+    def _refresh_source_model(self):
+        if self._sheet != "sources":
+            return
+        status = self._values["historyFilter"]
+        terms = tuple(self._source_query.casefold().split())
+        if self._source_inventory is not self._catalog or self._source_filter != (status, terms):
+            self._source_inventory = self._catalog
+            self._source_filter = (status, terms)
+            rows = []
+            for row in self._catalog:
+                if status != "all" and row["status"] != status:
+                    continue
+                if terms:
+                    text = (row["name"] + " " + row["path"]).casefold()
+                    if not all(term in text for term in terms):
+                        continue
+                path = row["path"]
+                rows.append(dict(row, id=path, source=path, selected=path == self._source_draft,
+                                 focused=path == self._source_draft,
+                                 detail="Select this MCD sweep, then choose Open selected."))
+            self._source_model.replace(rows)
+        elif self._marked_source != self._source_draft:
+            self._source_model.update_marks((self._marked_source, self._source_draft),
+                                            {self._source_draft}, self._source_draft)
+        self._marked_source = self._source_draft
+
     @Property("QVariantMap", notify=snapshotChanged)
     def snapshot(self):
-        return self._snapshot(include_feature_payload=True)
+        return self._snapshot(include_feature_payload=True, include_hidden_details=True)
 
     @Property("QVariantMap", notify=snapshotChanged)
     def viewState(self):
         return self._snapshot(include_feature_payload=False)
 
-    def _snapshot(self, *, include_feature_payload):
+    @Property("QVariantMap", notify=snapshotChanged)
+    def workspaceState(self):
+        # The file picker owns a separate list model. Do not transfer every
+        # source through each workspace, review and parameter binding.
+        return self._snapshot(include_feature_payload=False, include_catalog=False)
+
+    def _snapshot(self, *, include_feature_payload, include_catalog=True, include_hidden_details=False):
         current = self._current()
         candidates = self._candidates()
         retained = []
-        for kind in ("window", "feature"):
-            for item in self._retention.items(kind):
-                retained.append(dict(kind=kind, id=item.id, included=item.included, status="stale" if item.source_generation != self._generation else item.status,
-                    label=f"{item.center_ev:.6g} eV / {item.width_mev:g} meV" if kind == "window" and item.center_ev is not None else str(item.identity.get("label",item.id))))
+        if include_hidden_details or self._sheet == "retained":
+            for kind in ("window", "feature"):
+                for item in self._retention.items(kind):
+                    retained.append(dict(kind=kind, id=item.id, included=item.included, status="stale" if item.source_generation != self._generation else item.status,
+                        label=f"{item.center_ev:.6g} eV / {item.width_mev:g} meV" if kind == "window" and item.center_ev is not None else str(item.identity.get("label",item.id))))
+        connections = include_hidden_details or self._sheet == "connections"
+        all_candidates = []
+        if connections:
+            detected = self._products.candidates if self._products else ()
+            all_candidates = [dict(item) for item in (*detected, *self._manual_candidates)]
+        protection = include_hidden_details or self._sheet == "protection"
+        slopes = deepcopy(self._window["slopes"]) if self._window is not None and (include_hidden_details or self._sheet == "slope-details") else {}
         return dict(workflow="mcd",title="MCD",busy=self._busy,analysisBusy=self._analysis_busy,catalogBusy=self._catalog_busy,canCancel=not self._exporting and (self._busy or self._analysis_busy),
-            values=deepcopy(self._values),allCandidates=[dict(item) for item in (tuple(self._products.candidates) if self._products else ())+tuple(self._manual_candidates)],manualLinks=deepcopy(self._manual_links),
+            values=deepcopy(self._values),allCandidates=all_candidates,manualLinks=deepcopy(self._manual_links) if connections else [],
             status=self._status,error=self._error,progress=-1 if self._busy else 0,sourcePath=self._folder,source=self._source,
-            sources={"source":self._source},sourceDraft=self._source_draft,catalog=[dict(row) for row in self._catalog],parameterGroups=self._groups(),
+            sources={"source":self._source},sourceDraft=self._source_draft,catalog=[dict(row) for row in self._catalog] if include_catalog else [],parameterGroups=self._groups(candidates=candidates),
             inspectionVisible=current,sideBySide=False,canExport=current and self._window is not None and not self._busy,
             compactInspection=self._compact,panel=self._values["panel"],plotTool=str(self._navigation.mode.name).lower() if self._navigation and self._navigation.mode else "",
             heatmapFraction=self._values["heatmapFraction"],spectrumVisible=self._values["spectrumVisible"],dividerY=self._divider_y(),dividerLeft=float(self._axes["map"].get_position().x0) if "map" in self._axes else .12,dividerRight=float(self._axes["map"].get_position().x1) if "map" in self._axes else .94,
             candidates=candidates,recommendedCenters=self._recommended_centers(),selectedCandidate=self._selected,retained=retained,selectedRetainedKind=self._retained_selected[0],selectedRetainedId=self._retained_selected[1],
             selectedFeatureStatus=str((self._feature_payload or {}).get("reason",(self._feature_payload or {}).get("status","Select a candidate to analyze measured trajectories."))),
-            windowReady=self._window is not None,windowSummary=self._window_summary(),slopes=deepcopy(self._window["slopes"]) if self._window else {},
-            featurePayload=deepcopy(self._feature_payload or {}) if include_feature_payload else {},sheet=self._sheet,reviewRegions=deepcopy(self._review_regions),reviewSummary=self._review_summary(),
+            windowReady=self._window is not None,windowSummary=self._window_summary(),slopes=slopes,
+            featurePayload=deepcopy(self._feature_payload or {}) if include_feature_payload else {},sheet=self._sheet,
+            reviewRegions=deepcopy(self._review_regions) if protection else [],reviewSummary=self._review_summary() if protection else "",
             showTable=self._values["showTable"],diagnostics=self._diagnostics() if self._sheet == "diagnostics" else [],resultPaths=list(self._result_paths),
             summary=self._summary(),workspaceMessage=self._error or "Choose an MCD B-sweep CSV; angle-specific references and processing remain explicit.")
 
@@ -186,6 +253,9 @@ class McdBridge(QObject):
         if str(folder) != self._folder:
             self._cancel_all(); self._folder,self._source=str(folder),""; self._requested=None
             self._source_draft=""; self._sheet=""
+            self._catalog = ()
+            self._source_inventory = None
+            self._source_model.replace([])
             self._manual_candidates=[]; self._manual_links=[]; self._selected=""; self._feature_payload=self._window=None
             self._review_regions=[]; self._suggestion=None
         self._refresh_catalog()
@@ -216,13 +286,23 @@ class McdBridge(QObject):
     @Slot(str)
     def setSourceDraft(self, value):
         if self._closed or self._exporting:return
-        if not value:
-            self._source_draft="";self._publish();return
         try:
-            path=_path(value,self._folder)
-            if path.suffix.lower()!=".csv" or not path.is_file():
-                raise ValueError("Select one original MCD B-sweep CSV.")
-            self._source_draft=str(path);self._error="";self._publish()
+            if value:
+                path=_path(value,self._folder)
+                if path.suffix.lower()!=".csv" or not path.is_file():
+                    raise ValueError("Select one original MCD B-sweep CSV.")
+                value = str(path)
+            if self._source_draft == value and not self._error:
+                return
+            self._source_draft = value
+            self._refresh_source_model()
+            # The picker owns this provisional choice. A change to the loaded
+            # measurement (or clearing an error) still updates the whole page.
+            if value and self._error:
+                self._error = ""
+                self._publish()
+            else:
+                self.sourcePickerChanged.emit()
         except (ValueError,OSError) as exc:self._message(str(exc),error=True)
 
     def _request(self):
@@ -257,12 +337,36 @@ class McdBridge(QObject):
         request,previous=self._requested,self._products
         if request is not None:self._start("load",lambda token:load_mcd(request,token,previous))
 
-    def _refresh_catalog(self):
+    def _refresh_catalog(self, *, force=False):
         if not self._folder:return
+        from core.file_ops import source_directory_stamp
         from ui_qt.quick.mcd_workflow import catalog_mcd
         folder,roots=self._folder,self._history_roots()
         extras=tuple(dict.fromkeys(path for path in (self._source,self._source_draft) if path))
-        self._catalog_busy=True;self._start("catalog",lambda token:catalog_mcd(folder,extras,history_roots=roots))
+        stamp = source_directory_stamp(folder, "mcd")
+        request = (folder, roots, extras, stamp)
+        pending = self._tokens.get("catalog")
+        if self._catalog_busy and stamp is not None and pending is not None and not pending.cancelled and request == self._catalog_request and not force:
+            return
+        self._catalog_request = request
+        first_inventory = not self._catalog
+        def scan(token):
+            def publish(rows):
+                if not self._closed:
+                    self._catalog_preview.emit(token, rows)
+            return catalog_mcd(folder, extras, history_roots=roots, publish_inventory=publish if first_inventory else None)
+        self._catalog_busy = True
+        self._start("catalog", scan)
+        # Show the chosen file and scanning indicator while history is still loading.
+        self._publish()
+
+    @Slot(object, object)
+    def _accept_catalog_preview(self, token, rows):
+        if self._closed or not self._catalog_busy or token is not self._tokens.get("catalog") or token.cancelled:
+            return
+        self._catalog = rows
+        self._refresh_source_model()
+        self._publish()
 
     def _cancel(self, kind):
         self._seq[kind]=self._seq.get(kind,0)+1
@@ -295,7 +399,10 @@ class McdBridge(QObject):
         if self._closed or sequence!=self._seq.get(kind) or self._tokens[kind].cancelled:return
         if kind=="catalog":
             self._catalog_busy=False
-            if not error:self._catalog=value
+            if not error:
+                if self._catalog != value:
+                    self._catalog=value
+                self._refresh_source_model()
             self._publish();return
         if error:
             if kind=="load":self._busy=False
@@ -322,7 +429,7 @@ class McdBridge(QObject):
                 self.settings.setValue(history_settings_key(folder),list(roots));self.settings.sync()
                 products=self._products
                 self._start("history",lambda token:(products,*detect_catalog(products.result,products.request.detection_mode,folder=folder,history_roots=roots)))
-                self._message("MCD analysis package exported: "+str(value["revision_dir"]));self._refresh_catalog()
+                self._message("MCD analysis package exported: "+str(value["revision_dir"]));self._refresh_catalog(force=True)
             self.operationCompleted.emit(kind,elapsed)
         except (ValueError,TypeError,OSError,KeyError) as exc:self._busy=False;self._message(str(exc),error=True)
         self._publish()
@@ -477,7 +584,10 @@ class McdBridge(QObject):
             if key in {"pos_angle","neg_angle"} and value not in self._angles:raise ValueError("Choose a measured angle.")
             if key=="spectral_order":value=int(value)
             self._values[key]=value
-            if key=="historyFilter":self.settings.setValue("mcd/source_filter", "unprocessed" if value=="new" else value)
+            if key=="historyFilter":
+                self.settings.setValue("mcd/source_filter", "unprocessed" if value=="new" else value)
+                self._refresh_source_model()
+                self._error=""; self._publish(); return
             if key in _PROCESS or key=="detectionMode":
                 if key=="background_ranges_ev":self._suggestion=None;self._values.update(background_selection="manual" if str(value).strip() else "auto")
                 self._queue_load()
@@ -518,14 +628,16 @@ class McdBridge(QObject):
         if self._exporting:return
         try:
             if action in {"select-files","choose-source"}:
-                self._source_draft=self._source;self._sheet="sources";self._refresh_catalog();self._publish()
+                self._source_draft=self._source;self._sheet="sources"
+                self.setSourceQuery("")
+                self._refresh_catalog();self._publish()
             elif action=="browse-sources":self.sourceDialogRequested.emit("catalog-source",False)
             elif action=="accept-source":
                 if self._source_draft:self.openFiles("sources",[self._source_draft])
             elif action.startswith("choose-"):self.sourceDialogRequested.emit(action.removeprefix("choose-"),False)
             elif action=="clear-files":self._cancel_all();self._source=self._source_draft="";self._sheet="";self._requested=None;self._window=self._feature_payload=None;self._publish()
             elif action in {"clear-dark-pos","clear-dark-neg"}:self._values["dark_pos_file" if action.endswith("pos") else "dark_neg_file"]=None;self._queue_load()
-            elif action in {"refresh","refresh-catalog"}:self._refresh_catalog()
+            elif action in {"refresh","refresh-catalog"}:self._refresh_catalog(force=True)
             elif action in {"reload","update","recalculate"}:self._queue_load(immediate=True)
             elif action in {"home","back","forward","pan","zoom"} and self._navigation:
                 getattr(self._navigation,action)()
@@ -629,7 +741,9 @@ class McdBridge(QObject):
             return export_mcd(products,snapshot,output,token)
         self._start("export",work)
 
-    def _groups(self):
+    def _groups(self, *, candidates=None):
+        if candidates is None:
+            candidates = self._candidates()
         values=self._values;enabled=not self._exporting;loaded=self._current()
         def number(key,label,**extra):
             low,high,step,decimals=_NUMBERS[key]
@@ -657,7 +771,7 @@ class McdBridge(QObject):
                 flag("showMean","Show signed mean"),flag("showMagnitude","Show field-signed absolute mean"),flag("showUnsigned","Show unsigned absolute mean"),flag("showIntegral","Show signed integral"),flag("showRaw","Overlay raw traces"),
                 number("bCursor","Spectrum field (T)"),action("previous-b","Previous B",loaded),action("next-b","Next B",loaded)]),
             dict(key="feature",title="Feature analysis",advanced=True,fields=[choice("candidateFilter","Feature catalog"),choice("detectionMode","Center locator"),flag("recommendedOnly","Recommended only"),
-                dict(type="choice",key="candidate",label="Feature / window",value=self._selected,options=[dict(value=item["id"],label=item["label"]) for item in self._candidates()],enabled=enabled),
+                dict(type="choice",key="candidate",label="Feature / window",value=self._selected,options=[dict(value=item["id"],label=item["label"]) for item in candidates],enabled=enabled),
                 action("previous-candidate","Previous",loaded),action("next-candidate","Next",loaded),action("manual-candidate","Add manual center…",loaded),
                 choice("featureMethod","Tracking method"),choice("featureSource","Tracking spectrum"),number("featureLow","Search low (eV)",pair="search"),number("featureHigh","Search high (eV)",pair="search"),
                 number("prominence","Detection prominence"),choice("referenceMode","Shift reference"),number("manualReference","Manual E(0) (eV)"),choice("channelMapping","K / K′ channel mapping"),

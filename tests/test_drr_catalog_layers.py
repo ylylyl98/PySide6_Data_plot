@@ -48,6 +48,71 @@ class DrrCatalogLayerTests(unittest.TestCase):
                              {legacy.resolve(), (ref / "sample.csv").resolve(), (pl / "sample.csv").resolve()})
             self.assertEqual(len(discover_drr_sources(root, include_all=True)), 3)
 
+    def test_raw_inventory_reuses_metadata_from_path_discovery(self):
+        from core.drr_catalog import drr_raw_inventory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "iNITIAL dATA" / "rEf" / "nested" / "source.XLSX"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"matrix")
+            expected = source.stat()
+            original_stat = Path.stat
+
+            def path_stat(path, *args, **kwargs):
+                self.assertNotEqual(path, source, "already visited by directory enumeration")
+                return original_stat(path, *args, **kwargs)
+
+            with patch.object(Path, "stat", path_stat):
+                stats = {}
+                self.assertEqual(drr_source_paths(root, stats=stats), [source])
+                self.assertEqual(stats[source].st_mtime_ns, expected.st_mtime_ns)
+                self.assertEqual(drr_raw_inventory(root), [
+                    [source.relative_to(root).as_posix(), expected.st_size, expected.st_mtime_ns],
+                ])
+
+    def test_inventory_accepts_file_symlinks_and_explicit_partition_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "experiment"
+            initial = root / "Initial Data"
+            initial.mkdir(parents=True)
+            target = base / "partition"
+            target.mkdir()
+            (target / "raw.csv").touch()
+            nested = base / "outside"
+            nested.mkdir()
+            (nested / "hidden.xlsx").write_bytes(b"reference")
+            ref = initial / "REF"
+            try:
+                ref.symlink_to(target, target_is_directory=True)
+                (target / "nested").symlink_to(nested, target_is_directory=True)
+                (target / "linked.xlsx").symlink_to(nested / "hidden.xlsx")
+            except (NotImplementedError, OSError) as error:
+                self.skipTest(f"Filesystem symlinks unavailable: {error}")
+            stats = {}
+            self.assertEqual(drr_source_paths(root, stats=stats), [ref / "linked.xlsx", ref / "raw.csv"])
+            self.assertEqual(stats[ref / "linked.xlsx"].st_size, len(b"reference"))
+            self.assertEqual(drr_source_paths(root, include_all=True), [])
+
+    def test_inventory_checks_cancellation_during_directory_traversal(self):
+        from core.load_cancellation import LoadCancellation, LoadCancelled, load_scope
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Initial Data" / "REF").mkdir(parents=True)
+            token = LoadCancellation()
+            scandir = os.scandir
+
+            def cancelling_scandir(path):
+                token.cancel()
+                return scandir(path)
+
+            with load_scope(token), patch("core.drr_inventory.os.scandir", side_effect=cancelling_scandir):
+                with self.assertRaises(LoadCancelled):
+                    drr_source_paths(root)
+
     def test_history_add_change_remove_without_source_inspection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -76,6 +141,59 @@ class DrrCatalogLayerTests(unittest.TestCase):
                 self.assertEqual(refresh_drr_source_history(root, overlay), base)
 
 class DrrCatalogPersistenceTests(unittest.TestCase):
+    def test_shared_spectral_grids_round_trip_and_keep_schema_one_readable(self):
+        from core.drr_sources import DrrSourceCache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "experiment"
+            root.mkdir()
+            for name in ("first.csv", "second.csv"):
+                (root / name).write_text("Vbg,700,701\n0,1,2\n1,2,3\n", encoding="utf-8")
+            path = base / "inspections.json"
+            cache = DrrSourceCache(path)
+            expected = discover_drr_sources(root, cache=cache)
+            cache.save()
+            record = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(record["spectral_grids"], [[700., 701.]])
+            for entry in record["entries"].values():
+                self.assertEqual(entry["metadata"]["spectral_grid"], 0)
+            with patch("core.drr_sources.inspect_csv_gate", side_effect=AssertionError("cache not reused")):
+                self.assertEqual(discover_drr_sources(root, cache=DrrSourceCache(path)), expected)
+                record["schema_version"] = 1
+                grid, = record.pop("spectral_grids")
+                for entry in record["entries"].values():
+                    entry["metadata"]["spectral_grid"] = grid
+                path.write_text(json.dumps(record), encoding="utf-8")
+                legacy_cache = DrrSourceCache(path)
+                self.assertEqual(discover_drr_sources(root, cache=legacy_cache), expected)
+                legacy_cache.save(only_dirty=True)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["spectral_grids"], [grid])
+
+    def test_catalog_built_while_an_acquisition_appears_is_rebuilt_next_time(self):
+        import core.drr_catalog as catalog
+        from core.drr_sources import DrrSourceCache
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "experiment"
+            root.mkdir()
+            content = "Vbg,700,701\n0,1,2\n1,2,3\n"
+            (root / "first.csv").write_text(content, encoding="utf-8")
+            discover = catalog.discover_drr_sources
+
+            def add_acquisition(*args, **kwargs):
+                (root / "second.csv").write_text(content, encoding="utf-8")
+                return discover(*args, **kwargs)
+
+            options = {"cache_root": base / "catalog"}
+            cache_path = base / "inspections.json"
+            with patch.object(catalog, "discover_drr_sources", side_effect=add_acquisition):
+                first = catalog.load_drr_catalog(root, DrrSourceCache(cache_path), **options)
+            with patch.object(catalog, "discover_drr_sources", wraps=discover) as inspected:
+                self.assertEqual(catalog.load_drr_catalog(root, DrrSourceCache(cache_path), **options), first)
+                self.assertEqual(inspected.call_count, 1)
+
     def test_cold_inventory_precedes_inspection_and_never_certifies_grids(self):
         import core.drr_catalog as catalog
         from core.drr_sources import DrrSourceCache

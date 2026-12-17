@@ -88,7 +88,7 @@ class ShgSourcePicker(SourceCatalogBridge):
         if not self._dialog_open:
             return
         if action == "refresh":
-            self._owner._refresh_catalog()
+            self._owner._refresh_catalog(force=True)
         elif action == "browse":
             self.dialogRequested.emit(f"shg-picker:{self._session}", not self._selects_one_file())
         elif action == "accept":

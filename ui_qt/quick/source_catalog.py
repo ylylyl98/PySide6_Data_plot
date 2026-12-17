@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from os.path import dirname
 from pathlib import Path
 from threading import Event
 from time import perf_counter
@@ -43,13 +44,51 @@ class CatalogModel(QAbstractListModel):
     EntryRole=int(Qt.ItemDataRole.UserRole)+1
     def __init__(self,parent=None):
         super().__init__(parent);self.rows=[]
+        self._positions = {}
     def roleNames(self):return {self.EntryRole:b"entry"}
     def rowCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.rows)
     def data(self,index,role=Qt.ItemDataRole.DisplayRole):
         return self.rows[index.row()] if role==self.EntryRole and index.isValid() and 0<=index.row()<len(self.rows) else None
     @Slot(str,result=int)
     def indexOfId(self,identity):
-        return next((index for index,row in enumerate(self.rows) if row["id"]==identity),-1)
+        return self._positions.get(identity, (-1,))[0]
+
+    def _index_rows(self):
+        # Two directory aliases can refer to the same file. Mark both rows.
+        self._positions = {}
+        for index, row in enumerate(self.rows):
+            self._positions.setdefault(row["id"], []).append(index)
+
+    def update_marks(self, identities, selected, focused):
+        for identity in identities:
+            for index in self._positions.get(identity, ()):
+                row = self.rows[index]
+                checked, active = identity in selected, identity == focused
+                if row["selected"] != checked or row["focused"] != active:
+                    self.rows[index] = dict(row, selected=checked, focused=active)
+                    cell = self.index(index)
+                    self.dataChanged.emit(cell, cell, [self.EntryRole])
+
+    def replace_chosen(self, rows):
+        # Ordinary edits should retain the other delegates and keyboard focus.
+        count = len(self.rows)
+        if len(rows) == count + 1 and rows[:count] == self.rows:
+            self.beginInsertRows(QModelIndex(), count, count)
+            self.rows = rows
+            self._index_rows()
+            self.endInsertRows()
+        elif len(rows) == count - 1:
+            index = next((i for i, row in enumerate(rows) if row != self.rows[i]), len(rows))
+            if self.rows[index + 1:] != rows[index:]:
+                self.replace(rows)
+                return
+            self.beginRemoveRows(QModelIndex(), index, index)
+            self.rows = rows
+            self._index_rows()
+            self.endRemoveRows()
+        else:
+            self.replace(rows)
+
     def replace(self,rows):
         if rows==self.rows:return
         if [row["id"] for row in rows]==[row["id"] for row in self.rows]:
@@ -62,45 +101,143 @@ class CatalogModel(QAbstractListModel):
                     self.dataChanged.emit(self.index(first),self.index(last),[self.EntryRole]);first=last=index
                 self.dataChanged.emit(self.index(first),self.index(last),[self.EntryRole])
         else:
-            self.beginResetModel();self.rows=rows;self.endResetModel()
+            self.beginResetModel();self.rows=rows;self._index_rows();self.endResetModel()
 
 
 def _saved_drr_inventory(root):
     from core.load_cancellation import check_load_cancelled
     history=(root if root.name.casefold()=="drr" and root.parent.name.casefold()=="processed data"
              else root/"DRR" if root.name.casefold()=="processed data" else root/"Processed Data"/"DRR")
+    from os.path import normcase
+    from core.drr_inventory import metadata_file_entries
+    # Sizes and times come from the directory listings: an experiment with many
+    # saved results otherwise needs two stat calls per result on every check.
+    prefix=history.relative_to(root).parts
+    found=sorted(metadata_file_entries(history,check_load_cancelled),key=lambda item:[normcase(part) for part in item[0]])
     rows=[]
-    for metadata in sorted(history.rglob("*.metadata.json")):
-        check_load_cancelled()
-        for path in (metadata,metadata.with_name(metadata.name.removesuffix(".metadata.json")+".dat")):
-            try:stat=path.stat()
+    for parts,metadata,siblings in found:
+        data=metadata.name.removesuffix(".metadata.json")+".dat"
+        for name,entry in ((metadata.name,metadata),(data,siblings.get(normcase(data)))):
+            if entry is None:continue
+            try:stat=entry.stat()
             except FileNotFoundError:continue
-            rows.append([path.relative_to(root).as_posix(),stat.st_size,stat.st_mtime_ns])
+            rows.append(["/".join((*prefix,*parts[:-1],name)),stat.st_size,stat.st_mtime_ns])
     return rows
 
 
-def _catalog_inventory(folder,workflow,include_all=False):
+def _drr_filename_groups(rows):
+    """Group filename hints for browsing only, before reading any CSVs."""
+    from datetime import datetime
+    from core.drr_inventory import measurement_group_key
+    from core.load_cancellation import check_load_cancelled
+    groups = {}
+    for row in rows:  # newest first
+        check_load_cancelled()
+        name = measurement_group_key(row["name"])
+        session = datetime.fromtimestamp(row["modified"]).date().isoformat() if row["modified"] else "Unknown date"
+        key = f"preview|{session}|{row['kind']}|{name}"
+        if key not in groups:
+            groups[key] = dict(id=key, name=name, session=session, members=[], modified=row["modified"],
+                background=row["background"], kind=row["kind"], processedCount=0, count=0,
+                complete=False, status="checking", detail="Checking acquisition grids…")
+        groups[key]["members"].append(row["id"])
+        groups[key]["count"] += 1
+    return list(groups.values())
+
+
+def _filename_preview(root, workflow, records):
+    """Build a selectable first list without opening inputs or reading history."""
+    from core.load_cancellation import check_load_cancelled
+    if workflow == "drr":
+        from core.drr_inventory import is_background_name
+    elif workflow in {"pl", "cmp"}:
+        from core.pl_sources import classify_pl_source
+    rows = []
+    for source, size, modified_ns in records:
+        check_load_cancelled()
+        path = root / source
+        saved = path.suffix.casefold() == ".dat"
+        if workflow == "cmp" and saved:
+            continue
+        if workflow == "drr":
+            background = is_background_name(path.name)
+            kind = "background" if background else path.suffix[1:].upper()
+        elif workflow == "megasweep":
+            kind, background = "CSV", False
+        else:
+            kind = classify_pl_source(source)
+            background = kind == "REF"
+        rows.append(dict(id=str(path), source=source, name=path.name, kind=kind,
+                         status="saved" if saved else "checking", saved=saved,
+                         modified=modified_ns / 1e9, size=size, processedAt="",
+                         background=background, detail="Checking file details…"))
+    rows.sort(key=lambda row: (-row["modified"], row["source"].casefold()))
+    groups = _drr_filename_groups(rows) if workflow == "drr" else []
+    return dict(files=rows, groups=groups, sources=(), provisional=True)
+
+
+def _drr_membership_preview(folder, previous, inventory):
+    """Show newly discovered names without discarding existing file details."""
+    catalog, signature = previous
+    old = {name for name, _, _ in signature if name.lower().endswith((".csv", ".xlsx"))}
+    current = {row[0]: row for row in inventory if row[0].lower().endswith((".csv", ".xlsx"))}
+    if old == current.keys():
+        return None
+    root = Path(folder)
+    removed = {str(root / name) for name in old - current.keys()}
+    rows = [row for row in catalog["files"] if row["id"] not in removed]
+    known = {row["id"] for row in rows}
+    added = _filename_preview(root, "drr", [current[name] for name in current.keys() - old
+                                           if str(root / name) not in known])
+    rows.extend(added["files"])
+    rows.sort(key=lambda row: (-row["modified"], row["source"].casefold()))
+    groups = []
+    for group in catalog["groups"]:
+        if removed.isdisjoint(group["members"]):
+            groups.append(group)
+        else:
+            members = [path for path in group["members"] if path not in removed]
+            if members:
+                groups.append(dict(group, members=members, count=len(members), status="checking",
+                                   complete=False, detail="Checking acquisition grids…"))
+    groups.extend(added["groups"])
+    groups.sort(key=lambda group: -group["modified"])
+    return dict(files=rows, groups=groups, sources=(), membership_preview=True)
+
+
+def _catalog_inventory(folder,workflow,include_all=False,*,publish_initial=None):
     """Track only inputs which can change this picker, excluding its own cache."""
     from core.load_cancellation import check_load_cancelled
     root=Path(folder).resolve()
     if workflow=="megasweep":
         from core.megasweep_catalog import inventory
-        return inventory(root, recursive=include_all)
-    if workflow=="drr":
-        from core.drr_sources import drr_source_paths
-        paths=drr_source_paths(root,include_all=include_all)
-        rows=_saved_drr_inventory(root)
+        rows=inventory(root, recursive=include_all)
+    elif workflow=="drr":
+        from core.drr_inventory import drr_source_paths
+        stats={}
+        paths=drr_source_paths(root,include_all=include_all,stats=stats)
+        rows=[]
+        for path in paths:
+            check_load_cancelled()
+            try:stat=stats.get(path) or path.stat()
+            except FileNotFoundError:continue
+            rows.append([path.relative_to(root).as_posix(),stat.st_size,stat.st_mtime_ns])
     else:
         from core.pl_sources import list_pl_source_files
-        paths=[root/source for source in list_pl_source_files(str(root))]
-        paths.extend((root/"Processed Data"/"PL").rglob("*.metadata.json"))
-        if workflow=="cmp":paths.extend((root/"Processed Data"/"Compare").rglob("*.metadata.json"))
-        rows=[]
-    for path in paths:
-        check_load_cancelled()
-        try:stat=path.stat()
-        except FileNotFoundError:continue
-        rows.append([path.relative_to(root).as_posix(),stat.st_size,stat.st_mtime_ns])
+        stats={}
+        sources=list_pl_source_files(str(root),stats=stats)
+        rows=[[name,stats[name].st_size,stats[name].st_mtime_ns] for name in sources]
+    if publish_initial and rows:
+        publish_initial(_filename_preview(root,workflow,rows))
+    if workflow=="drr":
+        rows.extend(_saved_drr_inventory(root))
+    elif workflow in {"pl","cmp"}:
+        for mode in (("PL","Compare") if workflow=="cmp" else ("PL",)):
+            for path in (root/"Processed Data"/mode).rglob("*.metadata.json"):
+                check_load_cancelled()
+                try:stat=path.stat()
+                except FileNotFoundError:continue
+                rows.append([path.relative_to(root).as_posix(),stat.st_size,stat.st_mtime_ns])
     return sorted(rows)
 
 
@@ -172,7 +309,8 @@ def _compare_catalog_rows(root,files,options,cancellation=None):
 
 
 def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellation=None,force=False,_uncached=False,
-                 publish_cached=None,publish_inventory=None,compare_options=None):
+                 publish_cached=None,publish_inventory=None,compare_options=None,parallel_inspection=True,
+                 preview_history=True):
     from core.load_cancellation import load_scope
     root=Path(folder).resolve()
     with load_scope(cancellation):
@@ -190,14 +328,14 @@ def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellatio
             return cache.refresh(lambda:scan_catalog(root,workflow,include_all=include_all,cache_path=cache_path,cancellation=cancellation,_uncached=True),force=force,publish_cached=publish_cached)
         if workflow=="pl":
             from core.pl_sources import list_pl_source_files,classify_pl_source,discover_pl_processing_status
-            paths=list_pl_source_files(str(root));ambiguous=set()
+            stats={}
+            paths=list_pl_source_files(str(root),stats=stats);ambiguous=set()
             status=discover_pl_processing_status(root,paths,ambiguous_sources=ambiguous)
             rows=[]
             for source in paths:
                 if cancellation:cancellation.check()
                 path=root/source
-                try:stat=path.stat()
-                except OSError:continue
+                stat=stats[source]
                 saved=path.suffix.casefold()==".dat"
                 kind=classify_pl_source(source)
                 state="saved" if saved else "processed" if source in status else "unknown" if source in ambiguous else "new"
@@ -219,8 +357,10 @@ def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellatio
             return prepared_rows
         if saved and publish_cached is not None:publish_cached(prepare(()))
         cache=DrrSourceCache(cache_path,load_on_init=False)
-        sources=load_drr_catalog(root,cache,force=force,include_all=include_all,parallel_inspection=True,cache_root=cache_root,
-            publish_cached=(lambda sources:publish_cached(prepare(sources))) if publish_cached is not None else None,
+        sources=load_drr_catalog(root,cache,force=force,include_all=include_all,parallel_inspection=parallel_inspection,cache_root=cache_root,
+            # A caller already showing this folder's list needs no second copy
+            # of it; a stale snapshot is then rejected without being decoded.
+            publish_cached=(lambda sources:publish_cached(prepare(sources))) if publish_cached is not None and preview_history else None,
             publish_inventory=(lambda sources:publish_inventory(prepare(sources))) if publish_inventory is not None else None)
         if cancellation:cancellation.check()
         result=prepare(sources)
@@ -243,6 +383,9 @@ class SourceCatalogBridge(QObject):
     _completed=Signal(int,object,str,float,object)
     _previewed=Signal(int,object)
     _watch_checked=Signal(int,object)
+    _trusted=Signal(int,object)
+    # The last session's list may be used while the same files are rechecked.
+    _trust_stored_list=True
 
     def __init__(self,*,settings,parent=None):
         super().__init__(parent)
@@ -263,7 +406,12 @@ class SourceCatalogBridge(QObject):
         self._catalog_validated=False
         self._preserve_catalog=False
         self._indexed_catalog=None;self._lookup={};self._counts={status:0 for status in ("new","processed","unknown")}
+        self._marked_paths, self._marked_focus = set(), ""
+        self._file_filter = None
+        self._visible_order = {}
+        self._visible_group = None
         self._busy,self._closed,self._generation=False,False,0
+        self._quiet=False
         self._dialog_open=self._foreground_busy=self._prepare_pending=False
         self._status,self._error="Choose an experiment folder.",""
         self._cancel=None;self._future=None
@@ -273,12 +421,14 @@ class SourceCatalogBridge(QObject):
         self._completed.connect(self._finish)
         self._previewed.connect(self._preview)
         self._watch_checked.connect(self._finish_watch_check)
+        self._trusted.connect(self._trust)
         self._watcher=QFileSystemWatcher(self)
         self._watch_timer=QTimer(self);self._watch_timer.setSingleShot(True);self._watch_timer.setInterval(350)
         self._watch_timer.timeout.connect(self._watch_refresh)
         self._watcher.directoryChanged.connect(self._directory_changed)
         self._refresh_pending=self._watch_active=self._watch_probe_running=False
         self._watch_serial=0;self._watch_cancel=None
+        self._check_requested=False
         self._watch_signature=None
         self._watch_candidate=None;self._watch_candidate_since=0.
         self._watch_settle_ms=3000
@@ -291,13 +441,24 @@ class SourceCatalogBridge(QObject):
     def filesModel(self):return self._files
     @Property(QObject,constant=True)
     def chosenModel(self):return self._chosen
+    def _quiet_active(self):
+        """A validated list is being rechecked because known files changed.
+
+        The same files and groups remain listed, so the picker stays usable
+        instead of blocking on a live acquisition every time it is reopened.
+        """
+        return self._quiet and self._busy
+
     @Property("QVariantMap",notify=snapshotChanged)
     def snapshot(self):
+        quiet=self._quiet_active();busy=self._busy and not quiet;validated=self._catalog_validated or quiet
         return dict(workflow=self._workflow,folder=self._folder,query=self._query,type=self._type,megasweepType=self._megasweep_type,megasweepScope=self._megasweep_scope,megasweepMode=self._megasweep_mode,experimentRoot=self._megasweep_experiment,scanFolder=self._active_scan_scope()[1],statusFilter=self._status_filter,
             savedOnly=self._saved_only,includeAll=self._include_all,includeBackgrounds=self._include_backgrounds,onlyNew=self._only_new,
-            selected=list(self._selected),compareStatus=self._compare_status,selectedGroup=self._selected_group,focused=self._focused,reopenPositionPending=self._reopen_group_pending,busy=self._busy,status=self._status,error=self._error,
-            counts=dict(self._counts),canAccept=bool(self._selected) and (self._catalog_validated or set(self._selected)<=self._explicit_selected),
-            canAddGroup=not self._busy and self._catalog_validated,detail=self._lookup.get(self._focused,{}).get("detail",""))
+            selected=list(self._selected),compareStatus=self._compare_status,selectedGroup=self._selected_group,focused=self._focused,reopenPositionPending=self._reopen_group_pending,busy=busy,status=self._status,error=self._error,
+            counts=dict(self._counts),canAccept=bool(self._selected) and (validated or set(self._selected)<=self._explicit_selected),
+            canAddGroup=not busy and validated,
+            # Repeats are matched on inspected grids, which a stored list lacks.
+            canAddRepeats=not busy and validated and bool(self._catalog["sources"]),detail=self._lookup.get(self._focused,{}).get("detail",""))
 
     @Slot(str,str,"QVariantList",bool)
     def open(self,workflow,folder,selected,saved_only=False):
@@ -314,8 +475,7 @@ class SourceCatalogBridge(QObject):
                 return
             if self._catalog_validated:
                 self._sync_watches()
-                if not self._watch_probe_running and not self._watch_timer.isActive():
-                    self._watch_timer.start(0)
+                self._check_on_open()
             else:self.refresh()
 
     def _active_scan_scope(self):
@@ -351,9 +511,9 @@ class SourceCatalogBridge(QObject):
         if changed and (self._workflow,self._folder)==("megasweep",folder):
             self._reset_megasweep_scope()
         self.open("megasweep",folder,selected,False)
-        if selected:
-            self._focused=str(Path(selected[-1]).resolve())
-            self._refresh_models()
+        if self._selected and self._focused != self._selected[-1]:
+            self._focused = self._selected[-1]
+            self._refresh_selection()
 
     def _reset_megasweep_scope(self):
         self._prepare_timer.stop();self._prepare_pending=False
@@ -406,16 +566,21 @@ class SourceCatalogBridge(QObject):
         if changed or bool(saved_only)!=self._saved_only:
             self._focused="";self._selected_group=""
         self._workflow,self._folder,self._saved_only=workflow,folder,bool(saved_only)
-        self._selected=[str(Path(path).resolve()) for path in selected]
+        loaded = self._loaded_positions.get((workflow, folder, bool(saved_only))) if restore_position else None
+        # Reopening the exact successful selection uses its canonical paths.
+        # The loader still revalidates inputs when the user accepts the draft.
+        selected = tuple(selected)
+        if loaded is not None and selected == loaded[0]:
+            self._selected = list(loaded[0])
+        else:
+            self._selected=[str(Path(path).resolve()) for path in selected]
         self._explicit_selected=set(self._selected)
         # Incoming sources are a fallback until a successful load is recorded.
         # Clear, canceled drafts and failed selections cannot replace that load.
         if self._selected and self._focused not in self._selected:self._focused=self._selected[-1]
-        if restore_position:
-            loaded=self._loaded_positions.get((workflow,folder,bool(saved_only)))
-            if loaded is not None:
-                self._focused=loaded[1]
-                self._selected_group=""
+        if loaded is not None:
+            self._focused=loaded[1]
+            self._selected_group=""
         self._reopen_group_pending=bool(restore_position and workflow=="drr" and not saved_only and self._focused)
         if changed:
             self._prepare_timer.stop();self._prepare_pending=False
@@ -452,8 +617,26 @@ class SourceCatalogBridge(QObject):
     def _scan_catalog(self,folder,workflow,**options):
         return scan_catalog(folder,workflow,**options)
 
-    def _source_inventory(self,folder,workflow,include_all=False):
-        return _catalog_inventory(folder,workflow,include_all)
+    def _scan_options(self):
+        return dict(compare_options=self._compare_options) if self._workflow=="cmp" else {}
+
+    def _source_inventory(self,folder,workflow,include_all=False,*,publish_initial=None):
+        return _catalog_inventory(folder,workflow,include_all,publish_initial=publish_initial)
+
+    def _scan_inventory(self, folder, workflow, include_all, publish_initial, *, previous=None):
+        """Return the watch signature and any metadata reusable by this scan."""
+        inventory = self._source_inventory(folder,workflow,include_all,
+            publish_initial=None if previous else publish_initial)
+        if workflow == "drr":
+            if previous and publish_initial:
+                update = _drr_membership_preview(folder, previous, inventory)
+                if update is not None:
+                    publish_initial(update)
+            # Windows worker startup costs more than serial validation for
+            # typical detector folders. Avoid even the pool's extra stat pass.
+            csv_bytes = sum(size for name, size, _ in inventory if name.lower().endswith(".csv"))
+            return inventory, dict(parallel_inspection=csv_bytes >= 128 * 1024**2)
+        return inventory, {}
 
     def _display_cache(self,folder,workflow,include_all,cache_path):
         from core.source_catalog_cache import SourceCatalogCache
@@ -475,9 +658,12 @@ class SourceCatalogBridge(QObject):
 
     @Slot()
     @Slot(bool)
-    def refresh(self,force=False):
+    def refresh(self,force=False,*,quiet=False):
         if self._closed:return
         from hashlib import sha256
+        # A quiet recheck may itself be replaced; its list is still the last
+        # validated one.
+        validated=self._catalog_validated or self._quiet_active()
         if self._cancel:self._cancel.cancel()
         cancellation=self._cancel=_CatalogCancellation()
         if self._foreground_busy:cancellation.pause()
@@ -488,15 +674,27 @@ class SourceCatalogBridge(QObject):
         self._watch_candidate=None;self._watch_candidate_since=0.
         active=self._active_scan_scope()
         workflow,folder,include_all=active[:3]
+        same_scope = self._scan_scope == active
         self._scan_scope=active
         from PySide6.QtCore import QSettings,QStandardPaths
         base=Path(self.settings.fileName()).parent if self.settings.format()==QSettings.IniFormat else Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
         cache_base=base/"quick-source-catalog"
         if workflow=="megasweep":cache_base=cache_base/("megasweep-"+sha256(repr(active).encode()).hexdigest())
         cache=cache_base/(sha256(folder.casefold().encode()).hexdigest()+".json")
-        self._preserve_catalog=self._catalog_validated
-        self._busy=True;self._catalog_validated=False;self._error="";self._status="Inspecting sources and saved processing history…";self.snapshotChanged.emit()
-        extra=dict(compare_options=self._compare_options) if workflow=="cmp" else {}
+        self._preserve_catalog=validated
+        self._quiet=bool(quiet and not force and validated and same_scope and workflow in {"drr","pl"})
+        cold = not self._catalog["files"]
+        previous = ((self._catalog, self._watch_signature) if self._preserve_catalog and
+                    same_scope and workflow == "drr" and self._watch_signature is not None else None)
+        self._busy=True;self._catalog_validated=False;self._error=""
+        if not self._quiet:
+            self._status=("Source inventory is available; checking acquisition grids and processing history…"
+                          if self._preserve_catalog else "Inspecting sources and saved processing history…")
+        self.snapshotChanged.emit()
+        extra=self._scan_options()
+        preserve=self._preserve_catalog
+        trust_scope=self._trust_stored_list and workflow in {"drr","pl"}
+        trust=trust_scope and not force
         def run():
             start=perf_counter()
             inventory=None
@@ -506,18 +704,39 @@ class SourceCatalogBridge(QObject):
                 with load_scope(cancellation):
                     check_load_checkpoint()
                     display_cache=self._display_cache(folder,workflow,include_all,cache)
-                    cached=self._display_snapshot(display_cache.read())
+                    stored=display_cache.read_with_inventory() if cold else None
+                    cached=self._display_snapshot(stored[1]) if stored is not None else None
                     if cached is not None:preview(cached)
                     # Capture the pre-scan signature after the optimistic list
                     # was published. A change during inspection must still be
                     # found by the post-scan watch probe.
-                    inventory=self._source_inventory(folder,workflow,include_all)
+                    initial = preview if previous or cold and not (cached and cached["files"]) else None
+                    inventory, inputs=self._scan_inventory(folder,workflow,include_all,initial,previous=previous)
                     check_load_checkpoint()
+                    if (cached is not None and cached["files"] and stored[0] and trust
+                            and [row[0] for row in stored[0]]==[row[0] for row in inventory]):
+                        # The folder holds exactly the files this list was
+                        # checked for, so it is usable while they are rechecked.
+                        if not self._closed and generation==self._generation:self._trusted.emit(generation,cached)
+                if workflow=="drr" and (preserve or cached is not None and cached["files"]):
+                    # The picker keeps the list it shows until the checked one
+                    # arrives; do not rebuild the previous session's copy.
+                    inputs=dict(inputs,preview_history=False)
+                # The first DRR list already includes browsable groups. Avoid a
+                # second preview that opens every header before full inspection.
+                inventory_preview = None if workflow == "drr" and initial else preview
                 result=self._scan_catalog(folder,workflow,include_all=include_all,cache_path=cache,cancellation=cancellation,force=bool(force),
-                    publish_cached=preview,publish_inventory=preview,**extra)
+                    publish_cached=preview,publish_inventory=inventory_preview,**extra,**inputs)
                 cancellation.checkpoint()
                 snapshot=self._display_snapshot(result)
-                if snapshot is not None:display_cache.refresh(lambda:snapshot,force=True)
+                # Remember which files the list describes; a later session
+                # may show it at once if the same files are still there.
+                if snapshot is not None:display_cache.store(inventory if trust_scope else [],snapshot)
+                # Collect parent directories once on the worker. A warm reopen
+                # only needs to check those directories, not every source.
+                directories = {dirname(row["id"]) for row in result["files"]}
+                directories.update(result.get("watch_dirs", ()))
+                result = dict(result, watch_dirs=directories)
                 error=""
             except Exception as failure:result,error=None,"" if cancellation.cancelled else str(failure)
             if not self._closed and generation==self._generation:
@@ -527,15 +746,31 @@ class SourceCatalogBridge(QObject):
     @Slot(int,object)
     def _preview(self,generation,result):
         if self._closed or generation!=self._generation or not self._busy:return
-        self._status="Source inventory is available; checking acquisition grids and processing history…"
+        if result.get("membership_preview"):
+            self._catalog=result
+            self._refresh_models()
+            return
+        if result.get("provisional") and self._catalog["files"]:return
+        if not self._quiet:self._status="Source inventory is available; checking acquisition grids and processing history…"
         # A saved-results-only or filename-only preview is useful on a cold
         # open. It must not replace a validated list during a warm refresh.
         saved_preview=result["files"] and all(row["saved"] for row in result["files"])
         have_raw=any(not row["saved"] for row in self._catalog["files"])
-        if self._preserve_catalog or saved_preview and have_raw:self.snapshotChanged.emit()
+        if saved_preview and have_raw and self._catalog.get("provisional"):
+            # Saved results may arrive between the filename and grouped previews.
+            self._catalog = dict(self._catalog, files=[*self._catalog["files"], *result["files"]])
+            self._refresh_models()
+        elif self._preserve_catalog or saved_preview and have_raw:self.snapshotChanged.emit()
         else:
             self._catalog=result;self._catalog_validated=False
             self._refresh_models()
+
+    @Slot(int,object)
+    def _trust(self,generation,listed):
+        if self._closed or generation!=self._generation or not self._busy or self._catalog is not listed:return
+        self._quiet=self._preserve_catalog=True
+        self._status=f"{len(listed['files'])} files · {len(listed['groups'])} acquisition groups"
+        self._refresh_models()
 
     @Slot(str)
     def refreshFolder(self,folder):
@@ -544,7 +779,7 @@ class SourceCatalogBridge(QObject):
     @Slot(int,object,str,float,object)
     def _finish(self,generation,result,error,elapsed,inventory):
         if self._closed or generation!=self._generation:return
-        self._busy=False;self._error=error
+        self._busy=self._quiet=False;self._error=error
         if result is not None:self._catalog=result;self._catalog_validated=True;self._watch_signature=inventory
         if result is not None:self._sync_watches()
         self._status=error or f"{len(self._catalog['files'])} files · {len(self._catalog['groups'])} {'measurement' if self._workflow=='cmp' else 'acquisition'} groups"
@@ -560,13 +795,15 @@ class SourceCatalogBridge(QObject):
         if not self._watch_active:return
         # Watch only the active experiment and discovered source directories.
         root=Path(self._active_scan_scope()[1])
-        paths={str(root),*(str(Path(row["id"]).parent) for row in self._catalog["files"]),*self._catalog.get("watch_dirs",[])}
+        paths={str(root),*self._catalog.get("watch_dirs",())}
         if self._workflow!="megasweep":
-            paths.update(str(path) for path in (root/"Initial Data",root/"Initial Data"/"REF",root/"Processed Data",root/"Processed Data"/self._workflow.upper()) if path.is_dir())
-        wanted={path for path in paths if Path(path).is_dir()}
+            paths.update(str(path) for path in (root/"Initial Data",root/"Initial Data"/"REF",root/"Processed Data",root/"Processed Data"/self._workflow.upper()))
+        # QFileSystemWatcher drops removed directories. Only stat new watch
+        # targets here, so reopening doesn't visit every acquisition directory.
         current=set(self._watcher.directories())
-        if current-wanted:self._watcher.removePaths(list(current-wanted))
-        if wanted-current:self._watcher.addPaths(list(wanted-current))
+        if current-paths:self._watcher.removePaths(list(current-paths))
+        added = [path for path in paths-current if Path(path).is_dir()]
+        if added:self._watcher.addPaths(added)
 
     def _stop_watches(self):
         self._watch_active=self._refresh_pending=False
@@ -577,12 +814,24 @@ class SourceCatalogBridge(QObject):
 
     def _cancel_watch_check(self):
         self._watch_serial+=1
+        self._check_requested=False
         if self._watch_cancel:self._watch_cancel.cancel()
         self._watch_cancel=None;self._watch_probe_running=False
 
     @Slot(str)
     def _directory_changed(self,path):
-        if self._watch_active and not self._closed:self._watch_timer.start(350)
+        if self._watch_active and not self._closed:
+            if self._check_requested:
+                # An event received during the probe may be newer than its
+                # directory snapshot. Recheck after it returns.
+                if self._watch_probe_running:self._refresh_pending=True
+            else:self._watch_timer.start(350)
+
+    def _check_on_open(self):
+        """Check now, even if a delayed post-scan or acquisition check is queued."""
+        if self._watch_probe_running:self._cancel_watch_check()
+        self._check_requested=True
+        self._watch_timer.start(0)
 
     def _watch_refresh(self):
         if self._closed or not self._watch_active:return
@@ -607,12 +856,22 @@ class SourceCatalogBridge(QObject):
     def _finish_watch_check(self,serial,inventory):
         if self._closed or not self._watch_active or serial!=self._watch_serial:return
         self._watch_probe_running=False;self._watch_cancel=None
+        explicit,self._check_requested=self._check_requested,False
         pending,self._refresh_pending=self._refresh_pending,False
         if inventory is None or inventory==self._watch_signature:
             # A failed probe is not evidence of changed sources. Do not create
             # a scan -> failed post-scan probe -> scan feedback loop.
             self._watch_candidate=None;self._watch_candidate_since=0.
             if pending:self._watch_timer.start(350)
+            return
+        # The quiet period protects continuous writes to an existing sweep.
+        # New/removed files and explicit reopens can be inspected immediately.
+        membership=(self._watch_signature is None or len(inventory)!=len(self._watch_signature)
+                    or any(a[0]!=b[0] for a,b in zip(inventory,self._watch_signature)))
+        if explicit or membership:
+            # Rewritten or growing files keep their rows; recheck them without
+            # blocking the list that is already shown.
+            self.refresh(quiet=not membership)
             return
         now=perf_counter()
         if inventory!=self._watch_candidate:
@@ -623,52 +882,104 @@ class SourceCatalogBridge(QObject):
             # list usable until the inventory settles, using metadata probes
             # only; a manual Refresh still inspects immediately.
             self._watch_timer.start(max(1,int(remaining)+1))
-        else:self.refresh()
+        else:self.refresh(quiet=True)
+
+    def _pinned_file(self, row):
+        # Compare and Megasweep keep explicitly selected files visible even
+        # outside the current type. Only those exceptions affect filtering.
+        if self._workflow == "megasweep":
+            return self._megasweep_type != "All" and row["kind"] not in {self._megasweep_type, "CSV"}
+        if self._workflow == "cmp":
+            return (self._compare_options or _COMPARE_DEFAULTS)["sourceFilter"] != "all" and row["kind"] != "PL"
+        return False
 
     def _refresh_models(self):
         if self._indexed_catalog is not self._catalog:
+            if (self._workflow == "drr" and self._selected_group.startswith("preview|")
+                    and not self._catalog.get("provisional")):
+                # Never transfer a group choice across a grid split or merge.
+                old = next((row for row in self._groups.rows if row["id"] == self._selected_group), None)
+                members = set(old["members"]) if old else set()
+                self._selected_group = next((row["id"] for row in self._catalog["groups"]
+                    if len(row["members"]) == len(members) and members == set(row["members"])), "")
             self._indexed_catalog=self._catalog
+            self._file_filter = None
             self._lookup={row["id"]:row for row in self._catalog["files"]}
             self._counts={status:sum(row["status"]==status for row in self._catalog["files"] if not row["saved"]) for status in ("new","processed","unknown")}
         terms=self._query.casefold().replace("−","-").split()
+        pinned = frozenset(path for path in self._selected if path in self._lookup and self._pinned_file(self._lookup[path]))
+        filters = (self._workflow, self._saved_only, tuple(terms), self._include_backgrounds, self._only_new,
+                   self._type, self._status_filter, self._megasweep_type, self._compare_status,
+                   (self._compare_options or _COMPARE_DEFAULTS)["sourceFilter"], pinned)
+        if self._file_filter == filters:
+            self._show_filtered_files()
+            return
         groups=[]
-        visible_ids=set()
+        visible_ids={}
         for row in self._catalog["files"]:
             if row["saved"]!=self._saved_only:continue
-            if any(term not in (row["source"]+" "+row["detail"]).casefold().replace("−","-") for term in terms):continue
+            if terms:
+                searchable = (row["source"]+" "+row["detail"]).casefold().replace("−","-")
+                if any(term not in searchable for term in terms):continue
             if not self._saved_only:
                 if self._workflow in {"pl","shg"}:
                     if self._workflow=="pl" and self._type!="All" and row["kind"]!=self._type:continue
                     if self._status_filter!="all" and row["status"]!={"unprocessed":"new"}.get(self._status_filter,self._status_filter):continue
-                elif self._workflow=="megasweep":
-                    if self._megasweep_type!="All" and row["kind"] not in {self._megasweep_type,"CSV"} and row["id"] not in self._selected:continue
-                elif self._workflow=="cmp":
-                    if (self._compare_options or _COMPARE_DEFAULTS)["sourceFilter"]!="all" and row["kind"]!="PL" and row["id"] not in self._selected:continue
-                    if self._compare_status!="all" and row["status"]!=self._compare_status:continue
+                elif self._workflow in {"megasweep", "cmp"}:
+                    if self._pinned_file(row) and row["id"] not in pinned:continue
+                    if self._workflow=="cmp" and self._compare_status!="all" and row["status"]!=self._compare_status:continue
                 elif self._workflow=="drr":
                     if row["background"] and not self._include_backgrounds:continue
-                    if self._only_new and row["status"]!="new":continue
-            visible_ids.add(row["id"])
+                    if self._only_new and row["status"] not in {"new","checking"}:continue
+            visible_ids[row["id"]] = len(visible_ids)
         for group in self._catalog["groups"]:
             if any(path in visible_ids for path in group["members"]):groups.append(group)
+        self._groups.replace(groups)
+        self._file_filter = filters
+        self._visible_order = visible_ids
+        self._visible_group = None
+        self._show_filtered_files()
+
+    def _show_filtered_files(self):
         if self._reopen_group_pending:
-            target=next((group for group in groups if self._focused in group["members"] and self._focused in visible_ids),None)
+            target=next((group for group in self._groups.rows if self._focused in group["members"] and self._focused in self._visible_order),None)
             if target is not None:
                 self._selected_group=target["id"];self._reopen_group_pending=False
-            elif self._catalog_validated:self._reopen_group_pending=False
-        self._groups.replace(groups)
-        active=next((group for group in groups if group["id"]==self._selected_group),None)
-        members=set(active["members"]) if active and not self._saved_only else None
+            elif self._catalog_validated or self._quiet_active():self._reopen_group_pending=False
+        index = -1 if self._saved_only else self._groups.indexOfId(self._selected_group)
+        if self._visible_group == index:
+            self._refresh_selection()
+            return
+        self._visible_group = index
+        paths = self._visible_order
+        if index >= 0:
+            # Acquisition order can differ from the file list's sort order.
+            members = self._groups.rows[index]["members"]
+            paths = sorted(self._visible_order.keys() & members, key=self._visible_order.get)
+        self._show_files(self._lookup[path] for path in paths)
+
+    def _show_files(self, rows):
         selected=set(self._selected)
-        self._files.replace([{**row,"selected":row["id"] in selected,"focused":row["id"]==self._focused} for row in self._catalog["files"]
-            if row["id"] in visible_ids and (members is None or row["id"] in members)])
+        self._files.replace([{**row,"selected":row["id"] in selected,"focused":row["id"]==self._focused} for row in rows])
         self._refresh_selection()
 
+    def _chosen_paths(self):
+        return self._selected
+
     def _refresh_selection(self):
-        selected=set(self._selected)
-        self._files.replace([row if (row["selected"]==(row["id"] in selected) and row["focused"]==(row["id"]==self._focused))
-            else {**row,"selected":row["id"] in selected,"focused":row["id"]==self._focused} for row in self._files.rows])
-        self._chosen.replace([{**self._lookup.get(path,dict(id=path,name=Path(path).name,source=path,status="external",detail="Selected external file")),"selected":True} for path in self._selected])
+        selected = set(self._selected)
+        changed = self._marked_paths ^ selected
+        if self._marked_focus != self._focused:
+            changed.update((self._marked_focus, self._focused))
+        self._marked_paths, self._marked_focus = selected, self._focused
+        self._files.update_marks(changed, selected, self._focused)
+        chosen = []
+        for path in self._chosen_paths():
+            row = self._lookup.get(path)
+            if row is None:
+                row = dict(id=path, name=Path(path).name, source=path, status="external", detail="Selected external file")
+            chosen.append(dict(row, selected=True))
+        self._chosen.replace_chosen(chosen)
         self.snapshotChanged.emit()
 
     @Slot(str,"QVariant")
@@ -689,7 +1000,9 @@ class SourceCatalogBridge(QObject):
             if self._workflow=="cmp":
                 # A coherent group is the unit Compare loads: choosing it
                 # replaces the draft with exactly its channel files.
-                group=next((group for group in self._catalog["groups"] if group["id"]==self._selected_group),None)
+                index = self._groups.indexOfId(self._selected_group)
+                group = self._groups.rows[index] if index >= 0 else next(
+                    (group for group in self._catalog["groups"] if group["id"] == self._selected_group), None)
                 if group:
                     self._selected=list(group["members"])
                     if self._focused not in self._selected:self._focused=self._selected[0] if self._selected else ""
@@ -745,10 +1058,12 @@ class SourceCatalogBridge(QObject):
                 self._selected=list(dict.fromkeys([*self._selected,*group["members"]]))
                 if group["members"] and self._focused not in group["members"]:self._focused=group["members"][0]
         elif action=="compatible" and self._selected:
-            if not self.snapshot["canAddGroup"]:return
+            if not self.snapshot["canAddRepeats"]:return
             from core.drr_sources import compatible_drr_repeats
             root=Path(self._folder)
-            source=next((source.source for source in self._catalog["sources"] if str((root/source.source).resolve())==self._selected[0]),"")
+            source = self._lookup.get(self._selected[0], {}).get("source")
+            if source is None:  # External selections can use a directory alias.
+                source=next((source.source for source in self._catalog["sources"] if str((root/source.source).resolve())==self._selected[0]),"")
             self._selected=list(dict.fromkeys([*self._selected,*(str((root/path).resolve()) for path in compatible_drr_repeats(self._catalog["sources"],source))]))
         elif action=="accept":
             if self.snapshot["canAccept"]:

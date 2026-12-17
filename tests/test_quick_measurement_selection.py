@@ -200,6 +200,38 @@ def _run_isolated():
             added.unlink()
             self.assertEqual({row["id"] for row in self.scan()["files"]}, {str(regular)})
 
+        def test_filename_groups_precede_header_reads_and_never_certify_grid_splits(self):
+            first, other = self.csv(), self.csv("sample_730nmc_TG_rep02.csv")
+            other.write_text("Vbg,Vtg,730,731\n0,0,1,2\n1,3,3,4\n", encoding="utf-8")
+            bridge = self.bridge()
+            entered, release = Event(), Event()
+            original = bridge._scan_catalog
+            def blocked(*args, **options):
+                entered.set()
+                if not release.wait(15):
+                    raise AssertionError("Scan was not released")
+                return original(*args, **options)
+            with patch.object(bridge, "_scan_catalog", side_effect=blocked) as scan:
+                try:
+                    bridge.open("drr", str(self.root), [], False)
+                    self.wait(lambda: entered.is_set() and bridge.groupsModel.rowCount())
+                    group, = bridge.groupsModel.rows
+                    self.assertEqual(group["status"], "checking")
+                    self.assertEqual(set(group["members"]), {str(first), str(other)})
+                    self.assertFalse(scan.call_args.kwargs["parallel_inspection"])
+                    self.assertIsNone(scan.call_args.kwargs["publish_inventory"])
+                    bridge.setParameter("selectedGroup", group["id"])
+                    bridge.invoke("add-group")
+                    self.assertFalse(bridge.snapshot["selected"])
+                    bridge.selectFile(str(first), True)
+                    self.assertTrue(bridge.snapshot["canAccept"])
+                finally:
+                    release.set()
+                    self.wait(lambda: not bridge.snapshot["busy"])
+            self.assertEqual(bridge.groupsModel.rowCount(), 2)
+            self.assertEqual(bridge.snapshot["selectedGroup"], "")
+            self.assertEqual(bridge.snapshot["selected"], [str(first)])
+
         def test_inventory_is_visible_before_inspection_and_external_choice_can_finish(self):
             self.csv()
             external = self.csv("outside.csv", folder=self.base / "external")
@@ -327,6 +359,20 @@ def _run_isolated():
             bridge._catalog["files"] = NoIteration(bridge._catalog["files"])
             self.assertEqual(bridge.snapshot["counts"]["new"], 206)
             self.assertEqual(bridge.snapshot["selected"], [str(paths[0])])
+            # A click must not inspect unrelated visible rows, even to compute
+            # a diff that ultimately sends only one dataChanged notification.
+            bridge.filesModel.rows = NoIteration(bridge.filesModel.rows)
+            bridge.selectFile(str(paths[1]), True)
+            bridge.selectFile(str(paths[0]), False)
+            for path, marked in ((paths[0], False), (paths[1], True)):
+                row = bridge.filesModel.rows[bridge.filesModel.indexOfId(str(path))]
+                self.assertEqual((row["selected"], row["focused"]), (marked, marked))
+            self.assertEqual(bridge.chosenModel.indexOfId(str(paths[1])), 0)
+            self.assertEqual(bridge.chosenModel.indexOfId(str(paths[0])), -1)
+            bridge.filesModel.rows = bridge.filesModel.rows[:]
+            group = next(group for group in bridge.groupsModel.rows if str(paths[1]) in group["members"])
+            bridge.setParameter("selectedGroup", group["id"])
+            self.assertEqual({row["id"] for row in bridge.filesModel.rows}, set(group["members"]))
 
         def test_failed_inspection_does_not_certify_preview_groups(self):
             path = self.csv()

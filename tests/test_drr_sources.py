@@ -32,6 +32,39 @@ from core.load_cancellation import LoadCancellation, LoadCancelled, load_scope
 
 
 class DrrSourceCatalogTests(unittest.TestCase):
+    def test_full_inspection_checks_plain_and_quoted_spectra_in_every_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for delimiter in (",", "\t", ";"):
+                with self.subTest(delimiter=delimiter):
+                    path = Path(tmp) / "sweep.csv"
+                    rows = [
+                        ("Vbg", "Vbias_unused", "700", "701"),
+                        ("0", "", "1.23e+23", "-2.34e+45"),
+                        ("1", "", "9.12e+67", "-8.90e+99"),
+                        ("2", "", '" 6.\n"', " 7_000 "),
+                        ("3", "", ".5", "1e-300"),
+                        ("4", "", "5", "6", "ignored trailing field"),
+                    ]
+                    path.write_text("\n".join(delimiter.join(row) for row in rows), encoding="utf-8")
+                    complete = inspect_csv_gate_profile(path, max_rows=None)
+                    self.assertTrue(complete.grid_complete)
+                    self.assertEqual(complete.gate_grid, ((0.,), (1.,), (2.,), (3.,), (4.,)))
+                    self.assertEqual(complete.gate_labels, ("Vbg",))
+                    self.assertEqual(complete.spectral_grid, (700., 701.))
+
+                    malformed = [
+                        ("5", "", "7e309", "8"),
+                        ("6", "", "9", "nan"),
+                        ("7", "", "10"),
+                        ("8", "", "11", '"bad"'),
+                    ]
+                    with path.open("a", encoding="utf-8") as handle:
+                        handle.write("\n" + "\n".join(delimiter.join(row) for row in malformed))
+                    incomplete = inspect_csv_gate_profile(path, max_rows=None)
+                    self.assertEqual(incomplete.frame_count, 9)
+                    self.assertEqual(incomplete.gate_grid, complete.gate_grid)
+                    self.assertFalse(incomplete.grid_complete)
+
     @staticmethod
     def _write_drr_csv(
         path: Path,

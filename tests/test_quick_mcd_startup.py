@@ -120,7 +120,7 @@ def _isolated(case):
     if case == "catalog":
         from ui_qt.quick.mcd_workflow import catalog_mcd
         with TemporaryDirectory(prefix="quick-mcd-catalog-") as temporary:
-            root = Path(temporary)
+            root = Path(temporary) / "experiment"
             (root / "McD/nested").mkdir(parents=True)
             for name in ("new.csv", "nested/processed.csv"):
                 # Cataloging must use names and metadata, not parse sweep data.
@@ -147,6 +147,53 @@ def _isolated(case):
             rows = {row["name"]: row for row in catalog_mcd(str(root), history_roots=(str(custom),))}
             assert rows["McD/new.csv"]["status"] == "processed", rows
             assert rows["McD/new.csv"]["processedAt"] == "2026-10-24T13:00:00+00:00"
+
+            from unittest.mock import patch
+            from core import mcd_catalog, mcd_center_history
+
+            nested_history = root / "McD/nested/Processed Data/MCD"
+            nested_history.mkdir(parents=True)
+            for name in ("McD/first/repeat.csv", "McD/second/repeat.csv"):
+                path = root / name
+                path.parent.mkdir()
+                path.touch()
+            stage = custom / ".staging-interrupted"
+            stage.mkdir()
+            borrowed = root / "borrowed" / "new.csv"
+            borrowed.parent.mkdir()
+            borrowed.touch()
+            external = root.parent / "external.csv"
+            external.touch()
+            stamp = "2026-10-25T00:00:00+00:00"
+            for directory, filename, source, window in (
+                (destination, "ambiguous", {"source_file": "repeat.csv"}, True),
+                (custom, "unique", {"source_file": "new.csv"}, True),
+                (custom, "external", {"source_relative_path": external.resolve().as_posix()}, True),
+                (custom, "exact", {"source_relative_path": "McD/second/repeat.csv"}, True),
+                (custom, "invalid", {"source_relative_path": "McD/first/repeat.csv"}, False),
+                (stage, "staging", {"source_relative_path": "McD/first/repeat.csv"}, True),
+                (nested_history, "local", {"source_relative_path": "McD/nested/processed.csv"}, True),
+                (nested_history, "other", {"source_relative_path": "McD/first/repeat.csv"}, True),
+            ):
+                (directory / f"{filename}_MCD_settings.json").write_text(json.dumps({
+                    "workflow": "mcd", "created_utc": stamp, **source,
+                    "mcd_b": {"center_ev": 1.7, "width_mev": 5. if window else 0.},
+                }), encoding="utf-8")
+            with (
+                patch.object(mcd_catalog, "list_mcd_csv_files", wraps=mcd_catalog.list_mcd_csv_files) as list_files,
+                patch.object(mcd_center_history, "_read_history", wraps=mcd_center_history._read_history) as read_json,
+            ):
+                rows = {row["name"]: row for row in catalog_mcd(
+                    str(root), extras=(borrowed, external), history_roots=(str(custom), str(custom)))}
+                list_files.assert_called_once_with(str(root.resolve()))
+                history_files = [call.args[0] for call in read_json.call_args_list]
+                assert len(history_files) == len(set(history_files)) == 9, history_files
+            assert rows["McD/first/repeat.csv"]["status"] == "unknown", rows
+            assert rows["McD/second/repeat.csv"]["processedAt"] == stamp, rows
+            assert rows["McD/nested/processed.csv"]["processedAt"] == stamp, rows
+            assert rows["McD/new.csv"]["processedAt"] == stamp, rows
+            assert rows["borrowed/new.csv"]["status"] == "new", rows
+            assert rows[str(external.resolve())]["processedAt"] == stamp, rows
             legacy = root / "legacy"
             legacy.mkdir()
             (legacy / "sweep2.csv").write_text("not a measurement", encoding="utf-8")

@@ -16,6 +16,7 @@ import numpy as np
 
 from core.load_cancellation import check_load_cancelled
 from core.provenance import _digest_signature, sha256_file
+from core.resolved_paths import resolve_path
 
 
 COMPOSITE_VERSION = 1
@@ -40,7 +41,7 @@ def _header(path):
 
 def is_composite_background(path) -> bool:
     """Read only the header; a broken/missing sidecar does not hide the marker."""
-    path = Path(path).resolve()
+    path = resolve_path(path)
     before = _digest_signature(path)
     with _MARKER_LOCK:
         cached = _MARKER_CACHE.get(path)

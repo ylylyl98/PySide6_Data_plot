@@ -162,6 +162,20 @@ class QuickPresentationTests(unittest.TestCase):
         self.assertEqual(self.bridge._selected_available,hidden_order[1:])
         self.assertEqual(self.bridge.snapshot["selectedAvailableCount"],1999)
 
+    def test_single_and_range_selection_only_visit_the_affected_paths(self):
+        class IndexedRows(list):
+            def __iter__(self):
+                raise AssertionError("Selection walked all available images")
+        model = self.bridge.availableModel
+        model.replace([dict(path=str(index), selected=False, name=str(index)) for index in range(1000)])
+        model.rows = IndexedRows(model.rows)
+        self.bridge.selectAvailableRow(900, 0)
+        self.bridge.selectAvailableRow(898, Qt.ShiftModifier.value)
+        self.assertEqual(self.bridge._selected_available, ["900", "898", "899"])
+        self.bridge.selectAvailableRow(900, Qt.ControlModifier.value)
+        self.assertEqual(self.bridge.snapshot["lastSelectedIndex"], 899)
+        self.assertEqual(self.bridge.snapshot["selectedAvailableCount"], 2)
+
     def test_mcd_summary_reuses_catalog_until_records_or_queue_change(self):
         from core.presentation import PlotImage
         path=self.root/"sample_MCD_Combo_map.png"

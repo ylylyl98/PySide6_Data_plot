@@ -44,6 +44,14 @@ class RejectPlottingImports(importlib.abc.MetaPathFinder):
             raise AssertionError("DRR catalog imported " + fullname)
 
 sys.meta_path.insert(0, RejectPlottingImports())
+from core.drr_inventory import drr_source_paths, is_background_name, detect_pn_role, is_measured_bn_name
+with TemporaryDirectory() as folder:
+    path = Path(folder).resolve() / "sample_Pbackground.csv"
+    path.touch()
+    assert drr_source_paths(folder) == [path]
+    assert is_background_name(path.name) and detect_pn_role(path.name) == "P"
+    assert is_measured_bn_name("sample_BNbackground.csv")
+    assert "numpy" not in sys.modules
 from core.drr_catalog import load_drr_catalog
 from core.drr_sources import DrrSourceCache, group_drr_sources
 from core.source_catalog_cache import _DRR_SNAPSHOTS

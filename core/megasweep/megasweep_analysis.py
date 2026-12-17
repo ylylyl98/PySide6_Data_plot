@@ -31,6 +31,7 @@ from PIL import Image
 from scipy import optimize
 from scipy.signal import find_peaks, savgol_filter, medfilt2d
 
+from core.megasweep import display_axis_name
 from core.spectral_header import parse_spectral_column_name
 
 
@@ -177,12 +178,6 @@ def spectral_axes_match(left, right, atol=1e-3):
 def normalize_axis_name(name):
     """Normalize a column name for axis-role matching."""
     return ''.join(ch for ch in str(name).lower() if ch.isalnum())
-
-
-def display_axis_name(name):
-    """Remove the acquisition setpoint suffix from a displayed coordinate name."""
-    return re.sub(r'(?<=\S)(?:_axis_[ab])?_set(?=\s*(?:\([^()]+\))?\s*$)',
-                  '', str(name), flags=re.IGNORECASE)
 
 
 def find_ibias_column(columns) -> str | None:

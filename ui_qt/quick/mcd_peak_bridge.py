@@ -26,6 +26,15 @@ class McdPeakBridge(McdBridge):
         self._peak_cache={};self._local_cache={};self._peak_cache_key=None;self._result_curves=();self._result_note=""
         self._peak_tables=([],[]);self._peak_history=("new",None);self._manual_peak=None;self._peak_drag=None;self._peak_line_index=[]
         self._peak_table_methods=None;self._peak_table_selection=None
+        self._field_source = None
+        self._field_branch = None
+        self._field_index = ()
+        self._field_branches = ()
+        self._field_labels = None
+        self._field_details = None
+        self._peak_catalog_cache = (None, "", ())
+        self._usable_analyses = None
+        self._has_usable_tracks = False
         self._preferred_peak=None
         super().__init__(settings=settings,parent=parent)
         self._values.update(peakSource="Raw R",trackerMethod="Raw spectrum",peakDisplay="Delta E",resultMode="Valley splitting",mapMode="Raw R",
@@ -57,9 +66,14 @@ class McdPeakBridge(McdBridge):
         return super().adoptProducts(products)
 
     def _peak_catalog(self):
-        method="Raw spectrum" if self._values.get("trackerMethod")=="Local mixed fit" else self._values.get("trackerMethod","Raw spectrum")
-        methods={method:self._locators} if self._values.get("trackerMethod")=="Local mixed fit" else self._methods
-        return workflow.catalog_rows(methods,method,self._branch)
+        tracker = self._values.get("trackerMethod", "Raw spectrum")
+        method = "Raw spectrum" if tracker == "Local mixed fit" else tracker
+        channels = self._locators if tracker == "Local mixed fit" else self._methods.get(method)
+        cached_channels, cached_branch, rows = self._peak_catalog_cache
+        if channels is not cached_channels or self._branch != cached_branch:
+            rows = tuple(workflow.catalog_rows({method: channels}, method, self._branch))
+            self._peak_catalog_cache = (channels, self._branch, rows)
+        return rows
 
     def _key(self):
         return (self._products.signatures,repr(self._products.request.settings),tuple((key,self._values[key]) for key in sorted(_COMPUTE)))
@@ -168,28 +182,35 @@ class McdPeakBridge(McdBridge):
 
     @Property("QVariantMap",notify=McdBridge.snapshotChanged)
     def snapshot(self):
-        return self._peak_snapshot(McdBridge.snapshot.fget(self))
+        return self._peak_snapshot(McdBridge.snapshot.fget(self), include_plot_data=True)
 
     @Property("QVariantMap",notify=McdBridge.snapshotChanged)
     def viewState(self):
         return self._peak_snapshot(McdBridge.viewState.fget(self))
 
-    def _peak_snapshot(self,state):
-        rows=self._peak_catalog();branches=[];fields=[]
-        analyses=self._methods.get(self._values["trackerMethod"],{})
-        usable=False
-        if analyses:
-            from core.mcd_peak_shift import BOUNDARY_UNRELIABLE
-            usable=any(track.quality!=BOUNDARY_UNRELIABLE and any(point.status=="tracked" and point.energy_ev is not None for point in track.points) for analysis in analyses.values() for track in analysis.tracks)
+    @Property("QVariantMap",notify=McdBridge.snapshotChanged)
+    def workspaceState(self):
+        return self._peak_snapshot(McdBridge.workspaceState.fget(self))
+
+    def _peak_snapshot(self, state, *, include_plot_data=False):
+        rows = [dict(row) for row in self._peak_catalog()]
+        analyses = self._methods.get(self._values["trackerMethod"])
+        if analyses is not self._usable_analyses:
+            self._usable_analyses = analyses
+            self._has_usable_tracks = False
+            if analyses:
+                from core.mcd_peak_shift import BOUNDARY_UNRELIABLE
+                self._has_usable_tracks = any(track.quality != BOUNDARY_UNRELIABLE and
+                    any(point.status == "tracked" and point.energy_ev is not None for point in track.points)
+                    for analysis in analyses.values() for track in analysis.tracks)
+        usable = self._has_usable_tracks
         if self._values["trackerMethod"]=="Local mixed fit":
             selected=workflow.track_for(self._methods,"Local mixed fit",self._peak_selected)
             usable=usable and selected is not None and selected.reference_energy_ev is not None
-        if self._products:
-            source=self._products.result;branches=list(dict.fromkeys(map(str,source.pair_labels)))
-            for index in self._field_indices():
-                fields.append(dict(value=int(index),label=f"B+ {source.pair_b_pos[index]:.6g} / B− {source.pair_b_neg[index]:.6g} T"+(" · interpolated" if source.pair_interpolated_pos[index] or source.pair_interpolated_neg[index] else "")))
+        fields = self._field_options(include_interpolated=True) if include_plot_data else []
         state.update(workflow="mcd_peak_shift",title="MCD Peak Shift",peakCandidates=rows,selectedPeak="|".join(map(str,self._peak_selected)) if self._peak_selected else "",
-            peakBranch=self._branch,peakBranches=branches,selectedField=self._peak_field,peakFields=fields,curves=deepcopy(self._result_curves),resultNote=self._result_note,
+            peakBranch=self._branch,peakBranches=list(self._field_branches),selectedField=self._peak_field,peakFields=fields,
+            curves=deepcopy(self._result_curves) if include_plot_data else (),resultNote=self._result_note,
             peakHistory=self._peak_history[0]+(" · "+str(self._peak_history[1])[:16] if self._peak_history[1] else ""),
             peakRows=self._peak_tables[0] if self._sheet=="peak-table" else [],valleyRows=self._peak_tables[1] if self._sheet=="valley-table" else [],
             canExport=self._current() and usable and not self._analysis_busy and not self._busy,
@@ -200,9 +221,36 @@ class McdPeakBridge(McdBridge):
         return state
 
     def _field_indices(self):
-        if not self._products:return ()
-        import numpy as np
-        return np.flatnonzero(np.asarray(self._products.result.pair_labels,str)==self._branch) if self._branch else np.arange(len(self._products.result.pair_b))
+        source = self._products.result if self._products else None
+        if source is not self._field_source:
+            self._field_source = source
+            self._field_branch = None
+            self._field_branches = tuple(dict.fromkeys(map(str, source.pair_labels))) if source is not None else ()
+        if self._branch != self._field_branch:
+            self._field_branch = self._branch
+            self._field_labels = self._field_details = None
+            if source is None:
+                self._field_index = ()
+            else:
+                import numpy as np
+                self._field_index = (np.flatnonzero(np.asarray(source.pair_labels, str) == self._branch)
+                                     if self._branch else np.arange(len(source.pair_b)))
+        return self._field_index
+
+    def _field_options(self, *, include_interpolated=False):
+        indices = self._field_indices()
+        source = self._field_source
+        if self._field_labels is None:
+            self._field_labels = tuple((int(index), f"B+ {source.pair_b_pos[index]:.6g} / B− {source.pair_b_neg[index]:.6g} T")
+                                       for index in indices)
+        labels = self._field_labels
+        if include_interpolated:
+            if self._field_details is None:
+                self._field_details = tuple((index,
+                    label + (" · interpolated" if source.pair_interpolated_pos[index] or source.pair_interpolated_neg[index] else ""))
+                    for index, label in labels)
+            labels = self._field_details
+        return [dict(value=index, label=label) for index, label in labels]
 
     def _set_field(self,field):
         indices=self._field_indices()
@@ -302,9 +350,9 @@ class McdPeakBridge(McdBridge):
         self._message("Exporting the frozen Peak Shift CSV and source metadata…")
         self._start("peak-export",lambda token:workflow.export_peak(products,methods,values,selected,output,ids))
 
-    def _groups(self):
+    def _groups(self, *, candidates=None):
         if "peakSource" not in self._values:return []
-        groups=[row for row in super()._groups() if row["key"] in {"data","pairing","correction"}]
+        groups=[row for row in super()._groups(candidates=()) if row["key"] in {"data","pairing","correction"}]
         values=self._values;enabled=not self._exporting;loaded=self._current()
         def choice(key,label,options=None,value=None):return dict(type="choice",key=key,label=label,value=values.get(key) if value is None else value,options=list(options or _PEAK_CHOICES.get(key,())),enabled=enabled)
         def number(key,label):
@@ -312,17 +360,15 @@ class McdPeakBridge(McdBridge):
             return dict(type="number",key=key,label=label,value=values[key],min=low,max=high,step=step,decimals=decimals,enabled=enabled)
         def flag(key,label):return dict(type="flag",key=key,label=label,value=values[key],enabled=enabled)
         def action(key,label):return dict(type="action",key=key,label=label,enabled=enabled and loaded)
-        rows=self._peak_catalog();fields=[]
+        rows = self._peak_catalog()
         analysis=self._methods.get(values["trackerMethod"],{}).get("pos")
         if analysis:
             from core.mcd_peak_shift import BOUNDARY_UNRELIABLE
         ids=sorted({track.peak_id for track in analysis.tracks if track.feature_kind=="peak" and track.quality!=BOUNDARY_UNRELIABLE}) if analysis else []
         pairs=[dict(value=identifier,label=f"Peak {identifier}") for identifier in ids]
-        if self._products:
-            source=self._products.result
-            fields=[dict(value=int(index),label=f"B+ {source.pair_b_pos[index]:.6g} / B− {source.pair_b_neg[index]:.6g} T") for index in self._field_indices()]
+        fields = self._field_options()
         groups.extend([dict(key="peak-inspect",title="Peak inspection",pinned=True,fields=[choice("peakSource","Reflection source"),choice("trackerMethod","Selected tracker"),
-            choice("peakBranch","Sweep direction",tuple(dict.fromkeys(map(str,self._products.result.pair_labels))) if self._products else (),self._branch),
+            choice("peakBranch","Sweep direction",self._field_branches,self._branch),
             choice("selectedField","Measured field",fields,self._peak_field),action("previous-field","Previous field"),action("next-field","Next field"),
             choice("selectedPeak","Selected feature",[dict(value=row["id"],label=row["label"]) for row in rows],"|".join(map(str,self._peak_selected)) if self._peak_selected else ""),
             action("previous-peak","Previous feature"),action("next-peak","Next feature"),choice("resultMode","Result"),choice("peakDisplay","Single peak display"),action("analyze-peaks","Analyze now")]),

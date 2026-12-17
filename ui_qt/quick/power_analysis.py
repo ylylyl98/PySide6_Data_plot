@@ -82,6 +82,8 @@ class PowerAnalysisMixin:
         self._analysis_cache = OrderedDict()
         self._analysis_status = "Enable intensity and linewidth analysis to fit all measured spectra."
         self._analysis_result_rows = []
+        self._analysis_issues_rows = None
+        self._analysis_issue_count = 0
         self._analysis_results_model = _PeakResultsModel(self)
         self._analysis_selected_channel = None
         self._analysis_selected_rows = {}
@@ -136,13 +138,16 @@ class PowerAnalysisMixin:
     def _analysis_update_table(self):
         self._analysis_results_model.replace(self._analysis_visible_rows() if self._analysis_ready() else [])
 
-    def _analysis_snapshot(self):
+    def _analysis_snapshot(self, *, include_hidden_details=True):
         enabled, ready = self._analysis_enabled(), self._analysis_ready()
-        refit = deepcopy(self._refit_state) if self._refit_state is not None else {}
+        if ready and self._analysis_issues_rows is not self._analysis_result_rows:
+            self._analysis_issues_rows = self._analysis_result_rows
+            self._analysis_issue_count = sum(row["status"] != "ok" for row in self._analysis_result_rows)
+        refit = deepcopy(self._refit_state) if (include_hidden_details or self._stage == "refit") and self._refit_state is not None else {}
         if refit:
             refit["busy"] = "refit" in self._running
             refit["canApply"] = self._refit_trial is not None and self._refit_trial.fitted is not None and "refit" not in self._running
-        law = deepcopy(self._law_state) if self._law_state is not None else {}
+        law = deepcopy(self._law_state) if (include_hidden_details or self._stage == "law") and self._law_state is not None else {}
         if law:
             law["busy"] = "law" in self._running or self._law_timer.isActive()
             law["canApply"] = not law["busy"] and all(not row.get("error") for row in law["rows"] if row["selected"])
@@ -151,7 +156,7 @@ class PowerAnalysisMixin:
             analysisAvailable=bool(self._products) and self._values["mode"] != "vp", fitBusy="fit" in self._running,
             detectBusy="detect" in self._running, analysisDraft=self._analysis_draft,
             analysisIssuesOnly=self._analysis_values["issuesOnly"],
-            analysisIssueCount=sum(row["status"] != "ok" for row in self._analysis_result_rows) if ready else 0,
+            analysisIssueCount=self._analysis_issue_count if ready else 0,
             analysisPickMode=self._analysis_values["pickMode"],
             analysisExportReady=not enabled or ready and not (self._running & {"fit", "detect", "refit", "law"}) and not self._analysis_law_error,
             analysisStatus=self._analysis_status, analysisModel=self._analysis_values["model"],
@@ -159,7 +164,7 @@ class PowerAnalysisMixin:
             analysisAdvanced=self._analysis_values["advanced"],
             analysisSelectedPeak=self._analysis_values["selectedPeak"], peaks=deepcopy(self._peak_rows),
             analysisSelectedChannel=self._analysis_selected_channel or "",
-            peakResults=self._analysis_visible_rows() if ready and self._analysis_values["showResults"] else [],
+            peakResults=self._analysis_visible_rows() if include_hidden_details and ready and self._analysis_values["showResults"] else [],
             peakResultCount=len(self._analysis_result_rows) if ready else 0,
             analysisLawWarning=self._analysis_law_error, refit=refit, law=law)
 
@@ -168,6 +173,7 @@ class PowerAnalysisMixin:
         for kind in ("fit", "detect", "refit", "law"):
             self._cancel(kind)
         self._analysis_request_key = self._analysis_current_key = None
+        self._analysis_issues_rows = None
         self._analysis_results_model.replace([])
         self._refit_trial = None
         self._analysis_drag = None
@@ -377,8 +383,10 @@ class PowerAnalysisMixin:
         while len(self._analysis_cache) > 4:
             self._analysis_cache.popitem(last=False)
         self._analysis_result_rows = self._analysis_table_rows()
-        self._analysis_update_table()
         valid = sum(row["status"] == "ok" for row in self._analysis_result_rows)
+        self._analysis_issues_rows = self._analysis_result_rows
+        self._analysis_issue_count = len(self._analysis_result_rows) - valid
+        self._analysis_update_table()
         self._analysis_status = f"{valid}/{len(self._analysis_result_rows)} peak fits valid. Failed or unresolved fits are omitted from trends."
         if persist:
             self._analysis_save(debounce=False)

@@ -11,7 +11,7 @@ Basic.Popup {
     required property var colors
     property real hostWidth: 900
     property real hostHeight: 700
-    readonly property var state: bridge ? bridge.viewState : ({})
+    readonly property var state: bridge ? bridge.workspaceState : ({})
     readonly property var values: state.values || ({})
     property real manualCenter: values.center || 0
     property real protectionLow: (values.center || 0) - .01

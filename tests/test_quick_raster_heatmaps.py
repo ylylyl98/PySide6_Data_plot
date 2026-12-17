@@ -4,7 +4,9 @@ import unittest
 from unittest.mock import patch
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.colors import LogNorm, Normalize, TwoSlopeNorm
 from matplotlib.figure import Figure
+from matplotlib.image import PcolorImage
 from ui_qt.quick.raster_heatmaps import screen_heatmaps
 
 
@@ -75,6 +77,42 @@ class ScreenHeatmapTests(unittest.TestCase):
         row,col=170,220
         px,py=axis.transData.transform(((x[col]+x[col+1])/2,(y[row]+y[row+1])/2))
         np.testing.assert_allclose(pixels[pixels.shape[0]-1-int(py),int(px)],mesh.to_rgba(values[row,col],bytes=True),atol=1)
+
+    def test_zoomed_screen_draw_maps_only_visible_cells_and_preserves_pixels(self):
+        for reverse in (False, True):
+            for norm in (Normalize(0, 38), LogNorm(1, 38), TwoSlopeNorm(vcenter=15, vmin=0, vmax=38)):
+                with self.subTest(reverse=reverse, norm=type(norm).__name__):
+                    canvas, axis, mesh, x, y, values = self.make(reverse=reverse, masked=True)
+                    mesh.set_norm(norm)
+                    mesh.set_alpha(.63)
+                    axis.set_facecolor("#E5CCB3")
+                    axis.set_xlim(x[160], x[320])
+                    axis.set_ylim(y[210], y[64])
+                    with patch("ui_qt.quick.raster_heatmaps._visible_cell_range",
+                               side_effect=lambda edges, limits: (0, len(edges) - 1)):
+                        with screen_heatmaps(canvas):
+                            canvas.draw()
+                    expected = np.asarray(canvas.buffer_rgba()).copy()
+
+                    with patch("matplotlib.image.PcolorImage", wraps=PcolorImage) as image:
+                        with screen_heatmaps(canvas):
+                            canvas.draw()
+                    self.assertLess(image.call_args.args[3].size, values.size // 4)
+                    np.testing.assert_array_equal(canvas.buffer_rgba(), expected)
+                    np.testing.assert_array_equal(mesh.get_array(), values)
+
+    def test_custom_norm_retains_full_array_when_zoomed(self):
+        class CustomNormalize(Normalize):
+            pass
+
+        canvas, axis, mesh, _, _, values = self.make()
+        mesh.set_norm(CustomNormalize(0, 38))
+        axis.set_xlim(.28, .52)
+        axis.set_ylim(.31, .68)
+        with patch("matplotlib.image.PcolorImage", wraps=PcolorImage) as image:
+            with screen_heatmaps(canvas):
+                canvas.draw()
+        self.assertEqual(image.call_args.args[3].shape, values.shape)
 
     def test_outside_data_is_transparent_over_axes_background(self):
         canvas,axis,mesh,*_=self.make(reverse=True,masked=True)

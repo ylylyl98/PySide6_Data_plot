@@ -118,11 +118,43 @@ Controls.ApplicationWindow {
         for (let workflow of workflows) if (workflow.key === currentWorkflow) return workflow.label
         return currentWorkflow
     }
+    // Keep only the last two control panes. Workspaces still unload on
+    // navigation so hidden plots and modal editors cannot stay attached.
+    property Loader parameterLoader: firstPane
+    component ParameterLoader: Loader {
+        id: pane
+        property string workflow: ""
+        objectName: window.parameterLoader === pane ? "app_parameter_loader" : "app_previous_parameter_loader"
+        anchors.fill: parent
+        visible: window.parameterLoader === pane && status === Loader.Ready
+        enabled: visible
+        function matches(url, owner) {
+            return status === Loader.Ready && workflow === window.currentWorkflow
+                && String(source) === String(url) && item.bridge === owner
+        }
+        function syncState() {
+            // PL and DRR share a bridge. Never send the outgoing controls a
+            // different workflow's schema or subscribe twice to the shell.
+            if (item && workflow === window.state.workflow && "shellState" in item)
+                item.shellState = window.state
+        }
+        onLoaded: syncState()
+    }
+    onStateChanged: if (parameterLoader) parameterLoader.syncState()
     function reloadParameterPage() {
-        let url = appBridge.parameterUrl
-        if (String(url).length > 0) {
-            parameterLoader.setSource(url, {bridge: appBridge.workflowBridge, colors: colors})
-        } else parameterLoader.source = ""
+        let url = appBridge.parameterUrl, owner = appBridge.workflowBridge
+        let current = parameterLoader
+        if (current.matches(url, owner)) return
+        let next = current === firstPane ? secondPane : firstPane
+        // Megasweep owns a reference dialog with an independent lifetime.
+        if (current.workflow === "megasweep") current.source = ""
+        if (!String(url).length) {
+            next.source = ""
+        } else if (!next.matches(url, owner)) {
+            next.workflow = currentWorkflow
+            next.setSource(url, {bridge: owner, colors: colors})
+        } else next.syncState()
+        parameterLoader = next
     }
     function reloadWorkspacePage() {
         let url = appBridge.workspaceUrl
@@ -139,7 +171,8 @@ Controls.ApplicationWindow {
             updateLoader.setSource(Qt.resolvedUrl("UpdateDialog.qml"), {updateBridge: appBridge.updateBridge, colors: colors})
     }
     onColorsChanged: {
-        if (parameterLoader.item) parameterLoader.item.colors = colors
+        if (firstPane.item) firstPane.item.colors = colors
+        if (secondPane.item) secondPane.item.colors = colors
         if (workspaceLoader.item) workspaceLoader.item.colors = colors
         if (backgroundLoader.item) backgroundLoader.item.colors = colors
         if (updateLoader.item) updateLoader.item.colors = colors
@@ -622,12 +655,8 @@ Controls.ApplicationWindow {
                         Basic.SplitView.preferredWidth: 320
                         Basic.SplitView.minimumWidth: 220
                         Basic.SplitView.maximumWidth: Math.max(220, Math.min(520, window.width * 0.6))
-                        Loader {
-                            id: parameterLoader
-                            objectName: "app_parameter_loader"
-                            anchors.fill: parent
-                            visible: status === Loader.Ready
-                        }
+                        ParameterLoader { id: firstPane }
+                        ParameterLoader { id: secondPane }
                         AppParameterPane {
                             objectName: "app_default_parameter_pane"
                             anchors.fill: parent

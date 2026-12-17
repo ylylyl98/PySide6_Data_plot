@@ -4,7 +4,7 @@ import QtQuick
 AppParameterPane {
     id: pane
     objectName: "quick_mcd_parameters"
-    readonly property var state: bridge ? bridge.viewState : ({})
+    readonly property var state: bridge ? bridge.workspaceState : ({})
     groups: state.parameterGroups || []
     message: state.error || ""
     colorRangeController: bridge ? bridge.colorRangeController : null

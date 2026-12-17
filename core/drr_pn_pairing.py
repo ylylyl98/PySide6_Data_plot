@@ -10,9 +10,9 @@ from dataclasses import dataclass, fields
 import hashlib
 import json
 from pathlib import Path
-import re
 from typing import Sequence
 
+from core.drr_inventory import detect_pn_role
 from core.drr_baseline_candidates import (
     DrrAcquisitionConditions, parse_drr_acquisition_conditions, spectral_grids_match,
 )
@@ -22,10 +22,6 @@ from core.drr_sources import (
 from core.load_cancellation import check_load_cancelled
 
 
-_ROLE = re.compile(
-    r"(?<![A-Za-z0-9])(?P<role>[PN])back(?:ground)?\d*(?=$|[_\-\s(\[])",
-    re.IGNORECASE,
-)
 _CONDITIONS = tuple(field.name for field in fields(DrrAcquisitionConditions))
 
 
@@ -70,16 +66,6 @@ class DrrPnPairRecommendation:
     @property
     def requires_review(self) -> bool:
         return bool(self.condition_differences or self.unknown_conditions)
-
-
-def detect_pn_role(filename: str | Path) -> str | None:
-    """Recognize explicit Pback/Pbackground or Nback/Nbackground tokens.
-
-    BNbackground, a position such as p2n1, and ambiguous names containing both
-    role tokens are deliberately not accepted.
-    """
-    roles = {match.group("role").upper() for match in _ROLE.finditer(Path(filename).stem)}
-    return next(iter(roles)) if len(roles) == 1 else None
 
 
 def describe_manual_pair(

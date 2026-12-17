@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import csv
+from itertools import chain
 import re
 from pathlib import Path
 from typing import Dict, List, Sequence
@@ -313,16 +314,23 @@ def _find_table_column(columns: Sequence[str], candidates: Sequence[str]) -> str
 
 
 def _power_table_columns(columns: Sequence[str]) -> tuple[str | None, str | None, list[str]]:
-    cols = [str(column).strip() for column in columns]
+    power_col, stage_col, spectrum_cols = _classified_table_columns(tuple(str(column) for column in columns))
+    return power_col, stage_col, list(spectrum_cols)
+
+
+@lru_cache(maxsize=256)
+def _classified_table_columns(columns: tuple[str, ...]) -> tuple[str | None, str | None, tuple[str, ...]]:
+    # A folder holds many files with one detector header; classify it once.
+    cols = list(columns)
     power_col = _find_table_column(
         cols,
         ["power_uw", "power (uw)", "poweruw", "laser_power_uw", "laserpoweruw", "power"],
     )
     stage_col = _find_table_column(cols, ["stage_pos", "stage position", "stagepos", "stage"])
     spectrum_cols = [
-        column for column in cols if processing_impl._parse_spec_axis_from_colname(column) is not None
+        column for column in cols if processing_impl._parse_spec_axis_from_colname(column.strip()) is not None
     ]
-    return power_col, stage_col, spectrum_cols
+    return power_col, stage_col, tuple(spectrum_cols)
 
 
 def inspect_power_sweep_csv(folder: str, file_name: str) -> bool:
@@ -332,7 +340,7 @@ def inspect_power_sweep_csv(folder: str, file_name: str) -> bool:
         return False
     try:
         stat = path.stat()
-        power_col = _power_header_column(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+        power_col = _power_table_header(str(path.absolute()), stat.st_mtime_ns, stat.st_size).power_column
         # Keep malformed candidates visible in the UI so selecting one produces
         # the loader's actionable missing-spectrum error.
         return power_col is not None
@@ -340,23 +348,55 @@ def inspect_power_sweep_csv(folder: str, file_name: str) -> bool:
         return False
 
 
-@lru_cache(maxsize=512)
-def _power_header_column(path: str, modified: int, size: int) -> str | None:
+@dataclass(frozen=True)
+class _PowerTableHeader:
+    separator: str
+    power_column: str | None
+    spectra_count: int
+    has_provenance: bool
+
+
+@lru_cache(maxsize=2048)
+def _power_table_header(path: str, modified: int, size: int) -> _PowerTableHeader:
     # A header-only pandas frame still constructs thousands of empty Series
     # for wide spectrometer CSVs. Read one CSV record instead.
-    sep = processing_impl._guess_sep_from_first_line(Path(path))
-    with open(path, encoding='utf-8-sig', newline='') as stream:
-        columns = next(csv.reader(stream, delimiter=sep), [])
-    return _find_table_column(columns,
-        ['power_uw', 'power (uw)', 'poweruw', 'laser_power_uw', 'laserpoweruw', 'power'])
+    sep = ','
+    try:
+        with open(path, encoding='utf-8-sig', newline='') as stream:
+            first = next((line for line in stream if line.strip()), '')
+            commas, tabs, semicolons = first.count(','), first.count('\t'), first.count(';')
+            if tabs > max(commas, semicolons):
+                sep = '\t'
+            elif semicolons > max(commas, tabs):
+                sep = ';'
+            columns = next(csv.reader(chain((first,), stream), delimiter=sep, strict=True), [])
+    except csv.Error:
+        columns = []
+    # Preserve pandas' handling of uncommon headers, including duplicate names.
+    if not columns or not all(columns) or len(set(columns)) != len(columns) or any('\0' in value for value in columns):
+        columns = pd.read_csv(path, sep=sep, nrows=0).columns
+    power_col, _, spectra = _power_table_columns(columns)
+    return _PowerTableHeader(sep, power_col, len(spectra), 'source_provenance' in columns)
+
+
+def _read_power_column(path: Path) -> pd.Series:
+    stat = path.stat()
+    name = str(path.absolute())
+    header = _power_table_header(name, stat.st_mtime_ns, stat.st_size)
+    power_col = header.power_column
+    if power_col is None:
+        raise ValueError('missing power column')
+    return pd.read_csv(path, sep=header.separator, usecols=[power_col])[power_col]
 
 
 def get_power_series_sources(folder: str, files: Sequence[str], *,
-                             cached_tables: Dict[str, PowerSeriesSource] | None = None) -> Dict[str, PowerSeriesSource]:
+                             cached_tables: Dict[str, PowerSeriesSource] | None = None,
+                             table_power_values: Dict[str, tuple[float, ...]] | None = None) -> Dict[str, PowerSeriesSource]:
     """Discover table-backed power sweeps first, followed by legacy filename groups."""
     sources: Dict[str, PowerSeriesSource] = {}
     table_files: set[str] = set()
     for file_name in files:
+        check_load_cancelled()
         # The catalog worker supplies only records with a matching source
         # signature. Keep legacy grouping live; only table inspection is reused.
         cached = (cached_tables or {}).get(str(file_name))
@@ -368,14 +408,14 @@ def get_power_series_sources(folder: str, files: Sequence[str], *,
             table_files.add(str(file_name))
             key = power_sweep_source_key(file_name)
             power_values: tuple[float, ...] = ()
+            if table_power_values is not None:
+                table_power_values[key] = ()
             try:
-                path = Path(folder) / file_name
-                sep = processing_impl._guess_sep_from_first_line(path)
-                stat = path.stat()
-                power_col = _power_header_column(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
-                if power_col is not None:
-                    frame = pd.read_csv(path, sep=sep, usecols=[power_col])
-                    power_values = tuple(float(v) for v in pd.to_numeric(frame[power_col], errors="coerce") if np.isfinite(v))
+                measured = _read_power_column(Path(folder) / file_name)
+                power_values = tuple(float(v) for v in pd.to_numeric(measured, errors="coerce") if np.isfinite(v))
+                if table_power_values is not None:
+                    # Group summaries historically use a strict column conversion.
+                    table_power_values[key] = tuple(float(v) for v in measured.to_numpy(float) if np.isfinite(v))
             except (OSError, ValueError, KeyError, TypeError):
                 pass
             sources[key] = PowerSeriesSource(
@@ -437,9 +477,8 @@ def _load_power_sweep_csv_cached(
     file_name: str,
     signature: tuple[int, int],
 ) -> tuple[DataCube, tuple[PowerSweepPoint, ...]]:
-    del signature
     path = Path(folder) / file_name
-    sep = processing_impl._guess_sep_from_first_line(path)
+    sep = _power_table_header(str(path.absolute()), *signature).separator
     frame = pd.read_csv(path, sep=sep)
     frame.columns = [str(column).strip() for column in frame.columns]
     power_col, stage_col, spectrum_cols = _power_table_columns(frame.columns)

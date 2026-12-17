@@ -175,11 +175,11 @@ For a new file with the same filename wavelength center (such as `720nmc`), X ra
 
 1. Explicit **Lock X range across files**.
 2. The target file's own snapshot.
-3. Compatible manual geometry for the same center.
+3. Compatible manual settings and local region edits for the same center.
 4. The target center's template.
 5. Auto.
 
-X limits, region count and fixed boundaries travel together. Manual X geometry expires when the center changes; unknown centers retain it only on same-file reload. Reloading the current file preserves unsaved manual edits. Incompatible spectral coverage falls back to Auto. Fixing one axis retains saved zoom on the other.
+The native app remembers region count, boundary positions and visibility, and the associated X range on this computer as you edit them. You can close the app or switch centers without exporting or checking **Fix**. Under **Display → More display settings**, **Restore this file's saved display** keeps each file or group's own edits. **Reuse X range / boundaries by center** lets files without their own view use the latest compatible layout for that center in the same experiment folder. If both options are off, the display panel reports that region memory is off. If the center is unknown or mixed, only the same file or group can reuse the layout. Incompatible spectral coverage falls back to Auto. Fixing one axis retains saved zoom on the other.
 
 **Display → More display settings** can disable same-file/center memory, enable optional color reuse, or share center templates across experiment folders. Color reuse and sharing start off. **Lock X range across files** also starts off; enabling it locks current X geometry and active boundaries, including preset-restored values, across restarts. Status text and Fix tooltips explain scope.
 
@@ -191,7 +191,7 @@ X limits, region count and fixed boundaries travel together. Manual X geometry e
 
 Editing a locked value or toggling Fix off/on makes an inherited lock manual. File/center locks expire outside their scope and do not become app-wide manual defaults. Valid boundaries stay; out-of-range ones are recentered while retaining Fix source, with three-region boundaries ordered around valid fixed boundaries.
 
-Manual **Fix M** Y and DR/D2E regional endpoints persist across restarts without export. Fixed Y retains axis choice and custom coefficients; whole-map D2E retains its manual color mode until Auto. Unfixed endpoints follow the next measurement. Releasing Fix updates restart memory. **Restore Auto for this load** releases remembered/manual ranges and disables the cross-file X lock. **Clear this center template** keeps individual file snapshots.
+Manual **Fix M** Y and DR/D2E regional endpoints persist across restarts without export. Fixed Y retains axis choice and custom coefficients; whole-map D2E retains its manual color mode until Auto. Unfixed endpoints follow the next measurement. Releasing Fix updates restart memory. **Restore Auto for this load** releases remembered/manual ranges and disables the cross-file X lock. **Clear this center template** removes the center template and local region edits for that center while keeping individual file snapshots.
 
 Raw view can defer hidden derivative computation and automatic colors until showing that product, requesting its Auto, or saving both products. Large-map Auto calculations run in the background; initial plotting can wait while controls remain usable. Obsolete source/SG/ROI results are discarded and current manual locks/edits are respected. Paired saves capture the data, ROI and pending colors together. Raw-only PNG-toolbar saves in the legacy Widgets frontend do not turn placeholder derivative limits into saved limits.
 

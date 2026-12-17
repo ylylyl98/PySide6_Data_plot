@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Sequence
 
+from core.resolved_paths import resolve_path
+
 
 def _norm(value: str) -> str:
     text = str(value or "").strip().replace("\\", "/")
@@ -28,8 +30,8 @@ def _is_absolute(value: str) -> bool:
 def _relative_absolute(root: Path, value: str) -> str:
     """Return an experiment-relative path for an absolute path inside root."""
     try:
-        candidate = Path(value).resolve(strict=False)
-        relative = candidate.relative_to(root.resolve(strict=False))
+        candidate = resolve_path(value)
+        relative = candidate.relative_to(resolve_path(root))
     except (OSError, ValueError, RuntimeError):
         return ""
     return relative.as_posix()

@@ -15,6 +15,21 @@ def _nat_key(s: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 
 
+def source_directory_stamp(folder, partition):
+    """Detect additions between starting a folder scan and opening its picker."""
+    root = Path(folder)
+    stamps = []
+    for directory in (root, root / partition):
+        try:
+            stamps.append(directory.stat().st_mtime_ns)
+        except FileNotFoundError:
+            stamps.append(None)
+        except OSError:
+            # A transient error cannot establish that a pending scan is current.
+            return None
+    return tuple(stamps)
+
+
 def list_root_csvs(user_folder: str) -> List[str]:
     """Return CSV filenames in the folder root, naturally sorted."""
     p = Path(user_folder)

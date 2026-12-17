@@ -136,7 +136,9 @@ def _run_isolated():
                 self.assertEqual(accepted, [("drr", [str(self.measurement)])])
                 self.assertFalse(cancellation.cancelled,
                     "Accepting a preview must retain the unfinished catalog inspection")
-                self.assertTrue(self.catalog.snapshot["busy"])
+                # A list stored by an earlier session may already be usable, so
+                # check the inspection itself rather than the visible busy state.
+                self.assertTrue(self.catalog._busy)
                 release.set()
                 self.wait(checkpoint.is_set)
                 self.observe(.12)

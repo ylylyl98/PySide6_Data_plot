@@ -66,10 +66,14 @@ class ShgBridge(QObject):
         self._sources, self._catalog, self._result_paths = {}, [], []
         self._source_picker = None
         self._products = self._requested = None
+        self._summary_products = None
+        self._summaries = ("", "")
+        self._acquisition_descriptions = ()
         self._rows_products = None
         self._rows_cache = ()
         self._sequence = self._catalog_sequence = 0
         self._cancellation = self._catalog_cancel = None
+        self._catalog_request = None
         self._pending = {}
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dptk-shg")
         self._canvas = self._navigation = self._angle_axis = None
@@ -118,8 +122,21 @@ class ShgBridge(QObject):
 
     @Property("QVariantMap", notify=snapshotChanged)
     def snapshot(self):
+        return dict(self._view_state(include_hidden_rows=True), catalog=[dict(item) for item in self._catalog])
+
+    @Property("QVariantMap", notify=snapshotChanged)
+    def viewState(self):
+        return self._view_state()
+
+    def _view_state(self, *, include_hidden_rows=False):
         current = self._current()
         products = self._products if current else None
+        inspection_visible = current and not self._error
+        if self._summary_products is not products:
+            self._summary_products = products
+            self._summaries = self._summary(products), self._fit_summary(products)
+            self._acquisition_descriptions = self._describe_acquisitions(products)
+            self._rows_products, self._rows_cache = None, ()
         results_folder = Path(self._result_paths[0]).parent if self._result_paths else None
         results_label = ""
         if results_folder is not None:
@@ -130,14 +147,15 @@ class ShgBridge(QObject):
         return dict(workflow="shg", title="SHG", status=self._status, error=self._error,
             busy=self._busy, catalogBusy=self._catalog_busy, progress=-1 if self._busy else 0,
             mode=self._values["mode"], sourcePath=self._folder, sources=dict(self._sources),
-            catalog=[dict(item) for item in self._catalog], parameterGroups=self._parameter_groups(),
-            inspectionVisible=current and not self._error, sideBySide=False, canExport=current and not self._busy and not self._error,
+            parameterGroups=self._parameter_groups(),
+            inspectionVisible=inspection_visible, sideBySide=False, canExport=current and not self._busy and not self._error,
             resultPaths=list(self._result_paths), plotTool=self._plot_tool, showTable=self._values["showTable"],
             resultsFolder=str(results_folder) if results_folder is not None else "", resultsFolderLabel=results_label,
             compactInspection=self._compact_inspection(), spectrumPanel=self._values["spectrumPanel"],
             angleView=self._values["angleView"],
             angleCursor=self._values["angleCursor"], fitMessage=products.fit_message if products else "",
-            summary=self._summary(products), fitSummary=self._fit_summary(products), rows=self._rows(products),
+            summary=self._summaries[0], fitSummary=self._summaries[1],
+            rows=self._rows(products) if include_hidden_rows or (self._values["showTable"] and inspection_visible) else [],
             workspaceMessage=self._error or ("Processing SHG spectra…" if self._busy else
                 "Select a measured-angle SHG sweep. Compare mode requires distinct reference A and sample B files."))
 
@@ -182,11 +200,18 @@ class ShgBridge(QObject):
             self._message("Select an SHG CSV in this experiment folder.")
         self._refresh_catalog()
 
-    def _refresh_catalog(self):
+    def _refresh_catalog(self, *, force=False):
         if not self._folder or self._closed:
             return
+        from core.file_ops import source_directory_stamp
         from core.load_cancellation import LoadCancellation
         from ui_qt.quick.shg_workflow import catalog_shg
+        folder, extra = self._folder, tuple(self._sources.values())
+        stamp = source_directory_stamp(folder, "motion_sweep")
+        request = (folder, extra, stamp)
+        if self._catalog_busy and stamp is not None and request == self._catalog_request and not force:
+            return
+        self._catalog_request = request
         if self._catalog_cancel is not None:
             self._catalog_cancel.cancel()
         self._catalog_cancel = cancellation = LoadCancellation()
@@ -194,7 +219,6 @@ class ShgBridge(QObject):
         self._catalog_busy = True
         if self._source_picker is not None:
             self._source_picker.update_inventory()
-        folder, extra = self._folder, tuple(self._sources.values())
         self._start(self._catalog_sequence, "catalog", lambda: catalog_shg(folder, extra, cancellation))
         self._publish()
 
@@ -241,7 +265,7 @@ class ShgBridge(QObject):
         else:
             self._result_paths = [str(path) for path in payload.values()]
             self._message(f"SHG export completed: {len(payload)} files in {elapsed / 1000:.3f} s.")
-            self._refresh_catalog()
+            self._refresh_catalog(force=True)
         self.operationCompleted.emit(kind, elapsed)
 
     def _invalidate(self, *, clear=False):
@@ -423,7 +447,7 @@ class ShgBridge(QObject):
                     self._sources.pop(role, None)
                 self._queue_load()
         elif action in {"refresh", "refresh-catalog"}:
-            self._refresh_catalog()
+            self._refresh_catalog(force=True)
         elif action in {"reload", "update"} and not self._export_locked():
             self._queue_load(immediately=True)
         elif action == "export":
@@ -857,6 +881,18 @@ class ShgBridge(QObject):
         return (f"xc {fit.x_center_deg:.6g} ± {fit.x_center_uncertainty_deg:.3g}° · "
             f"I0 {fit.i0:.6g} · A {fit.amplitude:.6g} · R² {fit.r_squared:.6g} · RMSE {fit.rmse:.5g} · n {fit.point_count}")
 
+    @staticmethod
+    def _describe_acquisitions(products):
+        descriptions = []
+        for result in products.results if products else ():
+            wave = result.data.wavelength_nm
+            descriptions.append(
+                f"{result.data.source_file}\nMeasured angle column: {result.data.detected_columns.get('measured_angle', 'measured angle')}\n"
+                f"Wavelength range: {float(wave.min()):g}–{float(wave.max()):g} nm\n"
+                f"Cosmic-affected rows: {int((result.cosmic_pixels_removed > 0).sum())}; "
+                f"excluded acquisitions: {int((~result.included).sum())}")
+        return tuple(descriptions)
+
     def _rows(self, products):
         if products is None:
             self._rows_products = None
@@ -942,14 +978,8 @@ class ShgBridge(QObject):
                 dict(key="history-note", type="summary", value="Saved export history indicates prior source roles; it does not verify current processing settings."),
                 action("choose-settings", "Load SHG settings JSON…")])]
         if self._current():
-            details = []
-            for index, result in enumerate(self._products.results):
-                wave = result.data.wavelength_nm
-                details.append(dict(key="acquisition-details." + str(index), type="summary", value=
-                    f"{result.data.source_file}\nMeasured angle column: {result.data.detected_columns.get('measured_angle', 'measured angle')}\n"
-                    f"Wavelength range: {float(wave.min()):g}–{float(wave.max()):g} nm\n"
-                    f"Cosmic-affected rows: {int((result.cosmic_pixels_removed > 0).sum())}; "
-                    f"excluded acquisitions: {int((~result.included).sum())}"))
+            details = [dict(key="acquisition-details." + str(index), type="summary", value=value)
+                       for index, value in enumerate(self._acquisition_descriptions)]
             groups.append(dict(key="acquisition-details", title="Acquisition details", advanced=True, fields=details))
         return groups
 

@@ -83,6 +83,7 @@ class DrrAnalysisBridge(DrrAnalysisPlotMixin, QObject):
         self._source_versions, self._processed_paths = {}, []
         self._selected_group, self._catalog_query, self._group_query = "", "", ""
         self._selected_processed, self._selected_history = [], ""
+        self._group_rows, self._processed_indices = [], {}
         self._filtered, self._filter_tokens = {}, {}
         self._page, self._points, self._selected_point = 0, [], None
         self._models = {key: EntryModel(self) for key in ("peaks", "groups", "catalog", "members", "history")}
@@ -232,6 +233,10 @@ class DrrAnalysisBridge(DrrAnalysisPlotMixin, QObject):
         if self.start_folder != resolved:
             self.start_folder = resolved
             self.comparison_catalog, self.comparison_entries = {}, {}
+            self._group_rows = []
+            self._filter_groups()
+            self._filter_processed()
+            self.membersModel.replace([])
             self._publish(changed=True)
         self.refreshCatalog()
 
@@ -253,16 +258,35 @@ class DrrAnalysisBridge(DrrAnalysisPlotMixin, QObject):
 
     def _refresh_catalog_models(self):
         store = self._store()
-        groups = []
+        self._group_rows = []
         for key, group in sorted(self.comparison_catalog.items(), key=lambda pair: (pair[1]["pending"], -len(pair[1]["members"]), pair[1]["label"])):
             members = store.members(key, group["members"])
-            if all(term in group["label"].casefold() for term in self._group_query.casefold().split()):
-                fields = {(self.comparison_entries.get(path, {}).get("condition") or {}).get("field") for path in members}
-                groups.append(dict(id=key, name=group["label"], count=len(members), fields=len(fields-{None}), pending=group["pending"]))
-        self._models["groups"].replace(groups)
-        entries = [dict(id=key, name=entry["name"], path=entry["path"], selected=key in self._selected_processed)
-            for key, entry in self.comparison_entries.items() if all(term in entry["name"].casefold() for term in self._catalog_query.casefold().split())]
-        self._models["catalog"].replace(entries)
+            fields = {(self.comparison_entries.get(path, {}).get("condition") or {}).get("field") for path in members}
+            self._group_rows.append(dict(id=key, name=group["label"], count=len(members), fields=len(fields-{None}), pending=group["pending"]))
+        self._filter_groups()
+        self._filter_processed()
+        self._refresh_group_members(store)
+        from core.drr_comparison_groups import digest
+        history = store.root / "history" / digest(self.comparison_key or "manual")
+        self.historyModel.replace([dict(id=str(path), name=path.stem, modified=path.stat().st_mtime)
+            for path in sorted(history.glob("*.npz"), key=lambda path: path.stat().st_mtime, reverse=True)] if history.exists() else [])
+        self._publish()
+
+    def _filter_groups(self):
+        terms = self._group_query.casefold().split()
+        self.groupsModel.replace([row for row in self._group_rows
+                                  if all(term in row["name"].casefold() for term in terms)])
+
+    def _filter_processed(self):
+        terms = self._catalog_query.casefold().split()
+        selected = set(self._selected_processed)
+        entries = [dict(id=key, name=entry["name"], path=entry["path"], selected=key in selected)
+                   for key, entry in self.comparison_entries.items()
+                   if all(term in entry["name"].casefold() for term in terms)]
+        self._processed_indices = {row["id"]: index for index, row in enumerate(entries)}
+        self.catalogModel.replace(entries)
+
+    def _refresh_group_members(self, store):
         group = self.comparison_catalog.get(self._selected_group)
         members = []
         if group:
@@ -274,12 +298,7 @@ class DrrAnalysisBridge(DrrAnalysisPlotMixin, QObject):
                 members.append(dict(id=path, name=entry.get("name", path), included=path in included,
                     field=str((entry.get("condition") or {}).get("field", "?")),
                     processing=f"{processing.get('baseline_selection', '?')} · avg {processing.get('average_count', '?')}"))
-        self._models["members"].replace(members)
-        from core.drr_comparison_groups import digest
-        history = store.root / "history" / digest(self.comparison_key or "manual")
-        self._models["history"].replace([dict(id=str(path), name=path.stem, modified=path.stat().st_mtime)
-            for path in sorted(history.glob("*.npz"), key=lambda path: path.stat().st_mtime, reverse=True)] if history.exists() else [])
-        self._publish()
+        self.membersModel.replace(members)
 
     @Slot(str, bool)
     def setMember(self, path, included):
@@ -607,15 +626,22 @@ class DrrAnalysisBridge(DrrAnalysisPlotMixin, QObject):
     def _set_parameter(self, key, value):
         if self._closed or self._closing: return
         if key == "activeKey": self._activate(str(value)); return
-        if key == "selectedGroup": self._selected_group = str(value); self._refresh_catalog_models(); return
-        if key == "groupQuery": self._group_query = str(value); self._refresh_catalog_models(); return
-        if key == "catalogQuery": self._catalog_query = str(value); self._refresh_catalog_models(); return
+        if key == "selectedGroup": self._selected_group = str(value); self._refresh_group_members(self._store()); self._publish(); return
+        if key == "groupQuery": self._group_query = str(value); self._filter_groups(); self._publish(); return
+        if key == "catalogQuery": self._catalog_query = str(value); self._filter_processed(); self._publish(); return
         if key == "selectedHistory": self._selected_history = str(value); self._publish(); return
         if key.startswith("processed:"):
             pid = key.removeprefix("processed:")
             if value and pid not in self._selected_processed: self._selected_processed.append(pid)
             elif not value and pid in self._selected_processed: self._selected_processed.remove(pid)
-            self._refresh_catalog_models(); return
+            else: return
+            index = self._processed_indices.get(pid)
+            if index is not None:
+                model = self.catalogModel
+                model.rows[index] = dict(model.rows[index], selected=bool(value))
+                cell = model.index(index)
+                model.dataChanged.emit(cell, cell, [model.EntryRole])
+            return
         if key.startswith("filter.") and self.dataset:
             name = key[7:]; bounds = self._effective_filter(self.active_key)
             if name not in bounds: raise ValueError("Unknown result filter.")

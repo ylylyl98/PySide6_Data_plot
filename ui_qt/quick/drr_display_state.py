@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
@@ -132,19 +133,23 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             self._choices["yaxis.right"] = 0
         self.refresh()
 
-    def sync_cube(self, cube, second_cube=None, *, axis_coordinates=None, preserve_view=False):
+    def sync_cube(self, cube, second_cube=None, *, axis_coordinates=None, preserve_view=False, reprocessed=False):
         """Refresh unlocked ranges, retaining separate raw/derivative scales."""
         self._figure_mode = False
-        import numpy as np
-        preserve_view = bool(preserve_view and cube is not None and self._raw is not None
-            and np.array_equal(cube.energy, self._raw.energy) and np.array_equal(cube.gate, self._raw.gate))
+        if cube is not None:
+            import numpy as np
+            preserve_view = bool(preserve_view and self._raw is not None
+                and np.array_equal(cube.energy, self._raw.energy) and np.array_equal(cube.gate, self._raw.gate))
         self._recommend_status.clear()
-        self._memory.before_sync(cube)
+        if not preserve_view or cube is None:
+            self._memory.before_sync(cube)
+        elif reprocessed:
+            # Derivative changes keep the same measured axes but the product
+            # can have different units. Recalculate its automatic color limits.
+            self._memory.reset_borrowed(colors_only=True)
         previous_coordinates = {key: axis.right for key, axis in self._coordinates.items()} if cube is self._raw else {}
         self._raw, self._second = cube, second_cube
         if cube is not None:
-            import numpy as np
-
             if np.asarray(cube.Z).shape != (len(cube.gate), len(cube.energy)):
                 raise ValueError("DRR dimensions do not match energy and gate axes")
             for axis, values in (() if preserve_view else (("x", cube.energy), ("y", cube.gate))):
@@ -157,7 +162,7 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             if not preserve_view:
                 self._initialize_boundaries()
             self._has_geometry = True
-            if not preserve_view:
+            if not preserve_view or reprocessed:
                 self._auto_product("raw", all_regions=True)
                 self._auto_product("second", all_regions=True)
         self.set_axis_coordinates(previous_coordinates if axis_coordinates is None else axis_coordinates)
@@ -322,6 +327,9 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         if (key.removeprefix("fix.") in self._memory.RANGE_NUMBERS or key.startswith(("auto.", "recommend."))
                 or key in {"memory.auto", "yaxis.left", "yaxis.a", "yaxis.b", "yaxis.c"}):
             self._memory.save_manual_ranges()
+        if self._memory.region_edit(key) or (key in {"memory.files", "memory.centers"}
+                                             and value and self._memory.regions_edited):
+            self._memory.save_regions()
         self._pending[key] = value
         self.refresh()
         if stepped or self._editing:
@@ -515,6 +523,16 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
                 if not self._flags.get("fix." + number, False):
                     self._memory.release("numbers", number)
             self._auto_product(product, side=side[0] if side else None)
+        elif key == "memory.enableRegions":
+            if not self._memory.regions_off():
+                return False
+            self.setFlag("memory.files", True)
+            if self._memory.context["center"]:
+                self.setFlag("memory.centers", True)
+            if not self._memory.regions_edited:
+                self._memory.save_regions()
+                self.refresh()
+            return True
         elif key == "memory.auto":
             self._memory.reset_borrowed()
             for flag in self._flags:
@@ -585,6 +603,9 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         """Call only after export and portable history publication succeed."""
         self._memory.record_saved_state(state)
 
+    def clear_local_regions(self):
+        self._memory.clear_regions()
+
     def _visible(self, key):
         key = key.removeprefix("fix.").removeprefix("auto.")
         count = self._choices["regionCount"] + 1
@@ -652,7 +673,10 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             enabled &= key != "memory.clear" or self._memory_available
             text = "Restore Auto for this load" if key == "memory.auto" else "Clear this center template" if key == "memory.clear" else "Auto"
             state["actions"][key] = dict(key=key, text=text, enabled=enabled, visible=self._visible(key), tooltip="" if enabled else self._memory_status, accessibleName=text)
-        state["texts"] = dict(memoryStatus=dict(text=self._memory_status, visible=True),
+        off = self._memory.regions_off()
+        state["actions"]["memory.enableRegions"] = dict(visible=off, enabled=off,
+            text="Enable for file and center" if off and self._memory.context["center"] else "Enable for this file")
+        state["texts"] = dict(memoryStatus=dict(text="Region memory is off." if off else self._memory_status, visible=True),
                               fixLegend=dict(text="Fix M = manual · Fix λ = wavelength · Fix F = saved file", visible=True),
                               yaxisEquation=dict(text="y = " + self.y_axis_spec().removeprefix("linear:"), visible=state["advancedYAxis"]),
                               yaxisLabel=dict(text="Measured gate coordinates are recomputed when the left-axis selection changes.", visible=state["advancedYAxis"]))
@@ -696,6 +720,10 @@ class _DisplayMemory:
         self.pending_edits = {}
         self.preserve_manual_geometry_once = False
         self._borrowed_second_auto = None
+        self.region_key = None
+        self.file_region_key = None
+        self.regions_edited = False
+        self._exact_layout = None
         self.context = self._read_setting(self.CONTEXT_KEY, None)
         if not isinstance(self.context, dict):
             self.context = None
@@ -711,6 +739,111 @@ class _DisplayMemory:
 
     def _mapping(self, category):
         return getattr(self.owner, "_" + category)
+
+    @staticmethod
+    def _layout_id(state, *, split_only=False):
+        if not state:
+            return None
+        regions = state["regions"]
+        layout = [state["ranges"][key] for key in ("xmin", "xmax")]
+        keys = ("x0", "x1")[:regions["count"] - 1]
+        layout.extend(regions["drr"][key] for key in keys)
+        if not split_only:
+            layout.append(regions.get("boundary", True))
+            layout.extend(state.get("fixes", {}).get(key, False) for key in ("xmin", "xmax"))
+            layout.extend(regions.get("drr_fix", {}).get(key, False) for key in keys)
+        return layout
+
+    def _region_keys(self):
+        flags = self.owner._flags
+        if not self.region_key or flags["memory.lock_x"]:
+            return
+        if flags["memory.files"]:
+            yield self.file_region_key
+        if self.context["center"] and flags["memory.centers"]:
+            yield self.region_key
+
+    def regions_off(self):
+        owner = self.owner
+        return (owner._memory_available and self.region_key is not None and owner._raw is not None
+                and not owner._flags["memory.lock_x"] and not any(self._region_keys()))
+
+    def clear_regions(self):
+        if not self.region_key:
+            return
+        self.regions_edited = False
+        self.owner.settings.remove(self.region_key)
+        if self.context["center"]:
+            self.owner.settings.remove(self.file_region_key.rsplit("/", 1)[0])
+
+    def region_edit(self, key):
+        key = key.removeprefix("fix.")
+        return (key == "regionCount" or key.startswith("boundary.")
+                or self.owner._choices["regionCount"] > 0 and key in {"axis.xmin", "axis.xmax", "auto.x"})
+
+    def _measured_x(self):
+        owner = self.owner
+        return {key: owner._quantize("axis." + key, value)
+                for key, value in zip(("xmin", "xmax"), owner._extent(owner._raw.energy))}
+
+    def _region_state(self):
+        owner = self.owner
+        count = owner._choices["regionCount"] + 1
+        keys = ("x0", "x1")[:count - 1]
+        return dict(version=1, center=self.context["center"], source=self.context["source"],
+            base=self._exact_layout,
+            ranges={k: owner._numbers["axis." + k] for k in ("xmin", "xmax")},
+            fixes={k: owner._flags["fix.axis." + k] for k in ("xmin", "xmax")},
+            regions=dict(count=count, boundary=owner._flags["boundary.show"],
+                drr={k: owner._numbers["boundary." + k] for k in keys},
+                drr_fix={k: owner._flags["fix.boundary." + k] for k in keys}))
+
+    def save_regions(self):
+        """Keep explicit edits local. Portable display history still requires export."""
+        owner = self.owner
+        if (not self.region_key or self.pending is not None or owner._raw is None
+                or owner._figure_mode or owner._flags["memory.lock_x"]):
+            return
+        self.regions_edited = True
+        keys = tuple(self._region_keys())
+        if not keys:
+            return
+        state = self._region_state()
+        state["full_width"] = not any(state["fixes"].values()) and state["ranges"] == self._measured_x()
+        payload = json.dumps(state, allow_nan=False)
+        for key in keys:
+            owner.settings.setValue(key, payload)
+        if self.context["center"] and owner._flags["memory.centers"]:
+            owner._memory_status = f"Remembering regions for {self.context['center']} nm in this folder"
+        else:
+            owner._memory_status = "Remembering regions for this file selection only"
+
+    def _local_regions(self, exact, *, folder, files, y_spec):
+        context = self.context
+        scope = ("center", context["center"]) if context["center"] else ("files", context["source"])
+        identity = json.dumps([context["folder"], *scope]).encode()
+        group = sha256(identity).hexdigest()
+        self.region_key = "drr/display_memory/regions/" + group
+        self.file_region_key = self.region_key
+        if context["center"]:
+            source_id = sha256(context["source"].encode()).hexdigest()
+            self.file_region_key = f"drr/display_memory/region_files/{group}/{source_id}"
+        self.regions_edited = False
+        for key in self._region_keys():
+            local = self._read_setting(key, None)
+            if not isinstance(local, dict) or local.get("center") != context["center"]:
+                continue
+            # A saved file wins unless these edits were made on that very view.
+            if exact and (local.get("source") != context["source"] or local.get("base") != self._exact_layout):
+                continue
+            # Only a full, unlocked range can follow changed spectral edges.
+            if local.get("full_width") is True:
+                local["ranges"] = self._measured_x()
+            if self._valid(local, exact=False, colors=False, files=files, folder=folder, y_spec=y_spec):
+                if exact and self._layout_id(local) == self._exact_layout:
+                    return None  # The portable view already contains these regions.
+                return local
+        return None
 
     def release(self, category, key):
         self.borrowed.pop((category, key), None)
@@ -736,17 +869,19 @@ class _DisplayMemory:
         if (number in self.GEOMETRY or category == "choices" and key == "regionCount") and owner._flags["memory.lock_x"]:
             self.save_global_geometry()
 
-    def reset_borrowed(self):
+    def reset_borrowed(self, *, colors_only=False):
         owner = self.owner
-        for (category, key), (old, applied) in self.borrowed.items():
+        for (category, key), (old, applied) in tuple(self.borrowed.items()):
+            if colors_only and (key.endswith(".cmap") or not key.removeprefix("fix.").startswith(("raw.", "second."))):
+                continue
             target = self._mapping(category)
             if target.get(key) == applied:
                 target[key] = old
                 if category == "flags" and key.startswith("fix."):
                     owner._fix_sources.pop(key, None)
-        self.borrowed.clear()
-        self.protected.clear()
-        self.viewport = {}
+            self.release(category, key)
+        if not colors_only:
+            self.viewport = {}
         if self._borrowed_second_auto is not None:
             owner._second_auto_scale = self._borrowed_second_auto
             self._borrowed_second_auto = None
@@ -860,7 +995,7 @@ class _DisplayMemory:
                 if state.get("raw", {}).get("log_scale") and any(float(a) <= 0 for a, _ in pairs):
                     return False
             return True
-        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             return False
 
     def _manual(self):
@@ -901,8 +1036,14 @@ class _DisplayMemory:
         y_spec = y_axis_spec or owner.y_axis_spec()
         colors = owner._flags["memory.colors"]
         exact = candidates.get("exact") if owner._flags["memory.files"] else None
+        layout_base = exact
         if not self._valid(exact, exact=True, colors=True, files=files, folder=folder, y_spec=y_spec):
+            # Changing the Y axis can make an exported view inapplicable while
+            # leaving its X layout unchanged. Track that layout for later edits.
+            if not self._valid(exact, exact=False, colors=False, files=files, folder=folder, y_spec=y_spec):
+                layout_base = None
             exact = None
+        self._exact_layout = self._layout_id(layout_base)
         template = candidates.get("template") if owner._flags["memory.centers"] else None
         if template is None and center and owner._flags["memory.centers"] and owner._flags["memory.global"]:
             globals_ = self._read_setting(self.GLOBAL_KEY, {})
@@ -913,6 +1054,7 @@ class _DisplayMemory:
             template = None
         manual = self._manual()
         edits, self.pending_edits = self.pending_edits, {}
+        edited_regions = any(self.region_edit(key) for _, key in edits)
         if self.preserve_manual_geometry_once:
             # Returning from isolated PowerPoint editing must not turn the
             # restored measurement Fix values into cross-center history.
@@ -932,11 +1074,17 @@ class _DisplayMemory:
         self.reset_borrowed()
         context = dict(folder=Path(folder).resolve().as_posix().casefold(), source=source_key(folder, files), center=center)
         same_file = context == self.context
-        same_center = self.context is not None and center is not None and self.context.get("center") == center
+        same_center = (self.context is not None and center is not None and self.context.get("center") == center
+                       and self.context.get("folder") == context["folder"] and owner._flags["memory.centers"])
         keep_geometry = owner._flags["memory.lock_x"] or self.context is None or same_file or same_center and exact is None
         if keep_geometry and self.context is not None and not same_file and not owner._flags["memory.lock_x"]:
             xlim = tuple(manual.get(("numbers", "axis." + key), owner._numbers["axis." + key]) for key in ("xmin", "xmax"))
             keep_geometry = self._range(xlim, float(np.nanmin(owner._raw.energy)), float(np.nanmax(owner._raw.energy)), covered=True, tolerance=.00005)
+            if keep_geometry and ("choices", "regionCount") in manual:
+                try:
+                    owner._split_scale("raw", validate=True)
+                except ValueError:
+                    keep_geometry = False
         if not keep_geometry:
             for key in self.GEOMETRY:
                 if ("numbers", key) not in edits:
@@ -950,26 +1098,42 @@ class _DisplayMemory:
                 owner._numbers[key] = owner._quantize(key, value)
         self.context = context
         owner.settings.setValue(self.CONTEXT_KEY, json.dumps(context))
+        local = self._local_regions(exact, folder=folder, files=files, y_spec=y_spec)
         state = exact or template
         origin = "F" if exact is not None else "λ"
         assignments = {}
         restore_colors = exact is not None or colors
-        if state is not None:
-            regions, ranges = state["regions"], state["ranges"]
+        geometry = local or state
+        if geometry is None and ("choices", "regionCount") not in manual and not edited_regions:
+            owner._choices["regionCount"] = 0
+            owner._flags["boundary.show"] = True
+            owner._initialize_boundaries()
+        if geometry is not None:
+            regions, ranges = geometry["regions"], geometry["ranges"]
             count = regions["count"]
             assignments[("choices", "regionCount")] = count - 1
             assignments[("flags", "boundary.show")] = bool(regions.get("boundary", True))
-            for key in ("xmin", "xmax", "ymin", "ymax", "vmin", "vmax"):
-                if key.startswith("x") or exact is not None or restore_colors and key.startswith("v"):
-                    number = "raw." + key if key.startswith("v") else "axis." + key
-                    assignments[("numbers", number)] = owner._quantize(number, ranges[key])
-                    assignments[("flags", "fix." + number)] = bool(state.get("fixes", {}).get(key, False)) if exact else key.startswith("x")
+            center_template = local is None and exact is None
+            for key in ("xmin", "xmax"):
+                number = "axis." + key
+                assignments[("numbers", number)] = owner._quantize(number, ranges[key])
+                assignments[("flags", "fix." + number)] = center_template or bool(geometry.get("fixes", {}).get(key, False))
             for key in ("x0", "x1"):
                 active = key in ("x0", "x1")[:count - 1]
-                assignments[("flags", "fix.boundary." + key)] = bool(regions.get("drr_fix", {}).get(key, False)) if exact and active else active and exact is None
+                assignments[("flags", "fix.boundary." + key)] = active and (center_template or bool(regions.get("drr_fix", {}).get(key, False)))
                 if active:
                     number = "boundary." + key
                     assignments[("numbers", number)] = owner._quantize(number, regions["drr"][key])
+        if state is not None:
+            regions, ranges = state["regions"], state["ranges"]
+            for key in ("ymin", "ymax", "vmin", "vmax"):
+                if exact is not None or restore_colors and key.startswith("v"):
+                    number = "raw." + key if key.startswith("v") else "axis." + key
+                    assignments[("numbers", number)] = owner._quantize(number, ranges[key])
+                    assignments[("flags", "fix." + number)] = bool(state.get("fixes", {}).get(key, False)) if exact else False
+            # Regional color limits belong to the split that produced them.
+            if local and self._layout_id(local, split_only=True) != self._layout_id(state, split_only=True):
+                regions = {}
             for prefix, product in (("drr", "raw"), ("drr_second", "second")):
                 for key, value in regions.get(prefix, {}).items():
                     number = product + "." + key
@@ -1002,6 +1166,8 @@ class _DisplayMemory:
                 if index == 0 or state["right_axis"] in owner._coordinates:
                     assignments[("choices", "yaxis.right")] = index
             self.viewport = deepcopy(state.get("viewport", {})) if exact else {}
+            if local and any(local["ranges"][key] != ranges[key] for key in ("xmin", "xmax")):
+                self.viewport.pop("xlim", None)
         overrides = {**manual, **edits}
         for (category, key), value in assignments.items():
             if (category, key) not in overrides:
@@ -1020,10 +1186,14 @@ class _DisplayMemory:
         owner._auto_product("second", all_regions=True)
         owner._has_geometry = True
         owner._memory_status = ("Restored this file's saved display" if exact else f"Using {center} nm center template" if template else "Auto ranges: no compatible saved display")
+        if local:
+            owner._memory_status = f"Restored local regions for {center} nm" if center else "Restored local regions for this file"
         if any(("numbers", key) in manual for key in self.GEOMETRY):
             owner._memory_status += "; X geometry: " + ("locked across files" if owner._flags["memory.lock_x"] else f"manual for {center} nm" if center else "manual for this file")
         owner.refresh()
-        return state is not None
+        if edited_regions:
+            self.save_regions()
+        return geometry is not None
 
     def resume(self):
         if self.pending is None or self.owner.editing or self.owner._closed:
@@ -1068,6 +1238,11 @@ class _DisplayMemory:
         return json.loads(json.dumps(state, allow_nan=False))
 
     def record_saved_state(self, state):
+        if self.region_key and isinstance(state, dict) and "regions" in state and "ranges" in state:
+            # Keep a local fallback if the export index becomes unavailable.
+            # Save the live layout so a late export cannot undo a newer edit.
+            self._exact_layout = self._layout_id(state)
+            self.save_regions()
         if isinstance(state, dict) and state.get("share_global") is True and state.get("center"):
             templates = self._read_setting(self.GLOBAL_KEY, {})
             templates = templates if isinstance(templates, dict) else {}
@@ -1147,7 +1322,9 @@ class _DisplayMemory:
                 if any(type(flag) is not bool for flag in fixed) or not any(fixed) or prefix == "second.v" and not all(fixed):
                     raise ValueError("Invalid manual Fix flags")
                 keys = tuple(prefix + bound for bound in ("min", "max"))
-                values = [owner._quantize(key, self._finite(value)) for key, value in zip(keys, limits)]
+                # The color footer accepts finer limits than the text editors.
+                # Rounding a narrow interval here can invalidate all saved locks.
+                values = [self._finite(value) for value in limits]
                 if values[0] >= values[1]:
                     raise ValueError("Invalid manual range order")
                 numbers.update(zip(keys, values))

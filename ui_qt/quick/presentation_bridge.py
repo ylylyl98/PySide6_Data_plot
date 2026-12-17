@@ -45,6 +45,7 @@ class PresentationRows(QAbstractListModel):
         super().__init__(parent)
         self.rows = []
         self.path_indices = {}
+        self.selected_paths = set()
 
     def roleNames(self):
         return self._roles
@@ -65,16 +66,17 @@ class PresentationRows(QAbstractListModel):
         self.beginResetModel()
         self.rows = list(rows)
         self.path_indices = {row["path"]: index for index, row in enumerate(self.rows)}
+        self.selected_paths = {row["path"] for row in self.rows if row["selected"]}
         self.endResetModel()
 
     def select(self, selected):
         role = next(key for key, value in self._roles.items() if value == b"selected")
-        changed = []
-        for index, row in enumerate(self.rows):
-            value = row["path"] in selected
-            if row["selected"] != value:
-                row["selected"] = value
-                changed.append(index)
+        visible = {path for path in selected if path in self.path_indices}
+        changed = sorted(self.path_indices[path] for path in visible ^ self.selected_paths)
+        self.selected_paths = visible
+        for index in changed:
+            row = self.rows[index]
+            row["selected"] = row["path"] in visible
         if changed:
             first = last = changed[0]
             for index in changed[1:]:
@@ -235,7 +237,8 @@ class PresentationBridge(QObject):
 
     @Property("QVariantMap", notify=snapshotChanged)
     def snapshot(self):
-        visible_selection = {row["path"] for row in self._available.rows if row["selected"]}
+        self._records_by_path()
+        visible_selection = self._available.selected_paths
         latest = next((path for path in reversed(self._selected_available) if path in visible_selection), "")
         latest_index = self._available.path_indices.get(latest, -1)
         source = Path(self._options["source"]) if self._options["source"] else None
@@ -248,7 +251,7 @@ class PresentationBridge(QObject):
                     outputFileUrl=QUrl.fromLocalFile(str(output)).toString(),
                     building=self._building, cancellable=self._building and not self._live_active,
                     liveAvailable=self._live_available, liveReason=self._live_reason,
-                    workflows=sorted({record.workflow for record in self._records}, key=str.casefold),
+                    workflows=list(self._workflows),
                     availableCount=len(self._shown), selectedAvailableCount=len(visible_selection),
                     lastSelectedIndex=latest_index, queueCount=len(self._queue),
                     selectedQueueCount=len(self._selected_queue), slides=self._slides,
@@ -418,21 +421,21 @@ class PresentationBridge(QObject):
         if shift and anchor >= 0:
             if not control:
                 current.clear()
-            current.update(row["path"] for row in model.rows[min(anchor, index):max(anchor, index) + 1])
+            touched = [row["path"] for row in model.rows[min(anchor, index):max(anchor, index) + 1]]
+            current.update(touched)
         elif control:
             path = model.rows[index]["path"]
             current.symmetric_difference_update({path})
+            touched = [path]
         else:
             current = {model.rows[index]["path"]}
+            touched = [model.rows[index]["path"]]
         if not shift:
             self._anchors[section] = index
         if section == "available":
             order = [path for path in self._selected_available if path in current]
             ordered = set(order)
-            for row in model.rows:
-                if row["path"] in current and row["path"] not in ordered:
-                    order.append(row["path"])
-                    ordered.add(row["path"])
+            order.extend(path for path in touched if path in current and path not in ordered)
             self._selected_available = order
         else:
             self._selected_queue = current
@@ -461,7 +464,7 @@ class PresentationBridge(QObject):
         if self._building:
             return
         membership = set(self._queue)
-        known = {str(record.path) for record in self._records}
+        known = self._records_by_path()
         added = 0
         for path in paths:
             path = str(path) if str(path) in known else str(_path(path))
@@ -476,7 +479,7 @@ class PresentationBridge(QObject):
 
     @Slot()
     def addSelected(self):
-        shown = {row["path"] for row in self._available.rows}
+        shown = self._available.path_indices
         self._append(path for path in self._selected_available if path in shown)
 
     @Slot()
@@ -565,6 +568,7 @@ class PresentationBridge(QObject):
     def _records_by_path(self):
         if self._indexed_records is not self._records:
             self._record_lookup = {str(record.path): record for record in self._records}
+            self._workflows = sorted({record.workflow for record in self._records}, key=str.casefold)
             self._indexed_records = self._records
         return self._record_lookup
 

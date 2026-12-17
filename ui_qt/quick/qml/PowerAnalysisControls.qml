@@ -8,7 +8,7 @@ Rectangle {
     id: panel
     required property var bridge
     required property var colors
-    readonly property var state: bridge ? bridge.snapshot : ({})
+    readonly property var state: bridge ? bridge.viewState : ({})
     objectName: "power_analysis_results"
     visible: state.analysisEnabled === true
     implicitHeight: visible ? (state.analysisShowResults ? 245 : actions.implicitHeight + summary.implicitHeight + 22) : 0
