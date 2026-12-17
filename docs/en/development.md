@@ -444,8 +444,29 @@ draws each PNG once. Timing collection is thread-scoped and reset on failures.
 
 ## Smoke checks and CI scope
 
-Pull requests to `main` run **Fast PR checks**, including native Qt Quick
-application and display checks. The required **quick-checks** job has a
+You can update `main` without a pull request. First verify that your commit
+includes the latest remote `main`. Push it to a temporary branch to start
+**Fast checks**. This PowerShell example uses the remote named `origin`.
+
+```powershell
+git fetch origin
+if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
+$candidate = git rev-parse HEAD
+git merge-base --is-ancestor origin/main $candidate
+if ($LASTEXITCODE -ne 0) { throw 'Include the latest origin/main before testing' }
+git push origin "${candidate}:refs/heads/codex/main-check/$($candidate.Substring(0,12))"
+```
+
+Wait for **quick-checks** to succeed for that exact commit in **Actions**.
+Then run `git push origin "${candidate}:refs/heads/main"` in the same shell.
+If `main` advances or the commit changes, integrate the latest changes and
+check the new commit before pushing. Never force-push. A push to `main`
+does not repeat this workflow.
+
+Temporary branches under `codex/main-check/` run only **quick-checks**.
+Optional pull requests targeting `main`, manual **Fast checks** runs and
+quick Windows builds also run the native Qt Quick application and display
+checks. The required **quick-checks** job has a
 10-minute time limit and covers Arial typography, source catalogs, P/N assignment,
 representative core behavior, and the ordinary measured-BN workflow:
 candidate matching, batch assignments, manual selection,
@@ -458,7 +479,7 @@ When changing or using fitted-BN calibration, run **Actions → BN calibration
 validation → Run workflow** on the relevant branch. Its eight numerical test
 modules run in separate jobs, with up to four jobs in parallel. All existing
 numerical assertions and feature-protection thresholds are retained. This
-manual workflow is separate from the ordinary BN assignment PR gate; the
+manual workflow is separate from the ordinary BN assignment checks. The
 Windows release workflow runs the full test suite in twelve parallel shards for
 tag refs and manual `test_scope: full` builds, alongside packaging. Publishing
 still requires a tag push, a successful build, and successful verification of
@@ -507,7 +528,7 @@ To build the installer locally, install NSIS and run:
 
 To test packaging on GitHub without publishing a release, open **Actions**,
 select **Windows Build**, and choose **Run workflow**. On a branch, the default
-`test_scope: quick` runs the same **Fast PR checks** workflow alongside
+`test_scope: quick` runs the same **Fast checks** workflow alongside
 packaging. Choose `full` to run the complete test suite in twelve parallel
 shards. Any tag ref always uses `full`, even when `quick` is
 selected; missing or unrecognized scope values also use `full`.

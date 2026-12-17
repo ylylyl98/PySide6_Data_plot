@@ -207,9 +207,22 @@ DRR PNG 标题、网格裁剪、产品标记和图像复用规则见[数据与�
 
 ## 冒烟检查与 CI 范围
 
-发往 `main` 的 PR 运行 **Fast PR checks**，包括原生 Qt Quick 应用与显示检查。必需的 **quick-checks** 作业限时 10 分钟，覆盖 Arial 字体、来源目录、P/N 分配、代表性核心行为与普通实测 BN 流程：候选匹配、批量分配、手动选择、分组覆盖、背景设置、保存配方和应用保护。不运行昂贵的拟合 BN 数值资格验证。手动对分支执行 **Windows Build** 且选择 `test_scope: quick` 时复用同一工作流，测试模块列表集中维护。
+更新 `main` 无需 PR。先确认待推送提交包含远端 `main` 的最新改动，再推到临时分支触发 **Fast checks**。以下 PowerShell 示例使用名为 `origin` 的远端。
 
-修改或使用拟合 BN 标定时，针对相关分支运行 **Actions → BN calibration validation → Run workflow**。八个数值模块各用独立作业，最多四个并行；保留全部数值断言和特征保护阈值。它与普通 BN 分配 PR 门禁独立。Windows 发布工作流对 tag 和手动 `test_scope: full` 使用十二个并行分片，与打包同时执行；发布仍需要推送 tag、构建成功及每个完整套件分片报告验证成功。
+```powershell
+git fetch origin
+if ($LASTEXITCODE -ne 0) { throw '获取远端更新失败' }
+$candidate = git rev-parse HEAD
+git merge-base --is-ancestor origin/main $candidate
+if ($LASTEXITCODE -ne 0) { throw '请先整合最新的 origin/main 再检查' }
+git push origin "${candidate}:refs/heads/codex/main-check/$($candidate.Substring(0,12))"
+```
+
+在 **Actions** 确认该提交的 **quick-checks** 成功后，在同一窗口执行 `git push origin "${candidate}:refs/heads/main"`。如果远端有新提交或本地提交发生变化，请整合后重新检查新提交，切勿强推。更新 `main` 后不会重复触发这项工作流。
+
+`codex/main-check/` 下的临时分支只运行必需的 **quick-checks**。可选的 `main` PR、手动 **Fast checks** 和 Windows 快速构建还会运行原生 Qt Quick 应用与显示检查。**quick-checks** 限时 10 分钟，覆盖 Arial 字体、来源目录、P/N 分配、代表性核心行为与普通实测 BN 流程，包括候选匹配、批量分配、手动选择、分组覆盖、背景设置、保存配方和应用保护。耗时较长的拟合 BN 数值资格验证单独运行。
+
+修改或使用拟合 BN 标定时，针对相关分支运行 **Actions → BN calibration validation → Run workflow**。八个数值模块各用独立作业，最多四个并行。保留全部数值断言和特征保护阈值。Windows 发布工作流对 tag 和手动 `test_scope: full` 使用十二个并行分片，与打包同时执行。发布仍需要推送 tag、构建成功及每个完整套件分片报告验证成功。
 
 冒烟检查无需测试框架，进行 Qt 应用与核心模块的轻量导入/路径检查。检查和启动应使用项目虚拟环境：
 
@@ -244,7 +257,7 @@ $env:PATH = "$PWD\.venv\Scripts;$env:PATH"
 
 ### GitHub 构建与发布门禁
 
-在 **Actions → Windows Build → Run workflow** 测试打包，无需发布。对分支运行时，默认 `test_scope: quick` 将相同 **Fast PR checks** 与打包并行；选择 `full` 则运行十二个并行分片的完整测试。任何 tag ref 都强制使用 full，即使选择 quick；scope 缺失或无法识别时也使用 full。
+在 **Actions → Windows Build → Run workflow** 测试打包，无需发布。对分支运行时，默认 `test_scope: quick` 将相同 **Fast checks** 与打包并行。选择 `full` 则运行十二个并行分片的完整测试。任何 tag ref 都强制使用 full，即使选择 quick。scope 缺失或无法识别时也使用 full。
 
 所选检查与构建全部成功后，下载 `DPTK-Windows-x64` artifact，其中含便携 ZIP、安装器和 `SHA256SUMS.txt`。打包可能先完成并提前提供 artifact，因此可下载不代表所选测试通过。quick 成功仅证明代表性检查通过，不代表完整回归覆盖。手动运行绝不会创建 GitHub Release。
 

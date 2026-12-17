@@ -11,7 +11,7 @@ comparison, power dependence, MCD, SHG, peak analysis, and PowerPoint slide buil
 · [User guide](docs/en/user-guide.md)
 · [Report an issue](https://github.com/ylylyl98/PySide6_Data_plot/issues)
 
-[![Fast PR checks](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml/badge.svg)](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml)
+[![Fast checks](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml/badge.svg)](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml)
 · [Windows build history](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/build-windows-release.yml)
 
 ## Contents
@@ -218,7 +218,7 @@ Start with the [development guide](docs/en/development.md) and repository
 `ui_qt/quick/` contains the native application bridge and QML interface.
 `app_version.py` is the application version source of truth.
 
-PR checks and release validation have different scopes. Tagged Windows releases
+To update `main` without a PR, follow the [pre-push checks](docs/en/development.md#smoke-checks-and-ci-scope). Tagged Windows releases
 require the full test suite and packaged-application checks; an Actions artifact
 alone is not proof that a release passed all checks.
 

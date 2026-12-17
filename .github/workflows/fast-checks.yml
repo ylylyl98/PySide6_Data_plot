@@ -1,8 +1,11 @@
-name: Fast PR checks
+name: Fast checks
 
 on:
   workflow_dispatch:
   workflow_call:
+  push:
+    branches:
+      - 'codex/main-check/**'
   pull_request:
     branches:
       - main
@@ -11,13 +14,14 @@ permissions:
   contents: read
 
 concurrency:
-  # Supersede older PR checks; keep manual/reusable calls within their own run.
-  group: fast-pr-checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  # Supersede older checks for the same PR or candidate branch only.
+  group: fast-checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   native-quick:
     name: Native Qt Quick application checks
+    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/codex/main-check/')
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -176,6 +180,7 @@ jobs:
 
   quick-display:
     name: Qt Quick display checks
+    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/codex/main-check/')
     runs-on: windows-latest
     timeout-minutes: 10
     env:

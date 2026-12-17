@@ -10,7 +10,7 @@ PowerPoint 幻灯片制作，可同时保存图片、数值结果及处理元数
 · [使用指南](docs/zh-CN/user-guide.md)
 · [反馈问题](https://github.com/ylylyl98/PySide6_Data_plot/issues)
 
-[![Fast PR checks](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml/badge.svg)](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml)
+[![Fast checks](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml/badge.svg)](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/fast-checks.yml)
 · [Windows 构建记录](https://github.com/ylylyl98/PySide6_Data_plot/actions/workflows/build-windows-release.yml)
 
 ## 目录
@@ -188,7 +188,7 @@ py -3.13 -m venv .venv
 科学处理代码位于 `core/`；`ui_qt/quick/` 包含原生应用桥接和 QML 界面。
 `app_version.py` 是应用版本号的唯一来源。
 
-PR 检查与正式发布验证的范围不同。带标签的 Windows 发布要求完整测试集和打包后应用检查通过；
+更新 `main` 无需 PR，操作步骤见[推送前检查](docs/zh-CN/development.md#冒烟检查与-ci-范围)。带标签的 Windows 发布要求完整测试集和打包后应用检查通过。
 仅出现 Actions 构建产物，并不代表发布已经通过全部检查。
 
 反馈问题时，请提供应用版本、工作流、复现步骤及界面错误信息。
