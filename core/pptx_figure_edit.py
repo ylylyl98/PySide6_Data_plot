@@ -73,7 +73,7 @@ def load_figure(record):
     return record, cube, params
 
 
-def save_figure_edit(record, cube, params, snapshot, *, report=False):
+def save_figure_edit(record, cube, params, snapshot):
     """Publish a new PNG/DAT version without overwriting prior exports.
 
     The copied DAT is byte-for-byte identical to the loaded numerical input.
@@ -102,7 +102,7 @@ def save_figure_edit(record, cube, params, snapshot, *, report=False):
     stem = Path(parent_name).stem
     serial = 1
     while True:
-        base = f"{stem}_{'HTML' if report else 'PPT'}_{serial:02d}"
+        base = f"{stem}_PPT_{serial:02d}"
         targets = [directory / (base + suffix) for suffix in (".png", ".dat", ".metadata.json")]
         if not any(path.exists() for path in targets):
             break

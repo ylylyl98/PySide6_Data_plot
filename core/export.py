@@ -367,7 +367,7 @@ def create_unique_package_dir(root: str | Path, base: str) -> Path:
 
 
 def _save_heatmap_png(path: Path, cube: DataCube, params: HeatmapParams, *, drr: bool,
-                      png_title: str | None = None) -> Path:
+                      png_title: str | None = None, png_metadata: dict[str, str] | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if params.y_axis_log and np.any(np.asarray(cube.gate) <= 0):
         positive = np.isfinite(cube.gate) & (np.asarray(cube.gate) > 0)
@@ -392,6 +392,7 @@ def _save_heatmap_png(path: Path, cube: DataCube, params: HeatmapParams, *, drr:
             pad_inches=0,
             # Lower zlib effort changes file size, not the decoded pixels.
             pil_kwargs={"compress_level": 1},
+            **({"metadata": png_metadata} if png_metadata else {}),
         )
     finally:
         plt.close(fig)

@@ -1404,7 +1404,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                       if keep_background else "Measurement selection cleared.")
 
     def _submit(self, kind, operation):
-        if kind not in {"ppt-load", "ppt-export"}:
+        if kind not in {"ppt-load", "ppt-export", "report-export"}:
             self._ppt_leave_display()
             self._ppt_record = None
         if kind.startswith("load"):
@@ -1499,7 +1499,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                 self._review_error = error
             self._message(error)
             return
-        if kind in {"ppt-load", "ppt-export"}:
+        if kind in {"ppt-load", "ppt-export", "report-export"}:
             try:
                 self._ppt_finish(kind, result)
             except (ValueError, TypeError, KeyError, OSError) as exc:

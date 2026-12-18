@@ -5,6 +5,8 @@ from the browser is interpreted as a path, argument, URL or display setting.
 """
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -27,15 +29,72 @@ def _read(path):
     return config
 
 
-def _replace(path, data):
-    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            stream.write(data)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+# Only visual settings travel with the preview. Never store the local link
+# token, paths, measurement values or full UI state in the shared PNG.
+_VIEW_KEY = "DPTK.Views"
+_VIEW_LIMIT = 10
+_FIELDS = ("xlim", "ylim", "cmap", "log_scale", "center_zero", "clip_outliers",
+           "split_scale", "vmin", "vmax", "png_width_scale")
+
+
+@dataclass(frozen=True)
+class ReportView:
+    preview: Path
+    digest: str | None
+    source: str
+    views: tuple[dict, ...]
+
+
+def _settings(params):
+    if params.right_axis is not None or params.y_axis_log:
+        raise ValueError("HTML reports cannot restore a secondary or logarithmic Y axis.")
+    values = asdict(params)
+    for key in ("xlim", "ylim"):
+        values[key] = list(values[key])
+    return {key: values[key] for key in _FIELDS}
+
+
+def _preview(item):
+    preview = Path(item["preview"])
+    if (preview.suffix.lower() != ".png" or not preview.parent.name.lower().endswith(".assets")
+            or preview.resolve() == Path(item["png"]).resolve() or preview.is_symlink()):
+        raise ValueError("The report preview location is invalid.")
+    return preview
+
+
+def _digest(path):
+    return sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def _load_view(preview, record, cube, params):
+    from io import BytesIO
+    from PIL import Image
+    from core.pptx_figure_edit import figure_params
+
+    identity = [record.png_path.name, cube._quick_pl_signatures[0][-1],
+                cube._ppt_metadata_signatures[str(record.metadata_path.resolve())]]
+    source = sha256(json.dumps(identity).encode()).hexdigest()
+    original = (_settings(params),)
+    if not preview.exists():
+        return params, ReportView(preview, None, source, original)
+    data = preview.read_bytes()
+    digest = sha256(data).hexdigest()
+    # Earlier releases published an exact copy of the numbered HTML export.
+    with Image.open(BytesIO(data)) as image:
+        raw = image.info.get(_VIEW_KEY)
+    if raw is None and digest == _digest(record.png_path):
+        return params, ReportView(preview, digest, source, original)
+    if not isinstance(raw, str) or len(raw) > 65536:
+        raise ValueError("The report PNG has no DPTK display settings. Check the link before saving.")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or payload.get("version") != 1 or payload.get("source") != source:
+        raise ValueError("The report PNG belongs to another data version. Check its source before saving.")
+    views = payload.get("views")
+    if (not isinstance(views, list) or not 1 <= len(views) <= _VIEW_LIMIT + 1
+            or any(not isinstance(view, dict) or set(view) != set(_FIELDS) for view in views)):
+        raise ValueError("Invalid DPTK report display history.")
+    params = figure_params(replace(record, plot={**record.plot, **views[-1]}))
+    return params, ReportView(preview, digest, source, tuple(views))
 
 
 def load_link(path, token):
@@ -47,22 +106,53 @@ def load_link(path, token):
     records = index.find_png(png, metadata_path=png.with_suffix(".metadata.json"))
     if len(records) != 1 or records[0].workflow not in {"pl", "drr"}:
         raise ValueError("This report figure needs its original DAT and display metadata.")
-    return (*load_figure(records[0]), None, token)
+    record, cube, params = load_figure(records[0])
+    params, view = _load_view(_preview(item), record, cube, params)
+    return record, cube, params, None, token, view
 
 
-def publish_edit(path, token, previous, updated):
-    """Only an explicit App save may advance the link and its display copy."""
-    config = _read(path)
-    item = config["figures"][token]
-    if Path(item["png"]).resolve() != previous.png_path.resolve():
-        raise ValueError("The report link changed. Reopen the figure before editing again.")
-    preview = Path(item["preview"])
-    if preview.suffix.lower() != ".png" or not preview.parent.name.lower().endswith(".assets"):
-        raise ValueError("The report preview location is invalid.")
+def save_report_view(path, token, record, cube, view, params):
+    """Atomically publish pixels and history together, leaving the source export intact."""
+    from ui_qt.quick.pl_workflow import verify_signatures
+
+    def validate():
+        item = _read(path)["figures"][token]
+        if (Path(item["png"]).resolve() != record.png_path.resolve() or _preview(item) != view.preview
+                or _digest(view.preview) != view.digest):
+            raise ValueError("The report link or plot changed. Reopen it before saving.")
+        verify_signatures(cube._quick_pl_signatures)
+        metadata = record.metadata_path.resolve()
+        data = metadata.read_bytes()
+        if sha256(data).hexdigest() != cube._ppt_metadata_signatures[str(metadata)]:
+            raise ValueError("The figure metadata changed. Reopen the plot before saving.")
+        return data
+
+    metadata = validate()
+    settings = _settings(params)
+    if settings == view.views[-1]:
+        return view
+    from core.export import _save_heatmap_png
+    from core.pptx_figure_edit import figure_params
+    # Confirm the edited view can be restored before replacing a working preview.
+    figure_params(replace(record, plot={**record.plot, **settings}))
+    payload = json.loads(metadata.decode("utf-8-sig"))
+    figure = payload.get("figures", {}).get(record.png_path.name, {})
+    title = figure.get("display_title", payload.get("display_title"))
+    views = (*view.views[-_VIEW_LIMIT:], settings)
+    text = json.dumps(dict(version=1, source=view.source, views=views),
+                      separators=(",", ":"), allow_nan=False)
+    if len(text) > 65536:
+        raise ValueError("The report display history is too large.")
+    preview = view.preview
     preview.parent.mkdir(exist_ok=True)
-    item["png"] = str(updated.png_path)
-    _replace(preview, updated.png_path.read_bytes())
-    _replace(path, json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8"))
+    with tempfile.TemporaryDirectory(prefix=".dptk-", dir=preview.parent) as folder:
+        staged = Path(folder) / preview.name
+        _save_heatmap_png(staged, cube, params, drr=record.workflow == "drr", png_title=title,
+                          png_metadata={_VIEW_KEY: text})
+        updated = replace(view, digest=_digest(staged), views=views)
+        validate()
+        staged.replace(preview)
+    return updated
 
 
 def _listen(port, tokens, dispatch):

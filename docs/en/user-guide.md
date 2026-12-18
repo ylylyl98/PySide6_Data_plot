@@ -450,9 +450,12 @@ Double-click a linked plot or choose **Open in DPTK** in the enlarged view to lo
 saved DAT and display settings. Allow local connections only for a trusted report.
 Embedded plots remain available when DPTK is closed.
 
-After adjusting the axes or color limits, click **Save PNG + DAT** once. DPTK saves
-a numbered version such as `_HTML_01` beside the export and updates the preview in
-the report's adjacent `.assets` folder. Choose **Reload DPTK plots** or refresh the page.
+After adjusting the axes or color limits, click **Save PNG + DAT** once. For a plot
+opened from HTML, DPTK reuses the linked DAT and updates one PNG in the report's
+adjacent `.assets` folder. Saving an unchanged view skips the write. The PNG stores
+the current view and up to ten previous sets of display settings. Reopening the plot
+loads the latest view. Keep the linked export and its metadata, including any older
+numbered files such as `_HTML_01`. Choose **Reload DPTK plots** or refresh the page.
 The original files, PowerPoint slides and peak summaries stay unchanged. Open the
 original measurement to change the background or numerical processing.
 

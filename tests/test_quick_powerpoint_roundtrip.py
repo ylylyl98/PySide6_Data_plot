@@ -125,22 +125,98 @@ def isolated():
             wait(lambda: b._ppt_record is not None and not b._busy)
             self.assertEqual(b._ppt_record.dat_path, record.dat_path)
             self.assertEqual(b._report_token, key)
+            self.assertEqual(b.snapshot["exportLabel"], "Save PNG + DAT")
+            source = {f: f.read_bytes() for f in record.png_path.parent.iterdir() if f.is_file()}
+            link = config.read_bytes()
             self.assertTrue(b._drr_display.setNumber("axis.xmin", "2.8"))
             b.invoke("export")
             wait(lambda: not b._busy)
             self.assertTrue(preview.exists(), b._status)
-            self.assertEqual(preview.read_bytes(), b._ppt_record.png_path.read_bytes())
-            self.assertEqual(b._ppt_record.dat_path.read_bytes(), record.dat_path.read_bytes())
+            self.assertNotEqual(preview.read_bytes(), original)
+            self.assertEqual(b._ppt_record.dat_path, record.dat_path)
             self.assertEqual(record.png_path.read_bytes(), original)
-            self.assertIn("_HTML_01", b._ppt_record.png_path.name)
+            self.assertEqual(b._ppt_record.png_path, record.png_path)
+            self.assertEqual(config.read_bytes(), link)
+            with Image.open(preview) as image:
+                settings = image.info["DPTK.Views"]
+                self.assertNotIn(key, settings)
+                self.assertNotIn(str(self.root), settings)
+                self.assertEqual([v["xlim"][0] for v in json.loads(settings)["views"]], [1., 2.8])
+            stamp = preview.stat().st_mtime_ns
+            with patch("core.export._save_heatmap_png") as render:
+                b.invoke("export")
+                wait(lambda: not b._busy)
+                self.assertIn("No changes", b._status)
+                render.assert_not_called()
+            self.assertEqual(preview.stat().st_mtime_ns, stamp)
             self.assertEqual(self.service.updates, [])
             b._ppt_leave_display()
             self.assertIsNone(b._report_token)
+            self.assertEqual(b.snapshot["exportLabel"], "Save PNG + DAT")
             self.assertEqual(post(), 202)
             wait(lambda: b._ppt_record is not None and not b._busy)
             self.assertEqual(b._ppt_params.xlim[0], 2.8)
             self.assertIsNone(b._ppt_params.split_scale)
             self.assertEqual((b._ppt_params.vmin, b._ppt_params.vmax), (2., 7.))
+            b.invoke("export")
+            wait(lambda: not b._busy)
+            self.assertIn("No changes", b._status)
+            self.assertEqual(preview.stat().st_mtime_ns, stamp)
+            self.assertTrue(b._drr_display.setNumber("axis.xmin", "2.9"))
+            b.invoke("export")
+            wait(lambda: not b._busy)
+            self.assertEqual([v["xlim"][0] for v in b._report_view.views], [1., 2.8, 2.9])
+            self.assertEqual(list(preview.parent.iterdir()), [preview])
+            self.assertEqual({f: f.read_bytes() for f in record.png_path.parent.iterdir() if f.is_file()}, source)
+            self.assertEqual(config.read_bytes(), link)
+            self.assertEqual(self.service.updates, [])
+
+        def test_report_reuses_legacy_export_and_rejects_stale_or_failed_writes(self):
+            from ui_qt.quick.report_links import load_link, save_report_view
+            from PIL.PngImagePlugin import PngInfo
+            seed = self.seed("pl", split=True)
+            preview = self.root / "Report.assets" / "sample.png"
+            preview.parent.mkdir()
+            preview.write_bytes(seed.png_path.read_bytes())
+            path = self.root / "links.json"
+            path.write_text(json.dumps(dict(port=8500, figures=dict(
+                test=dict(png=str(seed.png_path), preview=str(preview))))))
+            record, cube, params, _, _, view = load_link(path, "test")
+            original = preview.read_bytes()
+
+            def save(new_view, settings):
+                return save_report_view(path, "test", record, cube, new_view, settings)
+
+            self.assertIs(save(view, params), view)
+            new_params = replace(params, cmap="inferno", png_width_scale=2.)
+            with patch("core.export._save_heatmap_png", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    save(view, new_params)
+            self.assertEqual(preview.read_bytes(), original)
+            self.assertEqual(list(preview.parent.iterdir()), [preview])
+            updated = save(view, new_params)
+            self.assertEqual(load_link(path, "test")[2], new_params)
+            self.assertNotEqual(preview.read_bytes(), original)
+            with self.assertRaisesRegex(ValueError, "plot changed"):
+                save(view, params)
+
+            # Use tiny PNGs to exercise the history limit without 12 full renders.
+            def render(target, *args, png_metadata, **kwargs):
+                info = PngInfo()
+                for key, value in png_metadata.items():
+                    info.add_text(key, value)
+                Image.new("RGB", (10, 10)).save(target, pnginfo=info)
+
+            with patch("core.export._save_heatmap_png", side_effect=render):
+                for index in range(12):
+                    updated = save(updated, replace(new_params, vmax=10.+index))
+            self.assertEqual([v["vmax"] for v in load_link(path, "test")[-1].views], list(range(11, 22)))
+            last = preview.read_bytes()
+            record.dat_path.write_bytes(record.dat_path.read_bytes() + b"\n")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                save(updated, params)
+            self.assertEqual(preview.read_bytes(), last)
+            self.assertEqual(list(preview.parent.iterdir()), [preview])
 
         def load_measurement(self, workflow, path):
             self.bridge.selectWorkflow(workflow)
