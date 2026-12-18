@@ -120,6 +120,8 @@ jobs:
           tests.test_quick_measurement_selection
           tests.test_quick_plot_surface
           tests.test_quick_main_responsiveness
+          tests.test_workflow_lazy_imports
+          tests.test_png_mesh
           tests.test_color_range_controller
           tests.test_quick_color_range_adapters
           tests.test_quick_color_range_bar
@@ -129,6 +131,8 @@ jobs:
           tests.test_drr_display_state
           tests.test_display_recommendations
           tests.test_drr_recommendations
+          tests.test_drr_quick_review
+          tests.test_drr_review_cache
           tests.test_quick_drr_restart_ranges
           tests.test_quick_drr_workflow
           tests.test_quick_drr_export_names

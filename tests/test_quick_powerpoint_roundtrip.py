@@ -85,6 +85,63 @@ def isolated():
                        delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(map(str, waves)), comments="")
             return path
 
+        def test_html_double_click_opens_dat_and_save_does_not_update_powerpoint(self):
+            from http.client import HTTPConnection
+            import socket
+            from ui_qt.quick.report_links import ReportLinks
+            record = self.seed("drr", split=True)
+            metadata = record.metadata_path
+            payload = json.loads(metadata.read_text())
+            payload["figures"][record.png_path.name]["plot"]["split_scale"]["right_vmin"] = 2
+            metadata.write_text(json.dumps(payload))
+            original = record.png_path.read_bytes()
+            key = "ab" * 32
+            preview = self.root / "Sample.assets" / "plot.png"
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            config = self.root / "links.json"
+            config.write_text(json.dumps(dict(port=port, figures={
+                key: dict(png=str(record.png_path), preview=str(preview))})))
+            b = self.bridge
+            b._report_links = ReportLinks(b, config)
+
+            def post(body=key, origin="null", path="/open"):
+                client = HTTPConnection("127.0.0.1", port, timeout=3)
+                try:
+                    client.request("POST", path, body,
+                                   {"Origin": origin, "Content-Type": "text/plain;charset=UTF-8"})
+                    return client.getresponse().status
+                finally:
+                    client.close()
+
+            self.assertEqual(post(origin="https://example.org"), 403)
+            self.assertEqual(post(path="/other"), 403)
+            self.assertEqual(post("f" * 64), 403)
+            self.assertEqual(post(str(record.png_path)), 403)
+            app.processEvents()
+            self.assertIsNone(b._ppt_record)
+            self.assertEqual(post(), 202)
+            wait(lambda: b._ppt_record is not None and not b._busy)
+            self.assertEqual(b._ppt_record.dat_path, record.dat_path)
+            self.assertEqual(b._report_token, key)
+            self.assertTrue(b._drr_display.setNumber("axis.xmin", "2.8"))
+            b.invoke("export")
+            wait(lambda: not b._busy)
+            self.assertTrue(preview.exists(), b._status)
+            self.assertEqual(preview.read_bytes(), b._ppt_record.png_path.read_bytes())
+            self.assertEqual(b._ppt_record.dat_path.read_bytes(), record.dat_path.read_bytes())
+            self.assertEqual(record.png_path.read_bytes(), original)
+            self.assertIn("_HTML_01", b._ppt_record.png_path.name)
+            self.assertEqual(self.service.updates, [])
+            b._ppt_leave_display()
+            self.assertIsNone(b._report_token)
+            self.assertEqual(post(), 202)
+            wait(lambda: b._ppt_record is not None and not b._busy)
+            self.assertEqual(b._ppt_params.xlim[0], 2.8)
+            self.assertIsNone(b._ppt_params.split_scale)
+            self.assertEqual((b._ppt_params.vmin, b._ppt_params.vmax), (2., 7.))
+
         def load_measurement(self, workflow, path):
             self.bridge.selectWorkflow(workflow)
             self.bridge.selectFiles([QUrl.fromLocalFile(str(path))])

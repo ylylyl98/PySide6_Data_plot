@@ -40,6 +40,7 @@ class _CanvasBackend(QObject):
     def __init__(self, canvas):
         super().__init__()
         self._canvas_ref = weakref.ref(canvas)
+        self.preview_active = False
         self._cursor_text = ""
         self.rubberband = None
         self._timer = QTimer(self)
@@ -57,6 +58,10 @@ class _CanvasBackend(QObject):
     def cursorText(self):
         return self._cursor_text
 
+    @Property(bool, notify=frameGenerationChanged)
+    def previewActive(self):
+        return self.preview_active
+
     def set_cursor_text(self, text):
         if text != self._cursor_text:
             self._cursor_text = text
@@ -71,7 +76,7 @@ class _CanvasBackend(QObject):
     @Slot()
     def _queue_draw(self):
         canvas = self._canvas_ref()
-        if canvas is not None and not canvas.closed and not self._timer.isActive():
+        if canvas is not None and not canvas.closed and not self.preview_active and not self._timer.isActive():
             self._timer.start(0)
 
     @Slot()

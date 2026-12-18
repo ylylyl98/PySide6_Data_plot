@@ -34,7 +34,7 @@ from core.loader import (
     load_xlsx_map,
     resolve_xlsx_y_label,
 )
-from core import processing_run as processing_impl
+from core.spectral_header import parse_spectral_column_name
 from core.processing import (
     PowerSeriesFile,
     PowerSweepPoint,
@@ -297,8 +297,10 @@ def load_compare_cubes(
     log_scale: bool = False,
     y_axis: str = "auto",
 ) -> Dict[str, DataCube]:
+    from core.processing_run import resolve_shared_y_axis_request
+
     pairs = selection.as_pairs()
-    effective_y_axis = processing_impl.resolve_shared_y_axis_request(list(pairs.values()), y_axis)
+    effective_y_axis = resolve_shared_y_axis_request(list(pairs.values()), y_axis)
     return {
         name: load_pl(folder, fn, log_scale=log_scale, y_axis=effective_y_axis)
         for name, fn in pairs.items()
@@ -309,8 +311,26 @@ def get_power_series_groups(files: Sequence[str]) -> Dict[str, tuple[PowerSeries
     return {key: tuple(records) for key, records in group_power_series_files(files).items()}
 
 
+@lru_cache(maxsize=1 << 16)
+def _power_column_key(text: str) -> str:
+    # Match processing_run._norm_column_text without initializing SciPy and
+    # pyplot for a header scan. Keep the original candidate and column order.
+    text = re.sub(r"\(.*?\)", "", text.strip().lower())
+    return text.translate(_POWER_COLUMN_TRANSLATION)
+
+
+_POWER_COLUMN_TRANSLATION = str.maketrans("", "", " _/\\-")
+
+
 def _find_table_column(columns: Sequence[str], candidates: Sequence[str]) -> str | None:
-    return processing_impl._find_col_by_priority(list(columns), list(candidates))
+    first = {}
+    for column in columns:
+        first.setdefault(_power_column_key(column), column)
+    for candidate in candidates:
+        key = _power_column_key(candidate)
+        if key in first:
+            return first[key]
+    return None
 
 
 def _power_table_columns(columns: Sequence[str]) -> tuple[str | None, str | None, list[str]]:
@@ -328,7 +348,7 @@ def _classified_table_columns(columns: tuple[str, ...]) -> tuple[str | None, str
     )
     stage_col = _find_table_column(cols, ["stage_pos", "stage position", "stagepos", "stage"])
     spectrum_cols = [
-        column for column in cols if processing_impl._parse_spec_axis_from_colname(column.strip()) is not None
+        column for column in cols if parse_spectral_column_name(column.strip()) is not None
     ]
     return power_col, stage_col, tuple(spectrum_cols)
 
@@ -495,7 +515,7 @@ def _load_power_sweep_csv_cached(
     # Keep the duplicate column containing the most finite measurements.
     spectral_groups: dict[float, list[str]] = {}
     for column in spectrum_cols:
-        value = processing_impl._parse_spec_axis_from_colname(column)
+        value = parse_spectral_column_name(column)
         if value is not None:
             spectral_groups.setdefault(round(float(value), 9), []).append(column)
     chosen_columns: list[str] = []
@@ -670,7 +690,9 @@ def load_power_series_cube(
     if not records:
         raise ValueError("Selected power-dependent group is empty.")
 
-    effective_y_axis = processing_impl.resolve_shared_y_axis_request(
+    from core.processing_run import resolve_shared_y_axis_request
+
+    effective_y_axis = resolve_shared_y_axis_request(
         [record.file_name for record in records],
         y_axis,
     )

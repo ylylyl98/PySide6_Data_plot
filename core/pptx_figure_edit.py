@@ -35,7 +35,11 @@ def figure_params(record):
         raise ValueError("The PNG has invalid logarithmic color limits.")
     split = payload.get("split_scale")
     if split:
-        payload["split_scale"] = SplitColorScale(**split)
+        # JSON often encodes exact color endpoints as integers. Qt's numeric
+        # editors need floats when formatting with a precision argument.
+        payload["split_scale"] = SplitColorScale(**{
+            name: value if name == "show_boundary" or value is None else float(value)
+            for name, value in split.items()})
         for low, high in payload["split_scale"].bounds:
             if not all(math.isfinite(float(x)) for x in (low, high)) or low >= high:
                 raise ValueError("The PNG has invalid saved region color limits.")
@@ -69,7 +73,7 @@ def load_figure(record):
     return record, cube, params
 
 
-def save_figure_edit(record, cube, params, snapshot):
+def save_figure_edit(record, cube, params, snapshot, *, report=False):
     """Publish a new PNG/DAT version without overwriting prior exports.
 
     The copied DAT is byte-for-byte identical to the loaded numerical input.
@@ -98,7 +102,7 @@ def save_figure_edit(record, cube, params, snapshot):
     stem = Path(parent_name).stem
     serial = 1
     while True:
-        base = f"{stem}_PPT_{serial:02d}"
+        base = f"{stem}_{'HTML' if report else 'PPT'}_{serial:02d}"
         targets = [directory / (base + suffix) for suffix in (".png", ".dat", ".metadata.json")]
         if not any(path.exists() for path in targets):
             break

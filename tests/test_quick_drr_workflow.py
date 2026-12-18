@@ -132,6 +132,295 @@ class QuickDrrWorkflowTests(unittest.TestCase):
                   and bridge._canvas.frame_generation > 0 and not bridge._plot_timer.isActive()
                   and not bridge._canvas.backend._timer.isActive())
 
+    def review_csv(self, suffix, minute, *, run="A", reference=False, complete=True, accumulations=20):
+        path = self.root / (f"YZ396_202611_p1_3.6KREF_690nmc_0p14sx{accumulations}_" + suffix + ".csv")
+        x = np.arange(161)
+        grid = np.linspace(650, 730, len(x))
+        rows = ["Vbg,Vtg," + ",".join(map(str, grid))]
+        for i in range(9):
+            signal = (np.full(len(x), 110. + .01 * minute) if reference else
+                      115 + i + 7 * np.exp(-((x - 55) / 8) ** 2) + np.exp(-((x - 105) / 8) ** 2))
+            rows.append(f"0,{0 if reference else i}," + ",".join(map(str, signal)))
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        common = dict(file_id=path.name, run_id=run, experiment_id="exp", planned_points=9,
+                      context=dict(exposure_ms=140, accumulations=accumulations),
+                      output={"file": path.name}, utc=f"2026-01-01T00:{minute:02d}:00Z")
+        with (self.root / "sample.experiment.events.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(dict(common, event="file_started")) + "\n")
+            if complete:
+                stream.write(json.dumps(dict(common, event="file_completed", csv_rows=9, csv_closed=True)) + "\n")
+        return path
+
+    def review_wait(self, bridge):
+        self.wait(lambda: not bridge._busy and not bridge._pending and bridge._review_job is None
+                  and not bridge._review_switching())
+
+    def live_bridge(self):
+        bridge = self.bridge()
+        bridge.setParameter("autoPreview", True)
+        bridge.setSourcePath(str(self.root))
+        self.review_wait(bridge)
+        return bridge
+
+    def test_quick_review_log_append_wakes_live_without_periodic_poll(self):
+        path = self.review_csv("TGonly", 15, complete=False)
+        bridge = self.live_bridge()
+        bridge._review_timer.setInterval(60000)
+        frames = []
+        def observe_canvas():
+            canvas = bridge._canvas
+            if canvas is not None:
+                canvas.frameReady.connect(lambda image, _: frames.append((canvas.backend.previewActive, image.size())))
+        bridge.plotBackendChanged.connect(observe_canvas)
+        self.assertFalse(bridge._sources)
+        log = self.root / "sample.experiment.events.jsonl"
+        self.assertIn(log.as_posix(), bridge._review_watcher.files())
+        event = json.loads(log.read_text(encoding="utf-8"))
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(dict(event, event="file_completed", csv_rows=9, csv_closed=True)) + "\n")
+        self.wait(lambda: bridge._review_current is not None)
+        self.assertEqual(bridge._sources, (str(path),))
+        self.wait_plot(bridge)
+        self.assertGreaterEqual(len(frames), 2)
+        self.assertTrue(frames[0][0])
+        self.assertFalse(frames[-1][0])
+        self.assertEqual(frames[0][1], frames[-1][1])
+        bridge.close()
+        self.assertFalse(bridge._review_watcher.files() or bridge._review_watcher.directories())
+
+    def test_quick_review_live_replaces_only_preview_then_restores_saved_background(self):
+        path = self.review_csv("TGonly", 15)
+        old = self.review_csv("BNbackground_001", 1, reference=True, run="old")
+        self.review_csv("BNbackground_002", 17, reference=True, complete=False)
+        bridge = self.live_bridge()
+        self.assertTrue(bridge.snapshot["canExport"], bridge.snapshot["status"])
+        self.assertEqual(bridge._drr_backgrounds, (old.name,))
+        self.assertEqual(bridge.snapshot["drrView"], "second")
+        self.assertIn("in progress", bridge.snapshot["drrReview"]["message"])
+        self.assertTrue(bridge.snapshot["drrReview"]["following"])
+        self.assertFalse(list(self.root.rglob("*.dat")))
+        self.assertTrue(bridge.snapshot["drrReview"]["warning"])
+        current = self.review_csv("BNbackground_002", 17, reference=True)
+        bridge._review_poll()
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_backgrounds, (current.name,), bridge.snapshot["status"])
+        self.assertFalse(bridge._review_pending)
+        self.assertFalse(list(self.root.rglob("*.png")))
+        self.wait_plot(bridge)
+        bridge.invoke("export")
+        self.review_wait(bridge)
+        self.assertTrue(bridge._review_saved, bridge.snapshot["status"])
+        self.assertTrue(list(self.root.rglob("*.dat")))
+        self.assertTrue(list(self.root.rglob("*.png")))
+        self.review_csv("BNbackground_003", 16, reference=True)
+        bridge._review_poll()
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_backgrounds, (current.name,))
+        bridge.selectFiles([QUrl.fromLocalFile(str(path))])
+        self.review_wait(bridge)
+        self.assertTrue(bridge._review_saved, bridge.snapshot["status"])
+        self.assertEqual(bridge._drr_backgrounds, (current.name,))
+
+    def test_quick_review_mixed_types_and_explicit_choice_stop_automatic_switch(self):
+        self.review_csv("TGonly", 14)
+        bn = self.review_csv("BNbackground", 10, reference=True)
+        n = self.review_csv("n_background", 11, reference=True)
+        bridge = self.live_bridge()
+        self.assertTrue(bridge.snapshot["backgroundRequired"])
+        self.assertIn("Multiple reference types", bridge.snapshot["drrReview"]["message"])
+        bridge.setParameter("reviewReference", bn.name)
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_backgrounds, (bn.name,), bridge.snapshot["status"])
+        self.assertFalse(bridge._review_follow)
+        before = dict(bridge._drr_display._numbers)
+        bridge.setParameter("reviewReference", n.name)
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_backgrounds, (n.name,))
+        self.assertEqual(before, bridge._drr_display._numbers)
+        self.review_csv("n_background_2", 13, reference=True)
+        self.review_csv("different", 28)
+        bridge._review_poll()
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_backgrounds, (n.name,))
+        self.assertTrue(bridge._review_locked)
+
+    def test_quick_review_self_fallback_live_navigation_and_folder_change(self):
+        first = self.review_csv("TGonly", 10)
+        bridge = self.live_bridge()
+        self.assertTrue(bridge.snapshot["canExport"], bridge.snapshot["status"])
+        self.assertEqual(bridge._drr_products.request.background_mode, "self-last")
+        self.assertIn("temporary", bridge.snapshot["drrReview"]["message"])
+        self.assertTrue(bridge.snapshot["drrReview"]["warning"])
+        ref = self.review_csv("Pbackground", 13, reference=True)
+        bridge._review_poll()
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_backgrounds, (ref.name,))
+        next_group = self.review_csv("BGonly", 24)
+        bridge._review_poll()
+        self.review_wait(bridge)
+        self.assertEqual(bridge._sources, (str(next_group),), bridge.snapshot["status"])
+        bridge.invoke("drr-previous")
+        self.review_wait(bridge)
+        self.assertEqual(bridge._sources, (str(first),))
+        self.assertFalse(bridge._review_follow)
+        bridge.invoke("drr-next")
+        self.review_wait(bridge)
+        self.assertEqual(bridge._sources, (str(next_group),))
+        folder = self.root / "new"
+        folder.mkdir()
+        bridge.setSourcePath(str(folder))
+        self.review_wait(bridge)
+        self.assertFalse(bridge._sources)
+        self.assertFalse(bridge.snapshot["canExport"])
+        self.assertTrue(bridge._review_follow)
+
+    def test_quick_review_next_uses_bn_then_prefers_matching_accumulations_unless_pinned(self):
+        first = self.review_csv("TGonly", 10, accumulations=10)
+        bn10 = self.review_csv("BNbackground", 11, reference=True, accumulations=10)
+        second = self.review_csv("BGonly", 12, accumulations=5)
+        bridge = self.live_bridge()
+        bridge.invoke("drr-previous")
+        self.review_wait(bridge)
+        self.assertEqual(bridge._sources, (str(first),))
+        self.assertEqual(bridge._drr_backgrounds, (bn10.name,))
+        bridge.invoke("drr-next")
+        self.review_wait(bridge)
+        self.assertEqual(bridge._sources, (str(second),))
+        self.assertEqual(bridge._drr_backgrounds, (bn10.name,))
+        self.assertIn("BN ×10, sample ×5", bridge.snapshot["drrReview"]["message"])
+        self.assertIsNotNone(bridge._drr_products.second)
+        self.assertTrue(bridge.snapshot["drrReview"]["warning"])
+        bn5 = self.review_csv("BNbackground", 15, reference=True, accumulations=5)
+        bridge._review_poll()
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_backgrounds, (bn5.name,))
+        bridge.setParameter("reviewReference", bn10.name)
+        self.review_wait(bridge)
+        self.review_csv("BNbackground_2", 13, reference=True, accumulations=5)
+        bridge._review_poll()
+        self.review_wait(bridge)
+        self.assertTrue(bridge._review_locked)
+        self.assertEqual(bridge._drr_backgrounds, (bn10.name,))
+        self.assertFalse(list(self.root.rglob("*.dat")))
+
+    def test_quick_review_navigation_retains_plot_until_ready_and_reuses_checked_result(self):
+        from ui_qt.quick import drr_review
+        first = self.review_csv("TGonly", 10)
+        latest = self.review_csv("BGonly", 18)
+        bn = self.review_csv("BNbackground", 11, reference=True)
+        bridge = self.live_bridge()
+        self.wait_plot(bridge)
+        original = bridge._drr_products
+        canvas = bridge._canvas
+        generation = canvas.frame_generation
+        entered, resume = Event(), Event()
+        prepare = drr_review._preview_product
+        def delayed(*args):
+            entered.set()
+            if not resume.wait(15):
+                raise TimeoutError("Navigation test did not release the worker")
+            return prepare(*args)
+        with patch.object(bridge, "_clear_plot", wraps=bridge._clear_plot) as clear:
+            with patch.object(drr_review, "_preview_product", delayed):
+                bridge.invoke("drr-previous")
+                try:
+                    self.wait(entered.is_set)
+                    self.assertTrue(bridge.snapshot["drrSwitching"])
+                    self.assertTrue(bridge.snapshot["inspectionVisible"])
+                    self.assertFalse(bridge.snapshot["workspaceMessage"])
+                    self.assertFalse(bridge.snapshot["canExport"])
+                    self.assertEqual(bridge._sources, (str(latest),))
+                    self.assertIs(bridge._drr_products, original)
+                    self.assertEqual(canvas.frame_generation, generation)
+                    gate = bridge._values["gate"]
+                    bridge.invoke("export")
+                    bridge.invoke("next-gate")
+                    bridge.invoke("drr-next")
+                    self.assertEqual(bridge._values["gate"], gate)
+                    self.assertEqual(len(bridge._pending), 1)
+                finally:
+                    resume.set()
+                self.review_wait(bridge)
+            self.wait_plot(bridge)
+            self.assertFalse(bridge.snapshot["drrSwitching"])
+            self.assertEqual(bridge._sources, (str(first),))
+            self.assertEqual(bridge._drr_backgrounds, (bn.name,))
+            with patch("ui_qt.quick.drr_workflow.load_drr", side_effect=AssertionError("Unexpected reload")), \
+                    patch("core.display_recommendations.recommend_x_range", side_effect=AssertionError("Recomputed trim")):
+                bridge.invoke("drr-next")
+                self.review_wait(bridge)
+                self.wait_plot(bridge)
+            self.assertIs(bridge._canvas, canvas)
+            self.assertIs(bridge._drr_products.second, original.second)
+            self.assertEqual(bridge._sources, (str(latest),))
+            self.assertTrue(bridge.snapshot["canExport"])
+            clear.assert_not_called()
+        self.assertFalse(list(self.root.rglob("*.dat")))
+
+    def test_quick_review_navigation_failure_retains_current_group_and_folder_change_cancels(self):
+        self.review_csv("TGonly", 10)
+        latest = self.review_csv("BGonly", 18)
+        bridge = self.live_bridge()
+        self.wait_plot(bridge)
+        original = bridge._drr_products
+        with patch("ui_qt.quick.drr_review._preview_product", side_effect=ValueError("Input changed")):
+            bridge.invoke("drr-previous")
+            self.review_wait(bridge)
+        self.assertIn("Input changed", bridge.snapshot["status"])
+        self.assertFalse(bridge.snapshot["drrSwitching"])
+        self.assertTrue(bridge.snapshot["canExport"])
+        self.assertIs(bridge._drr_products, original)
+        self.assertEqual(bridge._sources, (str(latest),))
+        other = self.root / "other"
+        other.mkdir()
+        bridge.invoke("drr-previous")
+        bridge.setSourcePath(str(other))
+        self.review_wait(bridge)
+        self.assertFalse(bridge.snapshot["drrSwitching"])
+        self.assertIsNone(bridge._drr_products)
+        self.assertFalse(bridge.snapshot["canExport"])
+
+    def test_quick_review_manual_mode_and_single_click_self_save(self):
+        self.review_csv("TGonly", 12)
+        bridge = self.bridge()
+        bridge.setSourcePath(str(self.root))
+        self.assertFalse(bridge._review_auto)
+        bridge.invoke("drr-latest")
+        self.review_wait(bridge)
+        self.assertTrue(bridge.snapshot["backgroundRequired"])
+        self.assertFalse(bridge._background_open)
+        self.assertTrue(bridge._review_items)
+        bridge.invoke("drr-use-best")
+        self.review_wait(bridge)
+        self.wait_plot(bridge)
+        self.assertTrue(bridge.snapshot["drrReview"]["warning"])
+        bridge.invoke("export")
+        self.assertTrue(bridge._busy)
+        self.review_wait(bridge)
+        self.assertTrue(bridge._review_saved, bridge.snapshot["status"])
+        self.assertTrue(list(self.root.rglob("*.png")))
+        self.assertTrue(list(self.root.rglob("*.dat")))
+
+    def test_quick_review_single_click_saves_older_bn_but_rejects_changed_input(self):
+        self.review_csv("TGonly", 25, accumulations=5)
+        bn = self.review_csv("BNbackground", 3, run="older", reference=True, accumulations=10)
+        self.review_csv("BNbackground_2", 27, reference=True, complete=False, accumulations=5)
+        bridge = self.live_bridge()
+        self.wait_plot(bridge)
+        self.assertTrue(bridge.snapshot["drrReview"]["warning"])
+        self.assertTrue(bridge._review_pending)
+        self.assertEqual(bridge._drr_backgrounds, (bn.name,))
+        bridge.invoke("export")
+        self.review_wait(bridge)
+        self.assertIn("Export completed", bridge.snapshot["status"])
+        self.assertTrue(bridge._review_saved)
+        self.assertTrue(list(self.root.rglob("*_d2E.png")))
+        self.assertTrue(list(self.root.rglob("*_d2E.dat")))
+        bn.write_bytes(bn.read_bytes() + b"\n")
+        bridge.invoke("export")
+        self.review_wait(bridge)
+        self.assertIn("changed", bridge.snapshot["status"])
+
     def tweak_saved_display(self, bridge):
         state = bridge.drrDisplayBridge
         for key, text in (("axis.xmin", "1.82"), ("axis.xmax", "1.94"),
@@ -693,7 +982,8 @@ class QuickDrrWorkflowTests(unittest.TestCase):
             # and wide), twice the work of the single-product export below.
             # Hosted Windows runners can exceed the usual 30-second bound.
             self.wait(lambda: not bridge.snapshot["busy"] and not bridge._pending, timeout=90)
-        self.assertIn("Export completed", bridge.snapshot["status"])
+        # The independent receipt check may have already updated the status.
+        self.assertIn("Export completed", bridge.snapshot["logText"])
         directory = self.root / "Processed Data" / "DRR"
         pngs, dats = list(directory.glob("*.png")), list(directory.glob("*.dat"))
         self.assertEqual(len(pngs), 4)
@@ -756,7 +1046,7 @@ class QuickDrrWorkflowTests(unittest.TestCase):
             self.assertFalse(bridge.settings.contains("drr/display_center_templates"))
             release.set()
             self.wait(lambda: not bridge.snapshot["busy"] and not bridge._pending)
-        self.assertIn("Export completed", bridge.snapshot["status"])
+        self.assertIn("Export completed", bridge.snapshot["logText"])
         self.assertTrue(index_path.exists())
         index = json.loads(index_path.read_text(encoding="utf-8"))
         saved = index["files"][source_key(str(self.root), [source.name])]
@@ -858,7 +1148,7 @@ class QuickDrrWorkflowTests(unittest.TestCase):
         bridge._maps[0][0].set_ylim(-.7, .7)
         bridge.invoke("export")
         self.wait(lambda: not bridge.snapshot["busy"] and not bridge._pending)
-        self.assertIn("Export completed", bridge.snapshot["status"])
+        self.assertIn("Export completed", bridge.snapshot["logText"])
         bridge.close()
         # Exercise file-restored Fix flags without this machine's manual
         # preferences taking precedence over the saved view.

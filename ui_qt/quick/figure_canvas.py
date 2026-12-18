@@ -85,12 +85,32 @@ class QuickFigureCanvas(FigureCanvasAgg):
         self.last_render_ms = 0.0
         self.last_error = ""
         self.backend = _CanvasBackend(self)
-        self._cursor_callbacks = (
+        self._cursor_callbacks = self._connect_cursor()
+
+    def _connect_cursor(self):
+        return (
             self.mpl_connect("motion_notify_event", self._cursor_motion),
             self.mpl_connect("figure_leave_event", self._clear_cursor),
             self.mpl_connect("draw_event", self._clear_cursor),
             self.mpl_connect("resize_event", self._clear_cursor),
         )
+
+    def attach_figure(self, figure, callbacks=None):
+        """Switch the main inspection figure without detaching its Quick surface.
+
+        Matplotlib event registrations and navigation belong to the figure.
+        Only same-size figures can share this Agg renderer and its blit regions.
+        """
+        self._assert_open()
+        if (tuple(figure.bbox.bounds) != tuple(self.figure.bbox.bounds)
+                or figure.dpi != self.figure.dpi):
+            raise ValueError("Cannot attach a differently sized figure")
+        self.backend._timer.stop()
+        self._clear_cursor()
+        self.figure.set_canvas(None)
+        self.figure = figure
+        figure.set_canvas(self)
+        self._cursor_callbacks = callbacks or self._connect_cursor()
 
     def _cursor_motion(self, event):
         if self.closed or event.canvas is not self:
@@ -158,6 +178,9 @@ class QuickFigureCanvas(FigureCanvasAgg):
 
     def blit(self, bbox=None):
         self._assert_open()
+        if self.backend.preview_active:
+            # The old interactive renderer no longer owns the screen.
+            return
         if not hasattr(self, "renderer"):
             self.draw()
             return
@@ -169,6 +192,17 @@ class QuickFigureCanvas(FigureCanvasAgg):
         height, width = buffer.shape[:2]
         image = QImage(buffer, width, height, width * 4, QImage.Format.Format_RGBA8888).copy()
         image.setDevicePixelRatio(self.device_pixel_ratio)
+        self._publish_image(image)
+
+    def show_preview(self, image):
+        """Present a screen-only frame until the new interactive axes are built."""
+        self._assert_open()
+        self.backend._timer.stop()
+        self.backend.preview_active = True
+        self.backend.set_cursor_text("")
+        self._publish_image(image)
+
+    def _publish_image(self, image):
         self._image = image
         self.frame_generation += 1
         self.backend.frameGenerationChanged.emit()

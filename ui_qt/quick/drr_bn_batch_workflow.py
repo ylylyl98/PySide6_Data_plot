@@ -73,19 +73,26 @@ def _average(cubes):
     return cube, count
 
 
-def batch_cubes(context, versions, *, original=False, trial=False):
+def batch_cubes(context, versions, *, original=False, trial=False, reference_cache=None):
     """Load verified snapshots for trial processing without activating versions."""
     from core.loader import load_drr_avg
     store = DrrBnStore(context.folder)
     cubes = []
     for name, version in zip(context.measurements, versions):
         check_load_cancelled()
-        saved = store.load_result(version)
-        use_candidate = not original and (version.eligible or trial)
-        background = (saved['candidate_backgrounds'].get('single_pair', saved['candidate_background'])
-                      if trial and not original else saved['candidate_background']) if use_candidate else saved['original_background']
+        key = version.version_id
+        vectors = reference_cache.get(key) if reference_cache is not None else None
+        if vectors is None:
+            saved = store.load_result(version)
+            candidate = saved['candidate_background']
+            vectors = (saved['energy'], saved['original_background'], candidate,
+                       saved['candidate_backgrounds'].get('single_pair', candidate))
+            if reference_cache is not None:
+                reference_cache[key] = vectors
+        energy, measured, candidate, exploratory = vectors
+        background = measured if original else exploratory if trial else candidate if version.eligible else measured
         cubes.append(load_drr_avg(context.folder, (name,), bg_mode='external', y_axis=context.y_axis,
-            external_vector=background, external_energy=saved['energy']))
+            external_vector=background, external_energy=energy))
     return _average(cubes)
 
 
@@ -96,10 +103,43 @@ def load_batch_trial(context, payload, *, original=False):
     return cube
 
 
+def _same_preview_input(left, right):
+    # Only plain, bit-identical maps can share a derivative. In particular,
+    # do not infer equality from eligibility, filenames or a small tolerance.
+    if getattr(left, 'drr_background_boundaries', ()) or getattr(right, 'drr_background_boundaries', ()):
+        return False
+    for a, b in ((left.energy, right.energy), (left.Z, right.Z)):
+        if (not isinstance(a, np.ndarray) or not isinstance(b, np.ndarray)
+                or a.dtype != np.float64 or b.dtype != np.float64
+                or not a.flags.c_contiguous or not b.flags.c_contiguous
+                or not np.array_equal(a.view(np.uint64), b.view(np.uint64))):
+            return False
+    return True
+
+
+def _preview_derivatives(context, cubes):
+    """Reuse an adjacent identical batch map only within this preview."""
+    from core.processing import apply_sg_derivative_energy
+
+    derivatives = []
+    previous = None
+    for cube in cubes:
+        check_load_cancelled()
+        if previous is not None and _same_preview_input(previous, cube):
+            # Keep the payload arrays independently editable as before.
+            derivatives.append(derivatives[-1].copy())
+        else:
+            value, used = apply_sg_derivative_energy(cube, derivative=2,
+                window_length=context.derivative_window, polyorder=context.derivative_polyorder)
+            derivatives.append(value.Z)
+        previous = cube
+    check_load_cancelled()
+    return derivatives, used
+
+
 def compare_bn_batch(context, files, which, *, settings=None, assignments=(), cancellation=None, progress=None, log=None,
                      export_products=True):
     from ui_qt.quick.drr_background_workflow import compare_bn
-    from core.processing import apply_sg_derivative_energy
     started = perf_counter()
     config = dict(settings or {})
     config.pop('per_measurement', None)
@@ -115,7 +155,8 @@ def compare_bn_batch(context, files, which, *, settings=None, assignments=(), ca
         selected = assignment.baseline_files if assignment else files
         frame = assignment.baseline_which if assignment else which
         one = compare_bn(replace(context, measurements=(name,)), selected, frame,
-            settings=config, cancellation=cancellation, log=log, export_products=export_products)
+            settings=config, cancellation=cancellation, log=log, export_products=export_products,
+            include_preview=False)
         for record in one['source_identity']['baseline_files']:
             baseline_records[record['path']] = record
         items.append(dict(measurement=name, version_id=one['version_id'], eligible=one['eligible'],
@@ -132,14 +173,13 @@ def compare_bn_batch(context, files, which, *, settings=None, assignments=(), ca
     payload['settings'] = dict(versions[0].settings)
     payload['original_assignments'] = [v.to_dict() for v in batch_assignments(context, versions, original=True)]
     payload['candidate_assignments'] = [v.to_dict() for v in batch_assignments(context, versions)]
-    old, count = batch_cubes(context, versions, original=True)
-    effective, _ = batch_cubes(context, versions)
-    trial, _ = batch_cubes(context, versions, trial=True)
-    derivatives = []
-    for cube in (old, effective, trial):
-        value, used = apply_sg_derivative_energy(cube, derivative=2,
-            window_length=context.derivative_window, polyorder=context.derivative_polyorder)
-        derivatives.append(value.Z)
+    # Share only the small reference vectors between these three views.
+    # The batch is verified again below and application reloads independently.
+    references = {}
+    old, count = batch_cubes(context, versions, original=True, reference_cache=references)
+    effective, _ = batch_cubes(context, versions, reference_cache=references)
+    trial, _ = batch_cubes(context, versions, trial=True, reference_cache=references)
+    derivatives, used = _preview_derivatives(context, (old, effective, trial))
     calibrated = sum(v['eligible'] for v in items)
     payload.update(energy=old.energy, gates=old.gate, original_drr=old.Z, candidate_drr=effective.Z,
         trial_drr=trial.Z, original_d2=derivatives[0], candidate_d2=derivatives[1], trial_d2=derivatives[2],

@@ -7,12 +7,14 @@ An empty control page defers numerical and plotting imports until data is used.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
 import json
 import math
 from pathlib import Path
+from weakref import ref
 
 from PySide6.QtCore import QLocale, QObject, Property, QTimer, Signal, Slot
 
@@ -80,6 +82,11 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         self._debounce.setInterval(180)
         self._debounce.timeout.connect(self._flush_changes)
         self._snapshot = {}
+        self._defer_refresh = False
+        self._notify_controls = QTimer(self, singleShot=True, interval=100)
+        self._notify_controls.timeout.connect(self.snapshotChanged)
+        self._recent_statistics = []
+        self._preview_statistics = None
         self._memory = _DisplayMemory(self)
         self._init_recommendations()
         self.refresh()
@@ -142,6 +149,9 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
                 and np.array_equal(cube.energy, self._raw.energy) and np.array_equal(cube.gate, self._raw.gate))
         self._recommend_status.clear()
         if not preserve_view or cube is None:
+            if cube is not self._raw:
+                self._preview_geometry_edited = False
+                self._preview_auto_regions = False
             self._memory.before_sync(cube)
         elif reprocessed:
             # Derivative changes keep the same measured axes but the product
@@ -213,7 +223,8 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         # In a single-region view the dormant left/right limits use the same
         # full-map statistics. Reuse this call's result while still updating
         # every independent value and respecting its Fix/saved-state guard.
-        # Keep the cache local: later Auto actions must inspect current data.
+        # Reuse across navigation only for the same verified preview objects.
+        # Explicit Auto actions always inspect the current values.
         bounds_by_request = {}
         for region in selected:
             if region is None and product == "second" and not self._second_auto_scale:
@@ -227,7 +238,8 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
                                    index if count > 1 else None, self._flags["log"], self._flags["zero"], "robust", True)
             if request not in bounds_by_request:
                 try:
-                    bounds_by_request[request] = calculate_bounds((cube,), request)
+                    bounds_by_request[request] = self._preview_statistic(
+                        (product, request), lambda: calculate_bounds((cube,), request))
                 except (ValueError, IndexError):
                     bounds_by_request[request] = None
             bounds = bounds_by_request[request]
@@ -322,6 +334,9 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             self.editingChanged.emit()
 
     def _changed(self, key, value, *, stepped=False):
+        if self._memory.region_edit(key) or key in ("axis.xmin", "axis.xmax", "recommend.x", "auto.x"):
+            self._preview_geometry_edited = True
+            self._preview_auto_regions = False
         if not key.startswith("recommend."):
             self._recommend_status.clear()
         if (key.removeprefix("fix.") in self._memory.RANGE_NUMBERS or key.startswith(("auto.", "recommend."))
@@ -584,14 +599,18 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         label = cube.gate_label
         if getattr(cube, "gate_unit", ""):
             label += f" ({cube.gate_unit})"
-        return HeatmapParams(cube.title, "Photon Energy (eV)", label, cube.cbar_label,
+        params = HeatmapParams(cube.title, "Photon Energy (eV)", label, cube.cbar_label,
                              self._numbers[product + ".vmin"], self._numbers[product + ".vmax"],
                              tuple(self._memory.viewport.get("xlim", (self._numbers["axis.xmin"], self._numbers["axis.xmax"]))),
                              tuple(self._memory.viewport.get("ylim", (self._numbers["axis.ymin"], self._numbers["axis.ymax"]))),
                              cmap=self._cmaps[self._choices[product + ".cmap"]][0],
                              log_scale=self._flags["log"], center_zero=self._flags["zero"],
-                             clip_outliers=self._flags["clip"], split_scale=self._split_scale(product, validate=True),
+                             clip_outliers=self._flags["clip"], split_scale=self._split_scale(product, validate=not self._figure_mode),
                              right_axis=mapping)
+        if self._figure_mode and params.split_scale is not None:
+            from ui_qt.quick.inspection_plot import visible_regions
+            return visible_regions(params, cube.energy)
+        return params
 
     def capture_state(self, files, center=None, *, viewport=None):
         return self._memory.capture(files, center, viewport=viewport)
@@ -633,8 +652,47 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             return (("ΔR/R", True), ("Derivative", True))
         return ()
 
+    def _preview_statistic(self, key, compute):
+        memo = self._preview_statistics
+        if memo is None:
+            return compute()
+        if key not in memo:
+            if len(memo) >= 48:
+                memo.clear()
+            memo[key] = compute()
+        return memo[key]
+
+    def flush_preview_controls(self):
+        if self._notify_controls.isActive():
+            self._notify_controls.stop()
+            self.snapshotChanged.emit()
+
+    @contextmanager
+    def batch_refresh(self, *, preview=None, switching=False):
+        """Publish controls once and reuse only pure results for identical cubes."""
+        previous, self._defer_refresh = self._defer_refresh, True
+        original = self._preview_statistics
+        try:
+            if preview is not None and preview.second is not None:
+                # A cache hit retains cube identity after content verification.
+                # Weak references avoid holding additional spectra in memory.
+                memo = next((stats for raw, second, stats in self._recent_statistics
+                             if raw() is preview.raw and second() is preview.second), {})
+                self._recent_statistics = [(ref(preview.raw), ref(preview.second), memo)] + [
+                    item for item in self._recent_statistics if item[2] is not memo][:1]
+                self._preview_statistics = memo
+            yield
+        finally:
+            self._preview_statistics = original
+            self._defer_refresh = previous
+            # Build the new snapshot now, but let Quick paint the incoming
+            # map before rebinding dozens of numeric editors on a group switch.
+            self.refresh(defer_controls=switching)
+
     @Slot()
-    def refresh(self):
+    def refresh(self, *, defer_controls=False):
+        if self._defer_refresh:
+            return
         from ui_qt.quick.number_presentation import display_text
         count = self._choices["regionCount"] + 1
         locale = QLocale()
@@ -683,12 +741,17 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         self._recommendation_snapshot(state)
         if state != self._snapshot:
             self._snapshot = state
-            self.snapshotChanged.emit()
+            if defer_controls:
+                self._notify_controls.start()
+            else:
+                self._notify_controls.stop()
+                self.snapshotChanged.emit()
 
     @Slot()
     def close(self):
         if self._closed:
             return
+        self._notify_controls.stop()
         self.setActive(False)
         self._closed = True
         self._debounce.stop()
@@ -715,6 +778,7 @@ class _DisplayMemory:
         self.owner = owner
         self.borrowed = {}
         self.protected = set()
+        self.preview_trimmed = set()
         self.viewport = {}
         self.pending = None
         self.pending_edits = {}
@@ -849,6 +913,7 @@ class _DisplayMemory:
         self.borrowed.pop((category, key), None)
         if category == "numbers":
             self.protected.discard(key)
+            self.preview_trimmed.discard(key)
 
     def edited(self, category, key):
         self.release(category, key)

@@ -1,5 +1,6 @@
 """Screen rasterization preserves measured cells, masks and export artists."""
 from io import BytesIO
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import numpy as np
@@ -11,6 +12,33 @@ from ui_qt.quick.raster_heatmaps import screen_heatmaps
 
 
 class ScreenHeatmapTests(unittest.TestCase):
+    def test_d2e_preview_matches_interactive_colors_on_nonuniform_split_grid(self):
+        from core.plotting import HeatmapParams, SplitColorScale, plot_drr
+        from ui_qt.quick.drr_preview_frame import _pixels
+        x = np.array([1., 2., 3., 5., 7., 10.])
+        y = np.array([4., 2., -1., -2.])
+        z = np.arange(24, dtype=float).reshape(4, 6) - 10
+        z[1, 3] = np.nan
+        cube = SimpleNamespace(energy=x, gate=y, Z=z)
+        split = SplitColorScale(2.6, -10, 5, -2, 14, split_x2=6.2, middle_vmin=-4, middle_vmax=9)
+        for scale in (None, split):
+            params = HeatmapParams("D2E", "eV", "V", "D2E", -10, 14, (1., 10.), (-2., 4.),
+                                   center_zero=True, clip_outliers=True, split_scale=scale)
+            rgba, boundaries, _ = _pixels(cube, params, 450, 300)
+            axis = Figure().subplots()
+            meshes = plot_drr(axis, cube, params).images
+            self.assertEqual(boundaries, () if scale is None else (2.5, 6.))
+            for i, gate in enumerate(y):
+                for j, energy in enumerate(x):
+                    px = min(449, int((energy - 1.) * 50))
+                    py = min(299, int((4. - gate) * 50))
+                    mesh = meshes[np.searchsorted(boundaries, energy)]
+                    expected = mesh.to_rgba(z[i, j], bytes=True)
+                    np.testing.assert_array_equal(rgba[py, px], expected)
+        cube.gate = np.array([4., 2., 3., -1.])
+        with self.assertRaises(ValueError):
+            _pixels(cube, params, 450, 300)
+
     def make(self, *, reverse=False, masked=False):
         figure=Figure(figsize=(8,6),dpi=100);canvas=FigureCanvasAgg(figure)
         axis=figure.add_axes([.1,.1,.8,.8])

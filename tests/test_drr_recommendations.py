@@ -61,6 +61,151 @@ def _isolated():
         def value(self, key):
             return self.state.snapshot['numbers'][key]['value']
 
+        def distinct_bands(self):
+            x = self.second.energy
+            z = np.random.default_rng(1).normal(0., .01, self.second.Z.shape)
+            for center, height in ((1.4, 1.), (2., 8.), (2.6, 1.)):
+                z += height * np.exp(-((x - center) / .07) ** 2)
+            self.state.sync_cube(self.raw, replace(self.second, Z=z))
+
+        def separated_products(self):
+            x = np.linspace(0, 10, 501)
+            y = np.linspace(-1, 1, 40)
+            noise = np.random.default_rng(3).normal(0, .01, (40, len(x)))
+            raw = noise + 5 * np.exp(-((x - 2.8) / .14) ** 2)
+            second = noise + 10 * np.exp(-((x - 4) / .14) ** 2) + np.exp(-((x - 7) / .14) ** 2)
+            self.state.sync_cube(replace(self.raw, energy=x, gate=y, Z=raw),
+                                 replace(self.second, energy=x, gate=y, Z=second))
+
+        def test_preview_trim_then_split_compare_and_restore_full_spectrum(self):
+            self.separated_products()
+            before = self.state._numbers.copy()
+            settings = self.state.settings.allKeys()
+            self.assertTrue(self.state.apply_preview_trim())
+            self.assertTrue(0 < self.value('axis.xmin') < 2.8)
+            self.assertTrue(7 < self.value('axis.xmax') < 10)
+            for key in before.keys() - {'axis.xmin', 'axis.xmax'}:
+                self.assertEqual(self.value(key), before[key])
+            cut, = self.state.apply_preview_regions()
+            self.assertTrue(4 < cut < 7)
+            self.assertEqual(self.state.apply_preview_contrast(), 2)
+            self.assertEqual(self.state.settings.allKeys(), settings)
+            self.assertTrue(self.state.setNumber('second.right_vmax', '25'))
+            before_compare = self.state._numbers.copy()
+            self.state.sync_cube(replace(self.state._raw, Z=self.state._raw.Z * 2),
+                                 replace(self.state._second, Z=self.state._second.Z * 4),
+                                 preserve_view=True)
+            self.assertEqual(self.state._numbers, before_compare)
+            self.assertEqual(self.state._split_scale('second').split_x, cut)
+            self.assertTrue(self.state.invoke('auto.x'))
+            self.assertEqual((self.value('axis.xmin'), self.value('axis.xmax')), (0., 10.))
+            self.assertEqual(self.state._split_scale('second').split_x, cut)
+            self.assertFalse(self.state._memory.preview_trimmed)
+
+        def test_preview_trim_protects_viewport_user_and_fixed_limits(self):
+            self.separated_products()
+            self.state._memory.viewport = dict(xlim=(.5, 9.))
+            self.assertFalse(self.state.apply_preview_trim())
+            self.state._memory.viewport.clear()
+            self.assertTrue(self.state.setFlag('fix.axis.xmax', True))
+            self.assertFalse(self.state.apply_preview_trim())
+            self.assertTrue(self.state.setFlag('fix.axis.xmax', False))
+            self.assertTrue(self.state.setNumber('axis.xmin', '.75'))
+            self.assertFalse(self.state.apply_preview_trim())
+            self.separated_products()
+            self.assertTrue(self.state.apply_preview_trim())
+            self.separated_products()
+            self.assertFalse(self.state._memory.preview_trimmed)
+            self.assertEqual((self.value('axis.xmin'), self.value('axis.xmax')), (0., 10.))
+            self.assertTrue(self.state.invoke('auto.x'))
+            self.assertFalse(self.state.apply_preview_trim())
+
+        def test_preview_regions_are_temporary_and_shared_by_both_products(self):
+            self.distinct_bands()
+            actions = []
+            self.state.actionRequested.connect(actions.append)
+            settings = self.state.settings.allKeys()
+            raw = {k: v for k, v in self.state._numbers.items() if k.startswith('raw.')}
+            cuts = self.state.apply_preview_regions()
+            self.assertEqual(len(cuts), 2)
+            self.assertEqual(self.state.apply_preview_contrast(), 3)
+            self.assertEqual(self.state.apply_preview_regions(), ())
+            for product in ('raw', 'second'):
+                scale = self.state._split_scale(product, validate=True)
+                self.assertEqual((scale.split_x, scale.split_x2), cuts)
+            self.assertEqual(raw, {key: self.value(key) for key in raw})
+            self.assertEqual(actions, [])
+            self.assertEqual(settings, self.state.settings.allKeys())
+            self.state.sync_cube(replace(self.raw), self.second)
+            self.assertIsNone(self.state._split_scale('second'))
+            self.assertFalse(self.state._memory.borrowed)
+
+        def test_preview_regions_preserve_existing_single_and_split_layouts(self):
+            self.distinct_bands()
+            memory = self.state._memory
+            memory._borrow('choices', 'regionCount', 0, origin='F')
+            self.assertEqual(self.state.apply_preview_regions(), ())
+            memory.reset_borrowed()
+            self.assertTrue(self.state.setFlag('fix.axis.xmin', True))
+            self.assertEqual(self.state.apply_preview_regions(), ())
+            self.assertTrue(self.state.setFlag('fix.axis.xmin', False))
+            self.assertTrue(self.state.setChoice('regionCount', 1))
+            self.assertEqual(self.state.apply_preview_regions(), ())
+            self.assertTrue(self.state.setChoice('regionCount', 0))
+            self.assertEqual(self.state.apply_preview_regions(), ())
+
+        def test_preview_overall_uses_visible_data_and_stays_automatic(self):
+            viewport = dict(xlim=(1.75, 2.25), ylim=(-.5, .5))
+            self.state._memory.viewport = viewport.copy()
+            before = self.state._numbers.copy()
+            actions = []
+            self.state.actionRequested.connect(actions.append)
+            self.assertEqual(self.state.apply_preview_contrast(), 1)
+            self.assertTrue(self.state.second_auto_scale)
+            self.assertEqual(self.state._memory.viewport, viewport)
+            self.assertEqual(actions, [])
+            limits = ('second.vmin', 'second.vmax')
+            self.assertEqual({k: self.value(k) for k in before if k not in limits},
+                             {k: v for k, v in before.items() if k not in limits})
+            visible = self.second.Z[5:16, 45:76]
+            for key, expected in zip(limits, np.percentile(visible, [1, 99])):
+                self.assertEqual(self.value(key), self.state._quantize(key, expected))
+            self.assertTrue(self.state.setNumber('second.vmin', '-3'))
+            self.assertEqual(self.state.apply_preview_contrast(), 0)
+            self.assertEqual(self.value('second.vmin'), -3)
+            self.state.sync_cube(self.raw)
+            self.assertEqual(self.state.apply_preview_contrast(), 0)
+
+        def test_preview_split_regions_match_independent_overall_commands(self):
+            for count, sides in ((2, ('left', 'right')), (3, ('left', 'middle', 'right'))):
+                self.assertTrue(self.state.setChoice('regionCount', count - 1))
+                self.assertTrue(self.state.setFlag('fix.second.left_vmin', True))
+                saved = self.value('second.left_vmin')
+                before = self.state._numbers.copy()
+                self.assertEqual(self.state.apply_preview_contrast(), count)
+                self.assertEqual(self.value('second.left_vmin'), saved)
+                preview = self.state._numbers.copy()
+                for key in before:
+                    if not key.startswith('second.'):
+                        self.assertEqual(preview[key], before[key])
+                for side in sides:
+                    self.assertTrue(self.state.invoke('recommend.overall.second.' + side))
+                self.assertEqual(self.state._numbers, preview)
+
+        def test_preview_skips_fixed_protected_or_empty_regions(self):
+            self.assertTrue(self.state.setChoice('regionCount', 2))
+            for bound in ('vmin', 'vmax'):
+                self.assertTrue(self.state.setFlag('fix.second.left_' + bound, True))
+                self.state._memory.protected.add('second.middle_' + bound)
+            before = self.state._numbers.copy()
+            self.assertEqual(self.state.apply_preview_contrast(), 1)
+            for key in before:
+                if not key.startswith('second.right_'):
+                    self.assertEqual(self.value(key), before[key])
+            self.state._memory.viewport = dict(xlim=(1., 1.5))
+            self.assertEqual(self.state.apply_preview_contrast(), 0)
+            self.assertFalse(self.state.error)
+
         def test_single_product_strength_fix_auto_and_data_are_preserved(self):
             original = [a.copy() for a in (self.raw.energy, self.raw.gate, self.raw.Z, self.second.Z)]
             cmap = self.state.heatmap_params(self.second, 'second').cmap

@@ -10,6 +10,7 @@ without constructing all workflows or importing the analysis stack.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from copy import deepcopy
 from importlib import import_module
 from math import isfinite
@@ -25,9 +26,10 @@ from ui_qt.quick.pl_application import PlApplicationMixin
 from ui_qt.quick.shell_services import ShellServicesMixin
 from ui_qt.quick.appearance import QuickAppearance
 from ui_qt.quick.powerpoint_application import PowerPointApplicationMixin
+from ui_qt.quick.drr_review import DrrReviewMixin
 
 
-_PLOT_FIELDS = ("_canvas", "_navigation", "_plot_tool", "_blitters", "_maps",
+_PLOT_FIELDS = ("_canvas", "_navigation", "_plot_tool", "_blitters", "_maps", "_alternate_plot",
                 "_spectra", "_captions", "_plot_cubes", "_grid", "_manual_artists", "_plot_dirty")
 
 
@@ -36,7 +38,7 @@ def _local_path(value) -> Path:
     return Path(url.toLocalFile() if url.isLocalFile() else str(value)).expanduser()
 
 
-class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlApplicationMixin, PeakApplicationMixin, MaintenanceApplicationMixin, QObject):
+class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellServicesMixin, PlApplicationMixin, PeakApplicationMixin, MaintenanceApplicationMixin, QObject):
     snapshotChanged = Signal()
     colorsChanged = Signal()
     plotBackendChanged = Signal()
@@ -44,6 +46,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
     parameterUrlChanged = Signal()
     workspaceUrlChanged = Signal()
     requestFinished = Signal(int, str, object, str, float)
+    reviewReady = Signal(object, object, object, str)
     operationCompleted = Signal(str, float)
     fileDialogRequested = Signal(str, bool)
     drrBackgroundBridgeChanged = Signal()
@@ -74,6 +77,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._sources = ()
         self._workflow_states = {}
         self._workflow_plots = {}
+        self._alternate_plot = None
         self._plot_dirty = False
         self._drr_display = None
         self._drr_products = None
@@ -150,6 +154,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self.requestFinished.connect(self._finish_request, Qt.ConnectionType.QueuedConnection)
         self._pl_init()
         self._shell_init()
+        self._review_init()
         from ui_qt.quick.color_range_controller import ColorRangeController
         from ui_qt.quick.main_color_adapter import MainColorAdapter
         self._color_range_controller = ColorRangeController(MainColorAdapter(self), self)
@@ -185,6 +190,8 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                     resultText=self._result, logText="\n".join(self._log),
                     sourceSummary=self._source_summary(),
                     backgroundSummary=self._background_summary(),
+                    drrReview=self._review_snapshot(),
+                    drrSwitching=self._review_switching(),
                     bnReferenceChoice=self._bn_reference_choice(),
                     backgroundRequired=self._workflow == "drr" and self._drr_background_required,
                     bnBusy=self._workflow == "drr" and self._bn_controller is not None and self._bn_controller.running,
@@ -202,7 +209,8 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                     heatmapFraction=self._values["heatmapFraction"], dividerY=self._divider_y(),
                     dividerLeft=float(self._grid.left) if self._grid is not None else .12,
                     dividerRight=float(self._grid.right) if self._grid is not None else .96,
-                    canExport=available and self._cube is not None and self._source is not None and self._export_valid and not self._busy)
+                    canExport=available and self._cube is not None and self._source is not None
+                        and self._export_valid and not self._busy and not self._review_switching())
         child = self._workflow_bridges.get(self._workflow)
         child_state = None
         if child is not None:
@@ -291,6 +299,14 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._ensure_update_bridge().scheduleAutomaticCheck()
         self._ppt_start()
         self._deckcraft_start()
+        if self._report_links is None:
+            from ui_qt.quick.report_links import ReportLinks, configuration_path
+            path = configuration_path()
+            if path.is_file():
+                try:
+                    self._report_links = ReportLinks(self, path)
+                except (OSError, ValueError) as exc:
+                    self._message(f"HTML report links unavailable: {exc}")
 
     @Slot(QUrl)
     def openInDeckCraft(self, value):
@@ -319,6 +335,9 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         return self._background_token
 
     def _background_summary(self):
+        if self._review_current and self._ppt_record is None and self._workflow == "drr":
+            count = len(self._sources)
+            return f"{self._current_background_label()} · {count} measurement" + ("s" if count != 1 else "")
         if self._drr_background_required:
             draft = self._drr_pending_background_draft
             if draft is not None:
@@ -447,6 +466,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
 
     def _maybe_check_bn(self):
         if (self._closed or self._workflow != "drr" or self._busy or self._background_open
+                or self._review_current is not None or self._review_saved
                 or self._bn_publishing or self._drr_products is None or not self._export_valid
                 or not self._automatic_bn_enabled()):
             return
@@ -953,6 +973,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             self._plot_dirty = self._plot_dirty or saved["palette"] != self.colors
             return saved["draw_pending"]
         self._canvas = self._navigation = self._grid = None
+        self._alternate_plot = None
         self._plot_tool = ""
         self._blitters, self._maps, self._spectra, self._captions = [], [], [], []
         self._plot_cubes, self._manual_artists = [], []
@@ -971,6 +992,9 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
     def _drr_parameter_changed(self, key, value):
         if self._workflow != "drr":
             return
+        if key != "memory.restore" and self._ppt_record is None:
+            self._review_follow = False
+            self._review_edited = True
         if key.startswith("yaxis.") and key != "yaxis.right" and self._sources:
             self._load_drr()
         else:
@@ -1020,7 +1044,12 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         if path.is_file():
             self.openFile(QUrl.fromLocalFile(str(path)))
         elif path.is_dir():
-            if self._workflow == "drr" and str(path.resolve()) != self._folder:
+            changed = self._workflow == "drr" and str(path.resolve()) != self._folder
+            if changed:
+                self._review_cache.clear()
+                if (self._review_quick or self._review_watch or self._review_follow or self._review_auto
+                        or self._review_navigation == self._sequence):
+                    self._clear_files(keep_background=False)
                 self._clear_drr_matching_pools()
             self._folder = str(path.resolve())
             self._remember_folder(self._folder)
@@ -1030,6 +1059,8 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             elif self._workflow == "slides" and self._slides_bridge is not None:
                 self._slides_bridge.setExperimentFolder(self._folder)
             self._message("Folder selected. Choose measurement files to load them.")
+            if changed and self._review_auto:
+                self._review_start_follow()
         else:
             self._message("The selected source path does not exist.")
 
@@ -1079,7 +1110,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._submit("load", load)
 
     @Slot("QVariantList")
-    def selectFiles(self, values):
+    def selectFiles(self, values, *, quick=False, follow=False):
         child = self._workflow_bridges.get(self._workflow)
         if child is not None:
             if values and self._ppt_megasweep_active():
@@ -1120,12 +1151,15 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                     self.openDrrBackground()
                     return
                 self._drr_background_required = all(Path(name).suffix.lower() == ".csv" for name in paths)
+                self._review_quick = (quick or self._review_auto) and self._drr_background_required
+                self._review_follow = follow and self._review_auto
+                if self._review_follow:
+                    self._review_timer.start()
                 self._load_drr(restore_background=True, auto_open_background=True)
 
     def _load_fixed_background(self, previous_recipe):
-        from dataclasses import replace
         from core.load_cancellation import LoadCancellation, load_scope
-        from ui_qt.quick.drr_workflow import background_context, load_drr
+        from ui_qt.quick.drr_review import _load_fixed
         request = self._drr_request()
         self._export_valid = False
         if self._load_cancellation is not None:
@@ -1133,12 +1167,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         cancellation = self._load_cancellation = LoadCancellation()
         def load():
             with load_scope(cancellation):
-                from ui_qt.quick.drr_background_workflow import prepare_fixed_application
-                prepared = prepare_fixed_application(previous_recipe, background_context(request))
-                recipe = prepared.recipe
-                captured = replace(request, background_mode="external", backgrounds=recipe.files,
-                    background_frame=recipe.which, background_recipe=recipe)
-                return prepared, load_drr(captured, prepared_background=prepared)
+                return _load_fixed(request, previous_recipe)
         self._submit("load-drr-fixed", load)
 
     @Slot(str, str, "QVariantList")
@@ -1178,6 +1207,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         if not paths:
             return
         self.cancelDrrBackground()
+        self._review_reset()
         self._drr_backgrounds = paths
         self._drr_background_recipe = None
         self._drr_restore_pending = False
@@ -1208,9 +1238,21 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         """
         if self._closed or self._drr_preload is not None:
             return
+        live = self._review_auto and not saved
         def prepare():
             import_module("scipy.signal")
-            import_module("matplotlib.figure" if saved else "core.data_io")
+            if not saved:
+                import_module("core.data_io")
+            # Header readers no longer import the plotting stack. Keep its
+            # first import off the GUI thread for both CSV and DAT selections.
+            import_module("matplotlib.figure")
+            if live:
+                for name in ("ui_qt.quick.drr_background_workflow", "ui_qt.quick.drr_workflow",
+                             "ui_qt.quick.drr_background_restore", "core.processing", "scipy.ndimage",
+                             "ui_qt.quick.drr_preview_frame", "matplotlib.backends.backend_agg",
+                             "core.display_recommendations",
+                             "ui_qt.quick.drr_plot_update"):
+                    import_module(name)
         self._drr_preload = self._executor.submit(prepare)
 
     def _load_drr(self, *, reprocess=False, restore_background=False, auto_open_background=False):
@@ -1307,6 +1349,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._message(message or "Measurements selected. Choose a background, then Apply to display DRR.")
 
     def _clear_plot(self):
+        self._alternate_plot = None
         self._plot_timer.stop()
         self._pl_range_timer.stop()
         self._plot_dirty = False
@@ -1316,6 +1359,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._grid = None
         self._manual_artists = []
         if self._canvas is not None:
+            self._canvas.backend.preview_active = False
             self._canvas.figure.clear()
             self._canvas.draw_idle()
 
@@ -1325,6 +1369,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         # Clearing the measurement selection is also a way to change groups.
         # Only an explicit background reset (or a non-CSV load) releases Keep.
         if self._workflow == "drr":
+            self._review_reset()
             self._remember_drr_matching_pools()
             self.cancelDrrBackground()
             self._drr_pending_background_draft = None
@@ -1391,12 +1436,35 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             self._sync_source_catalog()
             return
         self._busy = False
+        self._review_wake()
+        if kind == "load-drr-navigate" and not error and result.product is not None:
+            try:
+                kind, result = self._review_adopt(result)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                error = str(exc) or type(exc).__name__
+        if kind in {"load-drr-navigate", "load-drr-suggest"}:
+            self._review_navigation = None
+            if error:
+                if kind == "load-drr-navigate" and self._cube is not None:
+                    self._message(f"Current group retained. {error}")
+                else:
+                    self._review_error = error
+                    self._message(error)
+            elif kind == "load-drr-navigate":
+                self._review_select(result.paths)
+            else:
+                self._review_scanned(result)
+            self.operationCompleted.emit(kind, elapsed * 1000)
+            return
         if kind == "load-drr-selection" and (error or result is None) and self._drr_background_required:
             auto_open = sequence == self._drr_background_auto_open_sequence
             self._drr_background_auto_open_sequence = None
             self._require_drr_background(error, retry_restore=bool(error))
             self.operationCompleted.emit("resolve-drr-background", elapsed * 1000)
-            if auto_open:
+            if self._review_quick and not error:
+                self._review_suggest()
+            elif auto_open:
+                self._review_follow = False
                 self.openDrrBackground()
             return
         preserve_bn_view = kind == "load-drr-bn-choice"
@@ -1410,6 +1478,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                     raise ValueError(error)
                 from ui_qt.quick.drr_background_workflow import commit_application
                 recipe = commit_application(prepared, current_context=self._background_context(), settings=self.settings)
+                self._review_reset()
                 self._drr_background_recipe = recipe
                 self._drr_backgrounds = recipe.files
                 self._drr_restore_pending = False
@@ -1426,6 +1495,8 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                 return
         if error:
             self._maintenance_export_contexts.pop(sequence, None)
+            if kind == "load-drr-preview":
+                self._review_error = error
             self._message(error)
             return
         if kind in {"ppt-load", "ppt-export"}:
@@ -1447,11 +1518,25 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             self._export_valid = True
             self._source_catalog.recordLoaded(self._workflow, self._folder, list(self._sources))
             self._message(f"Loaded {self._source.name} in {elapsed:.3f} s.")
-        elif kind in {"load-drr", "load-drr-selection"}:
+        elif kind in {"load-drr", "load-drr-selection", "load-drr-preview"}:
+            preview = kind == "load-drr-preview"
+            swapping = preview and self._review_current is not None
+            # A temporary self-reference can have very different structure.
+            # Re-evaluate its automatic layout when the measured BN/P/N arrives.
+            replace_temporary = (swapping and self._review_current.kind == "self"
+                                 and not result[1] and not self._review_edited)
+            keep_layout = swapping and not replace_temporary
+            if preview:
+                self._review_current, self._review_locked, result = result
+                self._review_error = ""
+                if not swapping:
+                    self._drr_processing["secondDerivative"] = "energy"
+            elif kind == "load-drr-selection" and self._review_quick:
+                self._review_saved = True
             self._drr_background_required = False
             self._drr_background_notice = ""
             self._drr_background_auto_open_sequence = None
-            if kind == "load-drr-selection":
+            if kind == "load-drr-selection" or preview:
                 # A saved choice is adopted only after its exact references
                 # successfully load. Reading history must not activate stores.
                 self._drr_background_recipe = result.request.background_recipe
@@ -1465,19 +1550,31 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                            and result.source is self._drr_products.source)
             self._drr_products = result
             self._source = Path(result.request.files[0]) if result.request.files else None
-            self.set_cube(result.raw, preserve_view=preserve_bn_view or reprocessed, reprocessed=reprocessed)
-            if result.history_candidates is not None:
-                self._drr_display.set_memory_status("Checking saved display settings…", available=True)
-                self._drr_display.restore_candidates(result.history_candidates,
-                    folder=self._folder, files=self._sources, y_axis_spec=result.request.y_axis)
-            if result.second is None:
-                self._drr_processing["drrView"] = "raw"
-                self.setParameter("sideBySide", False)
+            with self._drr_display.batch_refresh(preview=result, switching=self._review_switching()) if preview else nullcontext():
+                self.set_cube(result.raw, preserve_view=preserve_bn_view or reprocessed or keep_layout, reprocessed=reprocessed)
+                if result.history_candidates is not None and not keep_layout:
+                    self._drr_display.set_memory_status("Checking saved display settings…", available=True)
+                    self._drr_display.restore_candidates(result.history_candidates,
+                        folder=self._folder, files=self._sources, y_axis_spec=result.request.y_axis)
+                if result.second is None:
+                    self._drr_processing["drrView"] = "raw"
+                    self.setParameter("sideBySide", False)
+                elif preview:
+                    if not swapping:
+                        self.setParameter("drrView", "second")
+                    if not keep_layout:
+                        self._drr_display.apply_preview_trim()
+                        self._drr_display.apply_preview_regions()
+                    if not keep_layout or not (self._review_locked or self._review_edited):
+                        self._drr_display.apply_preview_contrast()
             self._export_valid = True
             self._source_catalog.recordLoaded("drr", self._folder, list(result.request.files))
             self._message(f"Loaded DRR in {elapsed:.3f} s." +
+                (f" Updated preview · {self._review_current.source or 'Self Last'}." if swapping else "") +
                 (f" Current background: {self._current_background_label()}." if background_applied else "") +
                 (f" Derivative unavailable: {result.second_error}" if result.second_error else ""))
+            if preview and self._review_auto and self._drr_processing["drrView"] == "second":
+                self._review_first_frame(result.second)
         else:
             export_context = self._maintenance_export_contexts.get(sequence)
             same_product = export_context is not None and export_context == self._maintenance_context()
@@ -1486,8 +1583,17 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                 from ui_qt.quick.peak_source_adapters import bind_exported_paths
                 bind_exported_paths(self, result)
             self._log_export_paths(self._workflow, result.values())
-            self._message(f"Export completed in {elapsed:.3f} s.")
+            destination = ""
+            if self._workflow == "drr" and result:
+                output = next((Path(p) for p in result.values() if str(p).lower().endswith(".png")), None)
+                if output is not None:
+                    destination = f"  {output.parent}"
+            self._message(f"Export completed in {elapsed:.3f} s.{destination}")
             if self._workflow == "drr" and self._drr_export_state is not None:
+                if self._review_current is not None:
+                    self._review_saved = True
+                    self._review_watch = False
+                    self._review_error = ""
                 self._drr_display.record_saved_state(self._drr_export_state)
                 self._drr_display.set_memory_status("Saved this file's display settings.", available=True)
             elif self._workflow == "pl":
@@ -1604,12 +1710,14 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
 
     @Slot(str, "QVariant")
     def setParameter(self, key, value):
-        if self._closed:
+        if self._closed or (self._busy and self._review_switching()):
             return
         if self._ppt_guard_parameter(key):
             return
         if hasattr(value, "toVariant"):
             value = value.toVariant()
+        if self._workflow == "drr" and self._review_parameter(key, value):
+            return
         if key == "bnReference" and self._workflow == "drr":
             if isinstance(value, int) and not isinstance(value, bool):
                 self._switch_bn_reference(value)
@@ -1654,6 +1762,10 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                 return
             if key == "backgroundMode" and value == "fitted":
                 return
+            if key in {"backgroundMode", "backgroundFrame"}:
+                self._review_reset()
+            elif key != "drrView":
+                self._review_follow = False
             if key == "backgroundMode":
                 self._drr_background_recipe = None
                 self._drr_restore_pending = False
@@ -1728,6 +1840,14 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
 
     @Slot(str)
     def invoke(self, action):
+        if self._review_switching() and action in {
+                "export", "home", "back", "forward", "pan", "zoom",
+                "previous-gate", "next-gate", "auto-axes", "auto-colors", "toggle-spectrum"}:
+            if action == "export":
+                self._message("Loading a group. Wait for its plot before saving.")
+            return
+        if self._workflow == "drr" and self._review_invoke(action):
+            return
         if action in {"refresh", "rebuild-catalog"} and self._workflow in {"pl", "drr"}:
             if self._folder:
                 self._pl_refresh_catalog_explicit(force=action == "rebuild-catalog")
@@ -1827,6 +1947,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             if self._sources and any(Path(name).suffix.lower() != ".csv" for name in self._sources):
                 return
             self.cancelDrrBackground()
+            self._review_reset()
             self._clear_drr_matching_pools()
             self._cancel_bn_check()
             self._sequence += 1
@@ -1884,8 +2005,12 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
                 folder, view = self._folder, self._drr_processing["drrView"]
                 from core.drr_display_settings import source_names, center_key
                 files = source_names(folder, products.request.files)
+                # A fast preview can be visible before the new interactive axes
+                # exist. Never export the previous group's viewport with it.
+                current_axes = self._maps and self._plot_cubes and (
+                    self._plot_cubes[0] is products.raw or self._plot_cubes[0] is products.second)
                 viewport = ({"xlim": list(self._maps[0][0].get_xlim()), "ylim": list(self._maps[0][0].get_ylim())}
-                            if self._maps else None)
+                            if current_axes else None)
                 if viewport is not None:
                     raw_params = replace(raw_params, xlim=tuple(viewport["xlim"]), ylim=tuple(viewport["ylim"]))
                     if second_params is not None:
@@ -1903,14 +2028,18 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
     def _ensure_plot(self):
         if self._canvas is not None:
             return
-        from matplotlib.backend_bases import NavigationToolbar2
         from matplotlib.figure import Figure
         from ui_qt.quick.plot_surface import QuickFigureCanvas
         self._canvas = QuickFigureCanvas(Figure(figsize=(9, 6), dpi=100))
+        self._canvas.frameReady.connect(self._review_frame_ready)
+        self._bind_plot_events()
+        self.plotBackendChanged.emit()
+
+    def _bind_plot_events(self):
+        from matplotlib.backend_bases import NavigationToolbar2
         self._navigation = NavigationToolbar2(self._canvas)
         self._canvas.mpl_connect("button_press_event", self._on_plot_press)
         self._canvas.mpl_connect("resize_event", self._on_canvas_resize)
-        self.plotBackendChanged.emit()
 
     def _schedule_plot(self, *, colors_only=False):
         if self._workflow in {"pl", "drr"} and self._cube is not None and not self._closed:
@@ -1965,22 +2094,26 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
     def _rebuild_plot(self):
         if self._workflow not in {"pl", "drr"} or self._cube is None or self._closed:
             return
+        if self._workflow == "drr":
+            self._drr_display.flush_preview_controls()
         from core.typography import try_render_lock
         with try_render_lock() as available:
             if not available:
                 self._plot_timer.start(16)
                 return
+            if self._canvas is not None:
+                self._canvas.backend.preview_active = False
             self._rebuild_plot_available()
 
     def _rebuild_plot_available(self):
         from core.plotting import plot_pl, plot_drr
         from core.processing import nearest_gate_spectrum
-        from ui_qt.axes_region_blitter import AxesRegionBlitter
         from ui_qt.inspection_colorbar import add_inspection_colorbar
         from ui_qt.quick.spectrum_limits import fit_spectrum_y
         self._ensure_plot()
         from ui_qt.quick.drr_plot_update import reuse_drr_plot
-        if reuse_drr_plot(self):
+        from ui_qt.quick.inspection_plot import switch_plot, update_view_limits
+        if update_view_limits(self) or reuse_drr_plot(self) or switch_plot(self):
             return
         # Preserve explicit Y zoom while rebuilding the same product, but a
         # newly loaded/processed cube starts with automatic spectrum limits.
@@ -2034,16 +2167,10 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             self._spectra.append((spectrum_axis, line))
             self._captions.append(caption)
             self._plot_cubes.append(cube)
-            for target, artists in ((axis, (gate_line,)), (spectrum_axis, (line, caption))):
-                blitter = AxesRegionBlitter(self._canvas)
-                blitter.configure(target, artists)
-                self._blitters.append(blitter)
         self._pl_plot_ready()
         # Spectrum auto-Y changes its ticks as the selected row changes. Keep
         # the heatmaps and repaint the complete dynamic axes over one frame.
         from ui_qt.drr_gate_blitter import DrrGateBlitter
-        for blitter in self._blitters:
-            blitter.disconnect()
         dynamic = DrrGateBlitter(self._canvas)
         overlays = [gate_line for _, gate_line in self._maps]
         overlays.extend(artist for _, _, _, peaks, centers, _, _ in self._manual_artists
@@ -2109,7 +2236,7 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         self._canvas.draw_idle()
 
     def _update_gate(self):
-        if not self._maps:
+        if not self._maps or self._canvas.backend.preview_active:
             return
         from core.processing import nearest_gate_spectrum
         gate, _ = nearest_gate_spectrum(self._cube, self._values["gate"])
@@ -2135,8 +2262,12 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
             self._canvas.draw_idle()
 
     def _on_plot_press(self, event):
-        if event.canvas is not self._canvas or self._workflow not in {"pl", "drr"}:
+        if event.canvas is not self._canvas or self._workflow not in {"pl", "drr"} or self._review_switching():
             return
+        if self._workflow == "drr" and self._review_follow and self._ppt_record is None:
+            self._review_follow = False
+            self._review_edited = True
+            self._publish()
         if self._pl_plot_click(event):
             return
         if event.button == 1 and not self._navigation.mode and event.ydata is not None:
@@ -2148,6 +2279,9 @@ class QuickApplicationBridge(PowerPointApplicationMixin, ShellServicesMixin, PlA
         if self._closed:
             return
         self._closed = True
+        self._alternate_plot = None
+        self._review_reset()
+        self._review_cache.clear()
         self._ppt_close()
         self._color_range_controller.close()
         self._appearance.close()

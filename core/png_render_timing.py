@@ -5,6 +5,7 @@ from time import perf_counter
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.image import imsave
+from core.png_mesh import fast_png_meshes
 from core.typography import matplotlib_font_context
 
 _context = ContextVar('png_render_timings', default=None)
@@ -50,7 +51,7 @@ class TimedPngCanvas(FigureCanvasAgg):
     def _print_pil(self, filename_or_obj, fmt, pil_kwargs, metadata=None):
         # Agg's PIL path calls FigureCanvasAgg.draw directly, so overriding
         # canvas.draw would miss the save. Keep its one-draw sequence here.
-        with matplotlib_font_context(self.figure), time_png_stage('draw'):
+        with matplotlib_font_context(self.figure), time_png_stage('draw'), fast_png_meshes(self.get_renderer()):
             FigureCanvasAgg.draw(self)
         with time_png_stage('encode_write'):
             imsave(filename_or_obj, self.buffer_rgba(), format=fmt, origin='upper',

@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QIODevice,QLockFile,QSaveFile
-from core.mcd_energy_groups import initial_energy_groups
 from core.mcd_extract import PALETTES
 
 _MISSING=object()
@@ -81,7 +80,9 @@ class OrganizerSelections:
     def groups(self,series,all_series):
         state=self.scope(series,all_series);records=series.records;assignments=state["assignments"];energies=state.setdefault("energies",{})
         energies.update({record.record_id:record.center_ev for record in records})
-        if not assignments:assignments.update(initial_energy_groups(records,self.tolerance))
+        if not assignments:
+            from core.mcd_energy_groups import initial_energy_groups
+            assignments.update(initial_energy_groups(records,self.tolerance))
         assignments.update(state["manual"]);limit=state.get("group_count")
         allowed={f"Group {index}" for index in range(1,limit+1)} if limit else None
         if allowed is not None:

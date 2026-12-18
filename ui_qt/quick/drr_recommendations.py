@@ -6,6 +6,8 @@ class DrrRecommendationsMixin:
     def _init_recommendations(self):
         self._recommend_strength = 1
         self._recommend_status = {}
+        self._preview_geometry_edited = False
+        self._preview_auto_regions = False
 
     def _recommendation_snapshot(self, state):
         loaded = not self._closed and self._raw is not None
@@ -30,9 +32,96 @@ class DrrRecommendationsMixin:
         for key, message in self._recommend_status.items():
             state['texts']['recommend.' + key] = dict(text=message, visible=bool(message))
 
-    def _recommend_colors(self, mode, product, side=None):
+    def _preview_geometry_available(self):
+        memory = self._memory
+        return (not self._closed and not self.editing and not self._figure_mode
+                and self._raw is not None and self._second is not None
+                and not self._choices['regionCount'] and not self._flags['memory.lock_x']
+                and not self._preview_geometry_edited and memory.pending is None
+                and ('choices', 'regionCount') not in memory.borrowed
+                and not any(self._flags.get('fix.' + key)
+                            or key in memory.protected and key not in memory.preview_trimmed
+                            for key in memory.GEOMETRY))
+
+    def apply_preview_trim(self) -> bool:
+        """Narrow only empty outer energy margins shared by both products."""
+        memory = self._memory
+        if not self._preview_geometry_available() or memory.viewport or memory.preview_trimmed:
+            return False
+        from core.display_recommendations import recommend_x_range
+
+        limits = self._preview_statistic("trim", lambda: recommend_x_range((self._raw, self._second)))
+        if limits is None:
+            return False
+        low = max(self._numbers['axis.xmin'], self._quantize('axis.xmin', limits[0]))
+        high = min(self._numbers['axis.xmax'], self._quantize('axis.xmax', limits[1]))
+        if low >= high or (low, high) == (self._numbers['axis.xmin'], self._numbers['axis.xmax']):
+            return False
+        for key, value in (('axis.xmin', low), ('axis.xmax', high)):
+            if value != self._numbers[key]:
+                memory._borrow('numbers', key, value, origin='preview')
+                memory.preview_trimmed.add(key)
+        self.refresh()
+        return True
+
+    def apply_preview_regions(self) -> tuple[float, ...]:
+        """Borrow a D2E-derived layout until the next selection or explicit edit."""
+        memory = self._memory
+        if (not self._preview_geometry_available() or self._flags['log'] or not self._second_auto_scale
+                or any(self._flags.get('fix.' + key) or key in memory.protected for key in memory.RANGE_NUMBERS)):
+            return ()
+        from core.display_recommendations import recommend_d2e_regions
+
+        xlim = memory.viewport.get('xlim', (self._numbers['axis.xmin'], self._numbers['axis.xmax']))
+        ylim = memory.viewport.get('ylim', (self._numbers['axis.ymin'], self._numbers['axis.ymax']))
+        proposed = self._preview_statistic(("regions", tuple(xlim), tuple(ylim)),
+            lambda: recommend_d2e_regions(self._second, xlim=xlim, ylim=ylim))
+        boundaries = {f'boundary.x{i}': self._quantize(f'boundary.x{i}', value)
+                      for i, value in enumerate(proposed)}
+        if not boundaries:
+            return ()
+        # Both products share region geometry. Validate rounding before
+        # borrowing anything and leave all raw color limits untouched.
+        from core.plotting import resolve_split_boundary
+
+        cuts = tuple(boundaries.values())
+        low = max(min(xlim), self._numbers['axis.xmin'])
+        high = min(max(xlim), self._numbers['axis.xmax'])
+        try:
+            for cube in (self._raw, self._second):
+                snapped = [resolve_split_boundary(cube.energy, cut)[1] for cut in cuts]
+                if any(a >= b for a, b in zip([low, *snapped], [*snapped, high])):
+                    return ()
+        except ValueError:
+            return ()
+        memory._borrow('choices', 'regionCount', len(cuts), origin='preview')
+        for key, value in boundaries.items():
+            memory._borrow('numbers', key, value, origin='preview')
+        self._preview_auto_regions = True
+        self.refresh()
+        return cuts
+
+    def apply_preview_contrast(self) -> int:
+        """Scale visible D2E regions without making manual edits."""
+        if self._closed or self.editing or self._second is None or self._figure_mode:
+            return 0
+        sides = ((None,), ('left', 'right'), ('left', 'middle', 'right'))[self._choices['regionCount']]
+        if sides == (None,) and not self._second_auto_scale:
+            return 0
+        updated = 0
+        for side in sides:
+            try:
+                updated += self._recommend_colors('overall', 'second', side, preview=True)
+            except (ValueError, IndexError):
+                # A fully fixed or empty region need not block its neighbours.
+                continue
+        if updated:
+            self.refresh()
+        return updated
+
+    def _recommend_colors(self, mode, product, side=None, *, preview=False):
         import numpy as np
-        from core.display_recommendations import recommend_color_bounds
+        from core.display_recommendations import _selection, overall_limits, recommend_color_bounds
         from core.plotting import split_region_slices
 
         cube = self._raw if product == 'raw' else self._second
@@ -53,14 +142,33 @@ class DrrRecommendationsMixin:
             return False  # A split view uses explicit per-region commands.
         prefix = product + '.' + (side + '_' if side else '')
         keys = (prefix + 'vmin', prefix + 'vmax')
-        unlocked = [key for key in keys if not self._flags.get('fix.' + key, False)]
+        unlocked = [key for key in keys if not self._flags.get('fix.' + key, False)
+                    and not (preview and key in self._memory.protected)]
         if not unlocked:
             raise ValueError('Both color limits are fixed. Release a Fix to apply a recommendation.')
-        suggestion = recommend_color_bounds(cube, xlim=xlim, ylim=ylim, mode=mode,
-            strength=(.5, 1., 2., 4.)[self._recommend_strength], log_scale=self._flags['log'])
-        if suggestion is None:
+        _, _, visible = _selection(cube, xlim, ylim)
+        finite = visible[np.isfinite(visible)]
+        if self._flags['log']:
+            finite = finite[finite > 0]
+        if not finite.size:
             raise ValueError('No usable values in this visible region for a color recommendation.')
-        low, high = suggestion.low, suggestion.high
+        if preview and mode == 'overall':
+            # A preview uses no weak-feature background/noise diagnostics.
+            # Reuse the same visible samples for limits, tails and clipping.
+            low, high = overall_limits(finite, log_scale=self._flags['log'])
+        else:
+            suggestion = recommend_color_bounds(cube, xlim=xlim, ylim=ylim, mode=mode,
+                strength=(.5, 1., 2., 4.)[self._recommend_strength], log_scale=self._flags['log'])
+            if suggestion is None:
+                raise ValueError('No usable values in this visible region for a color recommendation.')
+            low, high = suggestion.low, suggestion.high
+        if (preview and self._preview_auto_regions and side is not None
+                and not self._flags['log'] and len(unlocked) == 2 and finite.size >= 2000):
+            # Short branches can occupy well below 1% of a band. Widen the
+            # automatic scale to retain them without using a single extreme.
+            body, tail = np.percentile(np.abs(finite), [99.5, 99.9])
+            limit = max(abs(low), abs(high), body, .6 * tail)
+            low, high = -limit, limit
         if mode == 'overall' and self._flags['zero'] and not self._flags['log']:
             low, high = -max(abs(low), abs(high)), max(abs(low), abs(high))
         values = dict(self._numbers)
@@ -80,17 +188,13 @@ class DrrRecommendationsMixin:
             raise ValueError('The recommendation conflicts with a fixed color limit. Adjust or release its Fix.')
         for key in unlocked:
             self._numbers[key] = values[key]
-            self._memory.edited('numbers', key)
-        if product == 'second' and side is None:
+            if not preview:
+                self._memory.edited('numbers', key)
+        if product == 'second' and side is None and not preview:
             self._second_auto_scale = False
         if mode == 'weak' and not self._flags['log'] and self._flags['zero']:
             self._flags['zero'] = False
             self._memory.edited('flags', 'zero')
-        x, y = np.asarray(cube.energy), np.asarray(cube.gate)
-        visible = cube.Z[np.ix_((y >= min(ylim)) & (y <= max(ylim)), (x >= min(xlim)) & (x <= max(xlim)))]
-        finite = visible[np.isfinite(visible)]
-        if self._flags['log']:
-            finite = finite[finite > 0]
         fraction = np.mean((finite < low) | (finite > high)) if finite.size else 0.
         message = f'Applied {low:.5g} to {high:.5g}; {fraction:.1%} saturated.'
         if len(unlocked) < 2:

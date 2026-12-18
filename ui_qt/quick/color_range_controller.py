@@ -1,6 +1,7 @@
 """Shared, rate-limited color range controls for Quick heatmaps."""
 from __future__ import annotations
 import math
+from collections import OrderedDict
 from time import monotonic
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, QLocale
 
@@ -32,6 +33,8 @@ class ColorRangeController(QObject):
         self._core = {}
         self._mappings = {}
         self._tails = {}
+        self._statistics = OrderedDict()
+        self._last_description = None
         self._pending = {}
         self._preview_groups = {}
         self._error = ''
@@ -82,9 +85,21 @@ class ColorRangeController(QObject):
 
     def refresh(self):
         self._sync_context()
+        if self._last_description is not None and self._last_description == self._description(self.adapter.describe()):
+            return
         self.snapshotChanged.emit()
 
+    def _description(self, data):
+        # Only the main adapter explicitly identifies each data slice. A log,
+        # gate or cursor update needn't rebind all its sliders and editors.
+        groups = data.get("groups")
+        if not groups or not all("statisticsKey" in item for item in groups):
+            return None
+        return (self._version, self._error, {**data, "groups": [
+            {k: v for k, v in item.items() if k != "values"} for item in groups]})
+
     def close(self):
+        self._statistics.clear()
         self._timer.stop()
         self._pending.clear()
         self._set_preview(False)
@@ -125,6 +140,41 @@ class ColorRangeController(QObject):
             else:
                 lo, hi = max(-1e12, lo - delta), min(1e12, hi + delta)
         return lo, hi
+
+    def _summarize(self, group, positive):
+        """Reuse measured extrema and quantiles, never previous slider limits.
+
+        Busy/idle transitions, switching products and returning to a workflow
+        all reset the gesture state. The underlying data often hasn't changed.
+        """
+        import numpy as np
+        values = group.get('values', [])
+        values = np.asarray(values() if callable(values) else values, dtype=float)
+        token = group.get('statisticsKey')
+        key = (token, positive)
+        saved = self._statistics.get(key)
+        if saved is not None and np.array_equal(saved[0], values):
+            self._statistics.move_to_end(key)
+            return saved[1]
+        finite = np.clip(values[np.isfinite(values)], -1e12, 1e12)
+        core = softness = None
+        if positive:
+            finite = finite[finite > 0]
+        elif finite.size:
+            if finite.size >= 10:
+                core = tuple(map(float, np.percentile(finite, (1, 99))))
+            magnitudes = np.abs(finite)
+            magnitudes = magnitudes[magnitudes > 0]
+            if magnitudes.size:
+                softness = max(min(float(np.median(magnitudes)), 1e12), 1e-288)
+        result = ((float(finite.min()), float(finite.max())) if finite.size else (), core, softness)
+        if token is not None and values.nbytes <= 8 * 1024**2:
+            self._statistics[key] = (values.copy(), result)
+            self._statistics.move_to_end(key)
+            while (len(self._statistics) > 6 or
+                   sum(data.nbytes for data, _ in self._statistics.values()) > 16 * 1024**2):
+                self._statistics.popitem(last=False)
+        return result
 
     @staticmethod
     def _transform(value, domain, positive, softness=None):
@@ -178,6 +228,7 @@ class ColorRangeController(QObject):
     def snapshot(self):
         self._sync_context()
         data = self.adapter.describe()
+        self._last_description = self._description(data)
         result = dict(products=data.get('products', []), productId=data.get('productId', ''),
                       strengthOptions=data.get('strengthOptions', []), strengthIndex=data.get('strengthIndex', 0), error=self._error,
                       contextVersion=self._version)
@@ -187,18 +238,12 @@ class ColorRangeController(QObject):
             positive = bool(group.get('positive', False))
             domain = self._domains.get(ident)
             if domain is None:
-                values = group.get('values', [])
-                values = values() if callable(values) else values
-                domain = self._domain(values, low, high, positive)
+                bounds, core, softness = self._summarize(group, positive)
+                domain = self._domain(bounds, low, high, positive)
                 if not positive:
-                    import numpy as np
-                    finite = np.asarray(values, dtype=float).ravel()
-                    finite = np.clip(finite[np.isfinite(finite)], -1e12, 1e12)
-                    if finite.size >= 10:
-                        self._core[ident] = tuple(map(float, np.percentile(finite, (1, 99))))
-                    magnitudes = np.abs(finite)
-                    magnitudes = magnitudes[magnitudes > 0]
-                    self._softness[ident] = max(min(float(np.median(magnitudes)), 1e12), 1e-288) if magnitudes.size else max((domain[1] - domain[0]) * .01, 1e-288)
+                    if core is not None:
+                        self._core[ident] = core
+                    self._softness[ident] = softness or max((domain[1] - domain[0]) * .01, 1e-288)
             else:
                 domain = (min(domain[0], low) if not positive or low > 0 else domain[0], max(domain[1], high))
             if group.get('symmetric'):
@@ -222,6 +267,7 @@ class ColorRangeController(QObject):
                 mappingValues=knots, mappingPositions=positions,
                 symmetric=bool(group.get('symmetric', False)),
                 status=group.get('status', ''),
+                reserveStatus=bool(group.get('reserveStatus', False)),
                 first=self._interpolate(transform(low), knots, positions),
                 second=self._interpolate(transform(high), knots, positions),
                 domainLowText=domain_labels[0], domainMidText=domain_labels[1], domainHighText=domain_labels[2],

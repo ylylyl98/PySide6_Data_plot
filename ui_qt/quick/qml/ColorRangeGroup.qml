@@ -182,11 +182,13 @@ ColumnLayout {
     }
     Text {
         Layout.fillWidth: true
-        text: group.descriptor.status || ""
+        // Keep one line available on both DRR products. A changing footer
+        // height otherwise resizes the plot on every raw/derivative switch.
+        text: group.descriptor.status || (group.descriptor.reserveStatus ? " " : "")
         visible: text.length > 0
         elide: Text.ElideRight
         color: group.colors.muted; font.pointSize: 8
-        Basic.ToolTip.visible: statusHover.hovered && text.length > 0
+        Basic.ToolTip.visible: statusHover.hovered && !!group.descriptor.status
         Basic.ToolTip.text: text
         HoverHandler { id: statusHover }
     }

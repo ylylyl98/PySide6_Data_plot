@@ -86,6 +86,66 @@ def isolated():
             self.assertEqual(mesh.get_cmap().name,"magma")
             self.assertEqual(tuple(b._canvas.figure.axes),axes)
 
+        def test_viewport_edits_reuse_mesh_and_update_linecut(self):
+            b = self.bridge
+            for workflow in ("pl", "drr"):
+                if workflow == "drr":
+                    self.drr()
+                axis = b._maps[0][0]
+                if workflow == "pl":
+                    b.setParameter("xmin", 1.76)
+                else:
+                    b._drr_display.setNumber("axis.xmin", "1.76")
+                self.idle()
+                self.assertIs(b._maps[0][0], axis)
+                self.assertAlmostEqual(axis.get_xlim()[0], 1.76)
+                self.assertEqual(b._spectra[0][0].get_xlim(), axis.get_xlim())
+                retained = np.asarray(b._canvas.buffer_rgba()).copy()
+                b._schedule_plot()
+                self.idle()
+                np.testing.assert_array_equal(b._canvas.buffer_rgba(), retained)
+
+        def test_product_roundtrip_restores_pixels_and_gate_interaction(self):
+            b = self.bridge
+            for key, first, other in (("scale", "linear", "log"), ("drrView", "raw", "second")):
+                if key == "drrView":
+                    self.drr()
+                canvas = b._canvas
+                axis = b._maps[0][0]
+                pixels = np.asarray(canvas.buffer_rgba()).copy()
+                b.setParameter(key, other)
+                self.idle()
+                draws = canvas.draw_count
+                b.setParameter(key, first)
+                self.idle()
+                self.assertIs(b._maps[0][0], axis)
+                self.assertIs(b._navigation, canvas.toolbar)
+                self.assertEqual(canvas.draw_count, draws)
+                np.testing.assert_array_equal(canvas.buffer_rgba(), pixels)
+                b.setParameter("gate", float(self.gate[4]))
+                self.idle()
+                np.testing.assert_array_equal(b._spectra[0][1].get_ydata(), b._cube.Z[4])
+                partial = np.asarray(canvas.buffer_rgba()).copy()
+                canvas.draw()
+                np.testing.assert_array_equal(canvas.buffer_rgba(), partial)
+
+        def test_alternate_view_rejects_changed_data_and_screen_size(self):
+            b = self.bridge
+            for change in ("array", "resize"):
+                original = b._maps[0][0]
+                b.setParameter("scale", "log")
+                self.idle()
+                if change == "array":
+                    b._cube.Z[2, 3] = .33
+                else:
+                    b._canvas.set_logical_size(915, 625, 1.25)
+                    self.idle()
+                b.setParameter("scale", "linear")
+                self.idle()
+                self.assertIsNot(b._maps[0][0], original)
+                mesh = b._maps[0][0]._dptk_quick_render[0].primary
+                self.assertEqual(mesh.get_array()[2, 3], b._cube.Z[2, 3])
+
         def test_drr_color_norm_and_clipping_match_full_redraw(self):
             raw=self.drr();b=self.bridge
             axes=tuple(b._canvas.figure.axes)

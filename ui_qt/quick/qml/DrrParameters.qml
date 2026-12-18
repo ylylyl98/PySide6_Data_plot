@@ -10,6 +10,7 @@ Rectangle {
     required property var colors
     property var shellState: null
     readonly property var state: shellState || (bridge ? bridge.snapshot : ({}))
+    readonly property var review: root.state.drrReview || ({})
     implicitWidth: 320
     color: colors.surface
     objectName: "drr_native_parameters"
@@ -45,13 +46,65 @@ Rectangle {
             Layout.fillWidth: true
             Layout.margins: 12
             spacing: 6
-            Text { text: "Data"; color: root.colors.text; font.weight: Font.DemiBold }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "Data"; color: root.colors.text; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                AppButton {
+                    objectName: "drr_auto_preview"
+                    visible: root.review.auto !== undefined
+                    enabled: !root.state.busy
+                    colors: root.colors
+                    compact: true
+                    checked: !!root.review.auto
+                    text: checked ? "✓ Auto Preview" : "Auto Preview"
+                    description: "Follow completed groups locally and preview a suggested background. Nothing is saved automatically."
+                    onClicked: root.bridge.setParameter("autoPreview", !checked)
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.review.auto !== undefined && !!root.state.sourcePath
+                enabled: !!root.review.available
+                spacing: 4
+                AppButton {
+                    objectName: "drr_previous"
+                    Layout.fillWidth: true
+                    colors: root.colors
+                    compact: true
+                    text: "‹ Prev"
+                    description: "Previous complete measurement group"
+                    onClicked: root.bridge.invoke("drr-previous")
+                }
+                AppButton {
+                    objectName: "drr_latest"
+                    Layout.fillWidth: true
+                    colors: root.colors
+                    compact: true
+                    checked: !!root.review.following
+                    text: checked ? "Live" : "Latest"
+                    description: checked ? "Pause live navigation" : "Open the latest complete group. With Auto Preview on, resume following new groups."
+                    onClicked: root.bridge.invoke(checked ? "drr-pause" : "drr-latest")
+                }
+                AppButton {
+                    objectName: "drr_next"
+                    Layout.fillWidth: true
+                    colors: root.colors
+                    compact: true
+                    text: "Next ›"
+                    description: "Next complete measurement group"
+                    onClicked: root.bridge.invoke("drr-next")
+                }
+            }
             Text {
                 objectName: "drr_measurement_summary"
                 Layout.fillWidth: true
                 text: root.state.sourceSummary || "No measurements selected"
                 color: root.colors.muted
-                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideMiddle
+                Basic.ToolTip.visible: sourceHover.hovered
+                Basic.ToolTip.text: text
+                HoverHandler { id: sourceHover }
                 font.pointSize: 8
             }
             GridLayout {
@@ -89,33 +142,108 @@ Rectangle {
                     onClicked: root.bridge.invoke("saved-results")
                 }
             }
-            AppButton {
-                objectName: "drr_raw_preview"
-                Layout.fillWidth: true
-                colors: root.colors
-                compact: true
-                text: "View original data…"
-                description: "View the original measured intensity of the selected files, without ΔR/R or background processing"
-                enabled: !!root.state.canConfigureBackground
-                onClicked: root.bridge.invoke("raw-preview")
-            }
             Text {
                 objectName: "drr_background_summary"
                 Layout.fillWidth: true
                 text: root.state.backgroundSummary || "Background: awaiting selection"
+                maximumLineCount: 2
+                elide: Text.ElideMiddle
                 color: root.colors.muted
                 wrapMode: Text.Wrap
                 font.pointSize: 8
             }
-            AppButton {
-                objectName: "drr_background_settings"
+            RowLayout {
                 Layout.fillWidth: true
+                spacing: 4
+                AppButton {
+                    objectName: "drr_raw_preview"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    colors: root.colors
+                    compact: true
+                    text: root.width < 280 ? "Raw…" : "Original…"
+                    description: "View original measured intensity without ΔR/R or background processing"
+                    enabled: !!root.state.canConfigureBackground
+                    onClicked: root.bridge.invoke("raw-preview")
+                }
+                AppButton {
+                    objectName: "drr_background_settings"
+                    Layout.fillWidth: true
+                    colors: root.colors
+                    compact: true
+                    text: "Background…"
+                    description: "Select a reference, set up matching or calibrate BN"
+                    enabled: !!root.state.canConfigureBackground
+                    onClicked: root.bridge.invoke("background-settings")
+                }
+                AppButton {
+                    objectName: "drr_suggest"
+                    visible: !!root.review.canSuggest && !root.review.choices?.length
+                    enabled: !!root.review.available
+                    colors: root.colors
+                    compact: true
+                    text: "Suggest"
+                    description: "Find compatible backgrounds for this selection"
+                    onClicked: root.bridge.invoke("drr-suggest")
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!root.review.choices?.length
+                enabled: !!root.review.available
+                spacing: 4
+                AppComboBox {
+                    id: reference
+                    objectName: "drr_review_reference"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: 30
+                    colors: root.colors
+                    model: root.review.choices || []
+                    textRole: "text"
+                    currentIndex: Math.max(0, root.review.selected ?? 0)
+                    Accessible.name: "Preview reference, ranked by run, stability and timing"
+                    Basic.ToolTip.visible: hovered && !popup.visible && count > 0
+                    Basic.ToolTip.text: model[currentIndex]?.detail || ""
+                    onActivated: index => {
+                        root.bridge.setParameter("reviewReference", model[index].source)
+                        currentIndex = Qt.binding(function() { return Math.max(0, root.review.selected ?? 0) })
+                    }
+                }
+                AppButton {
+                    objectName: "drr_use_best"
+                    visible: root.review.selected !== 0
+                    colors: root.colors
+                    compact: true
+                    text: root.review.selected > 0 ? "Use #1" : "Preview"
+                    description: "Preview the first candidate and pin it for this group"
+                    onClicked: root.bridge.invoke("drr-use-best")
+                }
+            }
+            Text {
+                objectName: "drr_review_message"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: root.review.message || ""
+                color: root.review.warning ? root.colors.accentText : root.colors.muted
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                font.pointSize: 8
+                Basic.ToolTip.visible: reviewHover.hovered
+                Basic.ToolTip.text: root.review.details || ""
+                HoverHandler { id: reviewHover }
+            }
+            AppButton {
+                objectName: "drr_auto_regions"
+                Layout.fillWidth: true
+                visible: !!root.review.canSplit && !root.review.auto
+                enabled: !!root.review.available
                 colors: root.colors
                 compact: true
-                text: "Background…"
-                description: "Choose background files, self reference, P/N, BN, or fitting; Apply when ready"
-                enabled: !!root.state.canConfigureBackground
-                onClicked: root.bridge.invoke("background-settings")
+                text: "Auto regions · D2E"
+                description: "Split a single region at clear gaps between strong and weak features. Keeps fixed or remembered ranges."
+                onClicked: root.bridge.invoke("drr-auto-regions")
             }
             Text {
                 Layout.fillWidth: true

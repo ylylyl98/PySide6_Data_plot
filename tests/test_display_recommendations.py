@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from core.display_recommendations import recommend_color_bounds, recommend_x_range
+from core.display_recommendations import recommend_color_bounds, recommend_d2e_regions, recommend_x_range
 
 
 def cube(z, x=None, y=None):
@@ -13,6 +13,76 @@ def cube(z, x=None, y=None):
 
 
 class DisplayRecommendationTests(unittest.TestCase):
+    def test_optimized_filters_keep_full_row_results_and_inputs(self):
+        from scipy.ndimage import gaussian_filter1d, median_filter
+        from core.display_recommendations import _median_three, _trim_residual
+
+        rng = np.random.default_rng(105)
+        for shape in ((11, 99), (157, 1001)):
+            source = rng.normal(size=shape)
+            source[:, 10:14] = -1
+            before = source.copy()
+            z = source[:, ::-1]
+            expected = median_filter(z, size=(1, 3), mode='nearest')
+            np.testing.assert_array_equal(_median_three(z), expected)
+            smooth = gaussian_filter1d(z, 2., axis=1, mode='nearest')
+            width = max(8., min(25., z.shape[1] / 65.))
+            expected = smooth - gaussian_filter1d(smooth, width, axis=1, mode='nearest')
+            self.assertEqual(_trim_residual(z).tobytes(), expected.tobytes())
+            np.testing.assert_array_equal(source, before)
+
+    def test_selection_preserves_non_contiguous_and_missing_axes(self):
+        from core.display_recommendations import _selection
+
+        data = cube(np.arange(30.).reshape(5, 6), x=[2, 4, 3, 1, 7, np.nan], y=[0, 2, 1, 4, 3])
+        x, y, z = _selection(data, (1, 3), (1, 0))
+        np.testing.assert_array_equal(x, [2, 3, 1])
+        np.testing.assert_array_equal(y, [0, 1])
+        np.testing.assert_array_equal(z, [[0, 2, 3], [12, 14, 15]])
+
+    def test_short_gate_branch_can_have_its_own_scale_without_splitting_a_crossing_peak(self):
+        x = np.linspace(1., 2., 601)
+        rng = np.random.default_rng(2026)
+        z = rng.normal(0., .02, (150, len(x)))
+        z += 12 * np.exp(-((x - 1.2) / .04) ** 2)
+        z += 5 * np.exp(-((x - 1.86) / .02) ** 2)
+        z[70:78] += np.exp(-((x - 1.58) / .024) ** 2)
+        cuts = recommend_d2e_regions(cube(z, x))
+        self.assertEqual(len(cuts), 2)
+        self.assertTrue(1.3 < cuts[0] < 1.52 and 1.64 < cuts[1] < 1.83)
+        z[80] += 3 * np.exp(-((x - cuts[0]) / .025) ** 2)
+        self.assertFalse(any(1.3 < point < 1.52 for point in recommend_d2e_regions(cube(z, x))))
+
+    def test_d2e_regions_find_two_or_three_distinct_bands_without_mutation(self):
+        x = np.linspace(1., 2., 401)
+        rng = np.random.default_rng(13)
+        for heights in ((1, 8), (1, 5, 40)):
+            z = rng.normal(0, .01, (40, len(x)))
+            centers = np.linspace(1.2, 1.8, len(heights))
+            for center, height in zip(centers, heights):
+                z += height * np.exp(-((x - center) / .035) ** 2)
+            before = z.copy()
+            result = recommend_d2e_regions(cube(z, x))
+            self.assertEqual(len(result), len(heights) - 1)
+            for left, boundary, right in zip(centers, result, centers[1:]):
+                self.assertTrue(left + .08 < boundary < right - .08)
+            self.assertEqual(recommend_d2e_regions(cube(z[:, ::-1], x[::-1])), result)
+            self.assertEqual(recommend_d2e_regions(cube(z, x), xlim=(1., 1.3)), ())
+            self.assertEqual(recommend_d2e_regions(cube(z, x), ylim=(0., 4.)), ())
+            np.testing.assert_array_equal(z, before)
+
+    def test_d2e_regions_avoid_noise_moving_peaks_equal_bands_and_edges(self):
+        x = np.linspace(1., 2., 401)
+        noise = np.random.default_rng(17).normal(0, .01, (50, len(x)))
+        left = np.exp(-((x - 1.2) / .035) ** 2)
+        right = np.exp(-((x - 1.8) / .035) ** 2)
+        moving = np.exp(-((x - np.linspace(1.2, 1.8, 50)[:, None]) / .035) ** 2)
+        edge = np.exp(-((x - 1.01) / .01) ** 2)
+        for z in (noise, noise + left + right, noise + left + 8 * right + moving,
+                  noise + 30 * edge + right, noise * (1 + 1000 * left + 200 * right),
+                  noise + left + 8 * np.exp(-((x - 1.31) / .035) ** 2)):
+            self.assertEqual(recommend_d2e_regions(cube(z, x)), ())
+
     def test_overall_uses_finite_view_percentiles_without_mutation(self):
         z = np.arange(100., dtype=float).reshape(10, 10)
         z[0, 0] = np.nan

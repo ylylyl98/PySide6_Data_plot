@@ -3,7 +3,6 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-import numpy as np
 
 from core.load_cancellation import check_load_cancelled
 from core.mcd_extract import BRANCHES,discover_processed_mcd,load_branch_traces

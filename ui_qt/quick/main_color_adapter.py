@@ -68,6 +68,8 @@ class MainColorAdapter:
             section = slice(cuts[i], cuts[i+1])
             groups.append(dict(id=side or 'all', title=(side.title() + ' region' if side else 'Color limits'),
                 low=low, high=high, values=lambda section=section: np.asarray(cube.Z)[:, section], positive=positive,
+                statisticsKey=(id(cube), section.start, section.stop),
+                reserveStatus=drr and any(s._recommend_status.values()),
                 symmetric=drr and s._flags['zero'] and not positive,
                 fixedLow=fixedlo, fixedHigh=fixedhi, enabled=not getattr(b, '_busy', False), canRecommend=drr, status=status))
         pair = b._drr_processing['drrView'] == 'pair' if drr else s.values['sideBySide']

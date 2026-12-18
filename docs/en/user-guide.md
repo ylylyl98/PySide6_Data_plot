@@ -120,6 +120,26 @@ DRR supports native CSV self/external references, precomputed DAT/XLSX maps, ene
 
 Use the toolbar's **Gate / Previous / Next** to inspect adjacent measured scan coordinates. **Analysis…** can add the current committed source to DRR Analysis or open its workspace. A derivative view sends the original committed source, avoiding differentiation of an already differentiated input.
 
+### Live previews during acquisition
+
+In native Quick, enable **DRR → Data → Auto Preview** and choose the experiment's REF folder. The switch starts off and the app remembers it. With an existing selection, click **Latest** to follow completed groups. Click **Live** to pause. The DRR page watches the folder and recent acquisition logs for changes and checks them in the background. A periodic check about once a second catches missed notifications. Browsing with **‹ Prev / Next ›**, clicking the plot or editing display ranges pauses navigation. **Latest** resumes it. With Auto Preview off, **Select…** keeps the manual workflow and **Latest** offers candidates to try with **Preview**.
+
+After acquisition, the **Preview** frame shows the D2E map, reference type, color scales and spectrum while the interactive plot loads. You can pick points and zoom once the label disappears. Small windows and unsupported axes go straight to the interactive plot. This screen preview has no effect on exported data or images.
+
+When you use **Prev** or **Next**, the previous plot remains visible with a loading notice while the app prepares the new group. Picking and saving are disabled during the switch. If loading fails, the previous group remains selected. If a new reference needs a manual choice, the Data panel shows the options. The app keeps two recent automatic previews in memory. Before reusing a result, it checks the current background choice, processing settings and input files, then reads the latest display history.
+
+Acquisition logs let the app wait for all repeats and check row counts, gates and spectral grids. Older folders without logs rely on filenames and modification times. Files written in the last five seconds are skipped, but completion cannot be guaranteed. Saved choices and fixed references take priority. Per-file matching and calibration remain in **Background…**.
+
+For a new group, the app filters measured BN, P and N files by acquisition conditions, logged settings, spectral grid and constant gates. Ranking considers the run, frame scatter, drift and the largest time gap. Measured BN can come from a separate spot. Auto Preview ignores the BN position label and still checks the sample, field, rotation and exposure time per accumulation.
+
+**BN selection prefers a matching accumulation count.** If no compatible BN has the same count, a 400 ms × 5 measurement can preview a 400 ms × 10 BN. The preview shows **BN ×10, sample ×5**. The app does not rescale intensities by the count ratio. Before saving, verify that the instrument reports averaged intensities. P and N still require matching point labels and accumulation counts.
+
+A preview averages all frames in one reference file without calibration. Choose a reference if several types qualify. When none qualify, **Self Last** provides a temporary preview. The last frame may contain sample signal. A newly completed reference can update an automatic preview until you select a reference or save. Selecting from the list pins the reference and keeps the same display ranges when comparing on identical axes.
+
+New previews show **D2E**. The app narrows the outer energy margins only when both ΔR/R and D2E support trimming. All scan rows and internal gaps remain visible. **Auto X** restores the full spectrum. Broad, persistently quiet gaps between strong and weak features can yield two or three regions with independent color limits. For features confined to a few gate rows, the app checks for same-sign support on adjacent scans and widens the automatic color limits to reduce clipping. Read each color bar when comparing intensities across regions. Ambiguous maps keep one region. Manual and restored layouts take priority. With automatic previews off, **Auto regions · D2E** tries the split separately. These suggestions affect the display only.
+
+Click **Save PNG + DAT** once to export the displayed group and its current reference. The status bar shows the output folder after the export completes. A temporary Self Last reference, pending BN, different run, large time gap or unstable signal still appears as a warning in **Data**. Check that the reference is suitable before saving. If a source file has changed, reload it before exporting. Browsing alone never saves files.
+
 ### Recommended display ranges
 
 The native DRR bottom **C limits** bar offers **Overall** and **Weak features** beside
@@ -422,6 +442,25 @@ Each save creates a new PNG, DAT and metadata version alongside the original.
 If the target picture has changed or its window has closed, the new files remain
 available. In DeckCraft 0.18.1, **Undo** restores an ordinary picture in one
 step. A cropped picture takes two steps because its crop is reapplied.
+
+### Open a plot from a linked local HTML report
+
+Start DPTK, then open the local HTML file in your browser. Click a plot to enlarge it.
+Double-click a linked plot or choose **Open in DPTK** in the enlarged view to load its
+saved DAT and display settings. Allow local connections only for a trusted report.
+Embedded plots remain available when DPTK is closed.
+
+After adjusting the axes or color limits, click **Save PNG + DAT** once. DPTK saves
+a numbered version such as `_HTML_01` beside the export and updates the preview in
+the report's adjacent `.assets` folder. Choose **Reload DPTK plots** or refresh the page.
+The original files, PowerPoint slides and peak summaries stay unchanged. Open the
+original measurement to change the background or numerical processing.
+
+Only reports configured on this PC can use this feature. DPTK reads the local mapping
+from `%LOCALAPPDATA%\DPTK\report-links.json`. While running, it listens on loopback
+and accepts only previously linked figure IDs. Link the data again on another PC.
+The HTML file alone still works offline. To turn off the connection, quit DPTK
+and move the configuration file out of that folder.
 
 ### Edit a dragged PNG from PowerPoint (Windows prototype)
 

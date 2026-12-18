@@ -9,7 +9,6 @@ import math
 from pathlib import Path
 from time import perf_counter
 
-import numpy as np
 from PySide6.QtCore import QObject,Property,QTimer,QUrl,Signal,Slot,Qt
 
 from core.load_cancellation import LoadCancellation,LoadCancelled,load_scope

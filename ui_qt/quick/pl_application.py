@@ -407,9 +407,6 @@ class PlApplicationMixin:
             spec_peaks=spectrum.scatter([],[],s=26,facecolors="#ffd84d",edgecolors="#222",zorder=30)
             fit_line,=spectrum.plot([],[],color="#f28e2b",lw=1.6,zorder=28)
             self._manual_artists.append((cube,axis,spectrum,peaks,centers,spec_peaks,fit_line))
-            for helper in self._blitters:
-                if helper.axes is axis:helper.configure(axis,(*helper.artists,peaks,centers))
-                elif helper.axes is spectrum:helper.configure(spectrum,(*helper.artists,spec_peaks,fit_line))
             if self._workflow=="pl":
                 axis.callbacks.connect("xlim_changed",self._pl_view_changed)
                 axis.callbacks.connect("ylim_changed",self._pl_view_changed)
@@ -433,6 +430,12 @@ class PlApplicationMixin:
             fit=state["fit"] if selected and state["showFit"] else None
             fit_line.set_data((fit["x"],fit["y"]) if fit else ([],[]))
             centers.set_offsets(np.column_stack((fit["centers"],np.full(len(fit["centers"]),cube.gate[row]))) if fit else np.empty((0,2)))
+            # Empty PathCollections still compute marker paths and extents on
+            # every gate edit. Keep their artists, but skip that drawing work.
+            peaks.set_visible(bool(len(indices)))
+            spec_peaks.set_visible(bool(len(indices)))
+            centers.set_visible(bool(fit and len(fit["centers"])))
+            fit_line.set_visible(fit is not None)
             fit_spectrum_y(spectrum)
         if context:
             cube,row,bounds,token=context

@@ -16,6 +16,7 @@ Controls.ApplicationWindow {
     readonly property var state: appBridge.snapshot
     readonly property var colors: appBridge.colors
     readonly property string currentWorkflow: state.workflow || "pl"
+    readonly property bool switchingGroup: currentWorkflow === "drr" && state.drrSwitching === true
     readonly property bool controlsVisible: state.controlsVisible !== false
     readonly property bool railVisible: state.railVisible !== false
     readonly property bool resultsVisible: state.resultsVisible === true
@@ -651,6 +652,7 @@ Controls.ApplicationWindow {
                     }
                     Item {
                         objectName: "app_parameter_pane"
+                        enabled: !window.switchingGroup
                         visible: window.controlsVisible
                         Basic.SplitView.preferredWidth: 320
                         Basic.SplitView.minimumWidth: 220
@@ -689,15 +691,38 @@ Controls.ApplicationWindow {
                             anchors.bottomMargin: spectrumInspection.visible ? spectrumInspection.footerHeight : 0
                             visible: workspaceLoader.status !== Loader.Ready && workspaceLoader.status !== Loader.Error && !window.state.workspaceMessage
                             backend: workspaceLoader.status === Loader.Ready ? null : window.appBridge.plotBackend
+                            enabled: !window.switchingGroup && (!backend || !backend.previewActive)
                             Accessible.name: "Scientific plot workspace"
                         }
                         AppInspectionDivider {
                             id: spectrumInspection
                             anchors.fill: parent
+                            enabled: plotSurface.enabled
                             visible: plotSurface.visible && window.state.inspectionVisible === true
                             bridge: window.appBridge
                             colors: window.colors
                             state: window.state
+                        }
+                        Rectangle {
+                            objectName: "drr_group_loading"
+                            visible: window.switchingGroup && plotSurface.visible
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            anchors.topMargin: 8
+                            width: Math.min(parent.width - 12, loadingLabel.implicitWidth + 26)
+                            height: loadingLabel.implicitHeight + 12
+                            radius: 6
+                            color: window.colors.control
+                            border.color: window.colors.border
+                            Text {
+                                id: loadingLabel
+                                anchors.centerIn: parent
+                                width: Math.min(implicitWidth, parent.width - 16)
+                                text: qsTr("Loading group…  ·  Previous plot shown")
+                                color: window.colors.text
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
                         }
                         ColumnLayout {
                             anchors.centerIn: parent

@@ -391,7 +391,7 @@ def _save_heatmap_png(path: Path, cube: DataCube, params: HeatmapParams, *, drr:
             bbox_inches=fig.bbox_inches,
             pad_inches=0,
             # Lower zlib effort changes file size, not the decoded pixels.
-            **({"pil_kwargs": {"compress_level": 1}} if drr else {}),
+            pil_kwargs={"compress_level": 1},
         )
     finally:
         plt.close(fig)
@@ -746,7 +746,7 @@ def export_pl_pngs_and_dat(
             pair.paste(left.convert('RGB'), (0, 0))
             pair.paste(right.convert('RGB'), (left.width, 0))
             paths['png_pair'] = out_dir / f'{safe}_side_by_side.png'
-            pair.save(paths['png_pair'], dpi=(EXPORT_DPI, EXPORT_DPI))
+            pair.save(paths['png_pair'], dpi=(EXPORT_DPI, EXPORT_DPI), compress_level=1)
     write_export_metadata(
         folder,
         [dat_path],

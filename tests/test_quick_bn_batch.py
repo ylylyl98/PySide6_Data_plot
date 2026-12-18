@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy.interpolate import CubicSpline
@@ -31,6 +32,37 @@ class BnBatchTests(unittest.TestCase):
         f.write(self.second,z,g)
         self.context = replace(f.context,measurements=(f.measurement,self.second))
 
+    def test_preview_reuses_only_bit_identical_unsegmented_derivatives(self):
+        from core.loader import DataCube
+        from core.processing import apply_sg_derivative_energy
+        from ui_qt.quick.drr_bn_batch_workflow import _preview_derivatives, _same_preview_input
+
+        energy = 1240 / np.linspace(850., 650., 201)
+        gates = np.arange(12.)
+        z = np.cos(energy * 45) + gates[:, None]
+        original = DataCube(energy, gates, z, 'BG', 'original', 'DR/R')
+        effective = replace(original, Z=z * .9)
+        trial = replace(effective, Z=effective.Z.copy(), energy=energy.copy())
+        cubes = (original, effective, trial)
+        expected = [apply_sg_derivative_energy(cube, derivative=2,
+            window_length=self.context.derivative_window, polyorder=self.context.derivative_polyorder)
+            for cube in cubes]
+        with patch('core.processing.apply_sg_derivative_energy', wraps=apply_sg_derivative_energy) as derivative:
+            actual, used = _preview_derivatives(self.context, cubes)
+            self.assertEqual(derivative.call_count, 2)
+        self.assertFalse(np.shares_memory(actual[1], actual[2]))
+        for result, (reference, window) in zip(actual, expected):
+            self.assertEqual(used, window)
+            self.assertEqual(result.tobytes(), reference.Z.tobytes())
+        trial.Z[3, 101] = np.nextafter(trial.Z[3, 101], np.inf)
+        self.assertFalse(_same_preview_input(effective, trial))
+        trial.Z[:] = effective.Z
+        trial.energy[75] = np.nextafter(energy[75], np.inf)
+        self.assertFalse(_same_preview_input(effective, trial))
+        trial.energy[:] = energy
+        trial.drr_background_boundaries = (1.6,)
+        self.assertFalse(_same_preview_input(effective, trial))
+
     def test_partial_gate_coverage_does_not_extrapolate_or_drop_whole_file(self):
         from core.loader import DataCube
         from ui_qt.quick.drr_bn_batch_workflow import _average
@@ -45,7 +77,17 @@ class BnBatchTests(unittest.TestCase):
 
     def test_real_batch_mean_of_ratios_apply_reload_and_exports(self):
         f = self.fixture
-        payload = compare_bn_batch(self.context,(f.bn,),'all',settings={'single_full_range':False})
+        from ui_qt.quick.drr_background_workflow import compare_bn
+        # Count batch reads only. Individual exports independently reopen the
+        # saved version to verify their own immutable output.
+        batch_store = DrrBnStore(f.root)
+        with patch("ui_qt.quick.drr_bn_batch_workflow.DrrBnStore", return_value=batch_store), \
+                patch.object(batch_store, "load_result", wraps=batch_store.load_result) as read, \
+                patch("ui_qt.quick.drr_background_workflow.compare_bn", wraps=compare_bn) as compare:
+            payload = compare_bn_batch(self.context,(f.bn,),'all',settings={'single_full_range':False})
+        self.assertEqual(read.call_count, len(self.context.measurements))
+        self.assertEqual(compare.call_count, len(self.context.measurements))
+        self.assertTrue(all(call.kwargs["include_preview"] is False for call in compare.call_args_list))
         versions = verify_batch(self.context,payload)
         self.assertEqual(len(versions),2)
         self.assertTrue(all(v.eligible for v in versions),payload['summary'])

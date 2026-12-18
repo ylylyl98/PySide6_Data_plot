@@ -36,7 +36,7 @@ def restore_pl_figure(display, record, params):
         raise ValueError("The saved PL figure display is incomplete or invalid.")
 
 
-def restore_drr_figure(display, params, *, product="raw"):
+def restore_drr_figure(display, params, *, product="raw", report=False):
     """An already computed derivative is shown in the imported-map channel."""
     manual = display._memory._manual()
     previous_y = getattr(display, "_ppt_previous_y_identity", None)
@@ -146,7 +146,7 @@ def restore_drr_figure(display, params, *, product="raw"):
     if params.cmap not in {name for name, _ in display._cmaps}:
         display._cmaps = (*display._cmaps, (params.cmap, params.cmap))
     display._choices["raw.cmap"] = next(index for index, (name, _) in enumerate(display._cmaps) if name == params.cmap)
-    message = "Slide figure · saved DAT · display edits only"
+    message = ("HTML report" if report else "Slide figure") + " · saved DAT · display edits only"
     if x_skipped:
         message += " · Used saved X range and splits because X locks conflicted"
     if y_skipped:
@@ -158,6 +158,8 @@ def restore_drr_figure(display, params, *, product="raw"):
 
 class PowerPointApplicationMixin:
     def _ppt_init(self):
+        self._report_links = None
+        self._report_token = None
         self._ppt_applying = False
         self._ppt_display_session = None
         self._ppt_measurement_state = None
@@ -189,6 +191,7 @@ class PowerPointApplicationMixin:
         self._ppt_display_session = DisplaySession(display)
 
     def _ppt_leave_display(self, *, preserve_next_drr=True):
+        self._report_token = None
         if self._ppt_megasweep_active():
             self._ppt_record = self._ppt_params = self._deckcraft_target = None
             self._workflow_bridges['megasweep'].close_saved_figure()
@@ -349,7 +352,7 @@ class PowerPointApplicationMixin:
 
     def _ppt_finish_apply(self, kind, result):
         if kind == "ppt-load":
-            record, cube, params, deckcraft_target = result
+            record, cube, params, deckcraft_target, *report = result
             from core.pptx_figure_edit import experiment_root
             self.selectWorkflow(record.workflow)
             self._ppt_enter_display()
@@ -382,16 +385,18 @@ class PowerPointApplicationMixin:
                 self._pl_remember()
             else:
                 try:
-                    x_skipped = restore_drr_figure(self._drr_display, params, product=record.role.removesuffix("_wide"))
+                    x_skipped = restore_drr_figure(self._drr_display, params,
+                                                   product=record.role.removesuffix("_wide"), report=bool(report))
                 except ValueError as error:
                     raise ValueError(f"{record.png_path.name}: {error}") from error
             self._ppt_record, self._ppt_params = record, params
+            self._report_token = report[0] if report else None
             self._deckcraft_target = deckcraft_target
             self._pl_values.update(pngLayout="wide" if params.png_width_scale > 1 else "original",
                                    pngWidth=params.png_width_scale)
             self._export_valid = True
             self._schedule_plot()
-            host = "DeckCraft" if deckcraft_target is not None else "PowerPoint"
+            host = "HTML report" if report else ("DeckCraft" if deckcraft_target is not None else "PowerPoint")
             message = f"{host}: {record.png_path.name} · edit display, then Save PNG + DAT. Numerical processing is preserved."
             if x_skipped:
                 message += " Used saved X range and splits because X locks conflicted."
@@ -399,6 +404,14 @@ class PowerPointApplicationMixin:
         elif kind == "ppt-export":
             original, new_record, started, *deckcraft = result
             self._result = f"Saved {new_record.png_path}\n{new_record.dat_path}"
+            if self._report_token is not None:
+                error = deckcraft[0]
+                if error:
+                    self._message(f"Saved {new_record.png_path}, but the report link was not updated: {error}")
+                else:
+                    self._ppt_record = new_record
+                    self._message(f"Saved {new_record.png_path.name}. Reload the HTML report to see the updated plot.")
+                return
             megasweep = getattr(original, 'workflow', None) == 'megasweep'
             files = 'CSV + PNG' if megasweep else 'PNG + DAT'
             if megasweep:
@@ -427,7 +440,8 @@ class PowerPointApplicationMixin:
                 self._message(f"{files} saved; PowerPoint is not connected.")
 
     def _ppt_updated(self, old_id, record):
-        if self._deckcraft_target is None and self._ppt_record is not None and self._ppt_record.record_id == old_id:
+        if (self._report_token is None and self._deckcraft_target is None and self._ppt_record is not None
+                and self._ppt_record.record_id == old_id):
             self._ppt_record = record
         timing = self._ppt_update_timings.get(record.record_id) if record is not None else None
         if timing is not None and timing[0] == old_id:
@@ -455,6 +469,20 @@ class PowerPointApplicationMixin:
                          png_width_scale=self._png_export_width())
         role = ("log" if params.log_scale else "linear") if record.workflow == "pl" else record.role.removesuffix("_wide")
         edited_record = replace(record, role=role + ("_wide" if params.png_width_scale > 1 else ""))
+        if self._report_token is not None:
+            from ui_qt.quick.report_links import publish_edit
+            path, token = self._report_links.path, self._report_token
+
+            def save_report():
+                updated = save_figure_edit(edited_record, cube, params, snapshot, report=True)
+                try:
+                    publish_edit(path, token, record, updated)
+                except (OSError, KeyError, TypeError, ValueError) as exc:
+                    return record, updated, started, str(exc)
+                return record, updated, started, ""
+
+            self._submit("ppt-export", save_report)
+            return
         self._ppt_submit_export(record, lambda: save_figure_edit(edited_record, cube, params, snapshot), started)
 
     def _ppt_export_megasweep(self, started):
@@ -504,6 +532,9 @@ class PowerPointApplicationMixin:
         return blocked
 
     def _ppt_close(self):
+        if self._report_links is not None:
+            self._report_links.close()
+            self._report_links = None
         self._ppt_leave_display(preserve_next_drr=False)
         self._ppt_update_timings.clear()
         if self._deckcraft_service is not None:

@@ -574,7 +574,7 @@ def generate_pn(context, pair, *, mode="reconstruction", training_files=(), p_wh
 
 
 def compare_bn(context, files, which, *, settings=None, cancellation=None, progress=None, log=None,
-               export_products=True):
+               export_products=True, include_preview=True):
     from core.drr_bn_service import compare_bn_group
     from core.drr_bn_store import DrrBnStore
     from time import perf_counter
@@ -591,6 +591,11 @@ def compare_bn(context, files, which, *, settings=None, cancellation=None, progr
         from core.drr_bn_single_exports import save_single_pair_products
         exports = save_single_pair_products(payload, version)
         check_load_cancelled()
+    if not include_preview:
+        # A batch builds its inspector from the final mean maps. Per-file
+        # inspector derivatives would be discarded without being displayed.
+        return {**payload, "version_id": version.version_id, "csv_path": str(version.csv_path),
+                "exports": exports, "elapsed_seconds": perf_counter() - started}
     # Representative mean spectra are an inspector preview, not the unreduced
     # per-repeat/per-gate evidence that determines the core certificate.
     import numpy as np
