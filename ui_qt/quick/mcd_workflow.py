@@ -129,16 +129,27 @@ def detect_catalog(result, mode, *, width_mev=5., folder="", history_roots=()):
     return tuple(merge_center_candidates(recommendations, history)) + features, tuple(history)
 
 
+def map_color_limits(cube, **view):
+    """Use the same non-degenerate scale on load and on explicit Auto."""
+    from core.display_recommendations import _ordered_limits
+    from core.processing import compute_auto_limits
+
+    bounds = compute_auto_limits(cube, **view)
+    if bounds.vmin < bounds.vmax:
+        return bounds
+    vmin, vmax = _ordered_limits(bounds.vmin, bounds.vmax, log_scale=False)
+    return replace(bounds, vmin=vmin, vmax=vmax)
+
+
 def prepare_auto_limits(result):
     """Prepare shared display limits on the worker; auxiliary maps are optional."""
-    from core.processing import compute_auto_limits
     from core.load_cancellation import check_load_cancelled
     limits = getattr(result, "_quick_mcd_auto_limits", {})
     for name, cube in result.maps.items():
         check_load_cancelled()
         if name not in limits:
             try:
-                limits[name] = compute_auto_limits(cube)
+                limits[name] = map_color_limits(cube)
             except ValueError:
                 # An unavailable Raw/Normalized/Odd map must not prevent a
                 # valid Combo from loading. Selecting it retains its error.

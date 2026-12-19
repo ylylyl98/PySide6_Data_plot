@@ -49,12 +49,12 @@ class ShellServicesMixin:
             self._message("Drop one folder or measurement files from the same folder.")
             return False
         if folders:
-            self.setSourcePath(str(folders[0]))
+            self.selectSourcePath(str(folders[0]))
             return True
         if not files:
             self._message("Drop local CSV, XLSX or DAT measurements, or one folder.")
             return False
-        if self._workflow in {"tools", "slides"}:
+        if self._workflow in {"tools", "slides", "report"}:
             self.setSourcePath(str(files[0].parent))
             return True
         self.setSourcePath(str(files[0].parent))

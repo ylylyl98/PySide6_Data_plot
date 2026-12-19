@@ -526,7 +526,8 @@ class PowerPointApplicationMixin:
     def _ppt_guard_parameter(self, key):
         if self._ppt_record is None or self._ppt_megasweep_active():
             return False
-        blocked = key in {"backgroundMode", "backgroundFrame", "rawDerivative", "secondDerivative", "sgWindow", "sgPolyorder", "sgYWindow"}
+        blocked = key in {"backgroundMode", "backgroundFrame", "rawDerivative", "secondDerivative",
+                          "d2eAuto", "d2eMode", "gaussianSigma", "sgWindow", "sgPolyorder", "sgYWindow"}
         blocked = blocked or key in {"pl.yAxis", "pl.a", "pl.b", "pl.c", "pl.datChoice", "pl.datLabel", "pl.datUnit", "pl.processing", "pl.window", "pl.polynomial", "bnReference"}
         if blocked:
             self._message("Slide figure editing preserves the exported DAT. Load a measurement normally to change numerical processing.")

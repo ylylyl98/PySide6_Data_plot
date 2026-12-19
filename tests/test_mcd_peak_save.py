@@ -45,7 +45,24 @@ class McdPeakSaveTests(unittest.TestCase):
         return saving.export_peak_shift_analysis(value or self.snapshot, root or self.root)
 
     def preserved_bytes(self, output):
-        return {path: Path(path).read_bytes() for path in (output["csv_path"], output["sidecar_path"], str(self.index))}
+        return {path: Path(path).read_bytes() for path in
+                (output["csv_path"], output["png_path"], output["sidecar_path"], str(self.index))}
+
+    def test_png_follows_curves_and_protects_unrelated_files(self):
+        from PIL import Image
+        self.snapshot["result_curves"] = [dict(method="Raw spectrum", branch="B increasing",
+                                                x=[-1, 0, 1], y=[-2, 0, 2])]
+        first = self.save()
+        png = Path(first["png_path"])
+        with Image.open(png) as image:
+            self.assertGreater(image.width, 1000)
+            image.verify()
+        self.assertEqual(json.loads(Path(first["sidecar_path"]).read_text())["png"], png.name)
+        png.write_bytes(b"user file")
+        before = self.preserved_bytes(first)
+        with self.assertRaisesRegex(ValueError, "unverified"):
+            self.save()
+        self.assertEqual(before, self.preserved_bytes(first))
 
     def test_source_package_and_stable_analysis_name(self):
         first = self.save()

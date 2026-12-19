@@ -63,10 +63,21 @@ manual window for that scan. Enable Auto Energy Window to restore the full range
 PL retains its original initial window. Automatic background scaling uses separate
 reference windows that must contain usable measured channels.
 
+### Automatic colors and isolated spikes
+
+**Color → Auto** uses the 2nd and 98th percentiles for maps with at least
+50 finite values. Smaller maps and tied percentiles use the extrema. Spectral
+slices use the 0.5th and 99.5th percentiles. Maps, slices and both global and
+per-frame movie scales limit the influence of sparse extremes separated from
+the main distribution by a large gap. This helps preserve contrast when a
+cosmic ray causes a spike. The original measurements and CSV values still
+include the spike, which may appear saturated. The distribution alone cannot
+identify its origin. Turn off **Auto** and widen the limits to inspect isolated peaks.
+
 ### Reflection workflow
 
 1. Use **Open scan…** below the mode tabs in the left sidebar. Check the resolved X and Y columns, then use **Background** to select a reference with matching wavelength channels.
-2. In **Analysis map**, select **Map quantity** to switch between peak-to-peak RC, RC at one energy, peak position or an available electrical signal. The automatic target for fixed-energy RC is the measured channel nearest the midpoint of the energy range. Edit it to use a specific energy. **Plot limits** above the plot groups the X, Y and color bounds. Type a bound and press Enter or leave the field to update that range. Each axis direction button immediately reverses that axis. Automatic map colors use the 2nd and 98th percentiles for at least 50 finite values and otherwise use the extrema, including when the percentiles coincide. Choose **RdBu_r** (default) or **RdBu** in the Color group. Turning on **Color → Auto** updates the color scale immediately.
+2. In **Analysis map**, select **Map quantity** to switch between peak-to-peak RC, RC at one energy, peak position or an available electrical signal. The automatic target for fixed-energy RC is the measured channel nearest the midpoint of the energy range. Edit it to use a specific energy. **Plot limits** above the plot groups the X, Y and color bounds. Type a bound and press Enter or leave the field to update that range. Each axis direction button immediately reverses that axis. Choose **RdBu_r** (default) or **RdBu** in the Color group. Turning on **Color → Auto** updates the color scale immediately.
 3. In **Reference spectra**, type an X or Y coordinate and press Enter or leave the field. The preview selects the nearest measured value on that axis, then the closest available value on the other axis. Both fields show the selected scan point. Use Repeat for duplicate measurements. The RC plot marks the selected measurement. Selecting a matching background opens this preview automatically. New scans use the measured background at scale 1. Under **Background → Normalization**, turn on **Auto Background Scale** to estimate one multiplier for the entire scan. **Auto-select scale windows** selects stable intervals of the calibration spectrum/background ratio from the current file and displays their energy bounds. Review them for broad features. Turn off automatic window selection to edit the intervals under **Advanced reference settings**. Reopening a scan restores its saved settings.
 4. In **Spectral cut**, choose the direction and fixed coordinate. To follow X, hold Y constant. To follow doping, hold E-field constant and choose the gate formula. The cut includes measured points within the coordinate tolerance. Previous and Next step through available cuts.
 

@@ -54,6 +54,7 @@ class McdBridge(QObject):
     statusMessage = Signal(str)
     logMessage = Signal(str)
     operationCompleted = Signal(str, float)
+    exportCompleted = Signal(str, object)
     productsChanged = Signal(object)
     _catalog_preview = Signal(object, object)
     _completed = Signal(str, int, object, str, float)
@@ -425,6 +426,9 @@ class McdBridge(QObject):
                 self._busy=self._exporting=False;self._result_paths=list(value.get("png_paths",()))+[str(value["xlsx"]),str(value["metadata_json"]),str(value["map_dat"])]
                 from ui_qt.quick.mcd_workflow import history_settings_key,detect_catalog
                 folder,output=self._export_context
+                if value.get("trace_csv"):
+                    self._result_paths.append(str(value["trace_csv"]))
+                self.exportCompleted.emit(folder, list(self._result_paths))
                 roots=tuple(dict.fromkeys((*self._history_roots(),output)))
                 self.settings.setValue(history_settings_key(folder),list(roots));self.settings.sync()
                 products=self._products
@@ -470,16 +474,28 @@ class McdBridge(QObject):
         self._values["detectionMode"]=request.detection_mode
         self._loaded(products);self._refresh_catalog()
 
+    def _visible_color_limits(self, cube):
+        from ui_qt.quick.mcd_workflow import map_color_limits
+
+        xlim = (self._values['xmin'], self._values['xmax'])
+        ylim = (self._values['ymin'], self._values['ymax'])
+        axis = self._axes.get('map')
+        params = self._heatmap_params
+        if (axis is not None and self._heatmap_cube is cube and params is not None
+                and params.xlim == xlim and params.ylim == ylim):
+            xlim, ylim = axis.get_xlim(), axis.get_ylim()
+        return map_color_limits(cube, xlim=xlim, ylim=ylim)
+
     def _auto_ranges(self):
         if not self._products:return
-        from core.processing import compute_auto_limits
         result = self._products.result
         cache = getattr(result, "_quick_mcd_auto_limits", None)
         if cache is None:
             cache = result._quick_mcd_auto_limits = {}
         name = self._values["map"]
         if name not in cache:
-            cache[name] = compute_auto_limits(result.cube(name))
+            from ui_qt.quick.mcd_workflow import map_color_limits
+            cache[name] = map_color_limits(result.cube(name))
         bounds = cache[name]
         if not self._values["fixX"]:self._values.update(xmin=bounds.xmin,xmax=bounds.xmax)
         if not self._values["fixY"]:self._values.update(ymin=bounds.ymin,ymax=bounds.ymax)

@@ -1,0 +1,71 @@
+"""Update linked reports or republish one layout without launching DPTK."""
+from argparse import ArgumentParser
+from pathlib import Path
+import sys
+
+from .library import ReportLibrary, configuration_path, journal_path, locked
+from .project import Report, read_json
+
+
+def main(argv=None):
+    parser = ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("directory", type=Path, nargs="?")
+    action.add_argument("--watch", metavar="SESSION", help="Follow a DPTK background session")
+    action.add_argument("--sync", action="store_true", help="Catch up all automatic reports once")
+    action.add_argument("--nas-link", nargs=2, metavar=("DEVICE", "DIRECTORY"),
+                        help="Enroll and publish one linked device to its dedicated NAS directory")
+    action.add_argument("--nas-unlink", metavar="DEVICE", help="Stop publishing a device without deleting any files")
+    action.add_argument("--nas-sync", metavar="DEVICE", help="Publish the latest saved report without a data scan")
+    args = parser.parse_args(argv)
+    config = configuration_path()
+    if args.watch is not None:
+        from .watch import watch
+        return watch(config, args.watch, isolated=True)
+    if args.nas_link or args.nas_unlink or args.nas_sync:
+        from .nas import configure, report_id, sync_report
+        try:
+            device = args.nas_link[0] if args.nas_link else args.nas_unlink or args.nas_sync
+            rid = report_id(config, device)
+            if args.nas_unlink:
+                configure(config, rid, None)
+                print(f"Stopped NAS publishing for {device}.")
+                return 0
+            if args.nas_link:
+                configure(config, rid, Path(args.nas_link[1]))
+            print(sync_report(config, rid))
+        except (OSError, KeyError, ValueError, RuntimeError) as error:
+            print(f"NAS publication failed. {error}", file=sys.stderr)
+            return 1
+        return 0
+    if args.sync:
+        library = ReportLibrary(config)
+        result = 0
+        for rid, info in library.reports().items():
+            if info["auto"]:
+                try:
+                    report, _, message = library.run("startup", rid, {})
+                    print(report.html, message)
+                    if info.get("nas"):
+                        from .nas import sync_report
+                        print(sync_report(config, rid))
+                except Exception as error:
+                    print(info["device"], error, file=sys.stderr)
+                    result = 1
+        return result
+    folder = args.directory.resolve(strict=True)
+    catalogs = list(folder.glob("* Report.assets/catalog.json"))
+    if len(catalogs) != 1:
+        parser.error("Choose a single DPTK report directory containing layout.json.")
+    with locked(config):
+        report = Report(folder, read_json(catalogs[0])["device"])
+        if report.catalog != catalogs[0]:
+            parser.error("Unexpected device name in catalog.")
+        report.journal = journal_path(config)
+        report.publish(force=True)
+    print(report.html)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

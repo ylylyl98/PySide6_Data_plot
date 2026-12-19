@@ -401,40 +401,23 @@ class PowerPlotMixin:
         if axis == "x" and not self._fixed["splitX"]:
             self._values["splitX"] = (self._values["xmin"] + self._values["xmax"]) / 2
 
-    def _auto_color(self, side=None):
+    def _auto_color(self, side=None, *, explicit=False):
         if self._products is None:
-            return
-        import numpy as np
-        value = self._values
-        parts = []
-        for cube in self._products["cubes"].values():
-            xm = (cube.energy >= value["xmin"]) & (cube.energy <= value["xmax"])
-            ym = (cube.gate >= value["ymin"]) & (cube.gate <= value["ymax"])
-            if side:
-                xm &= cube.energy < value["splitX"] if side == "left" else cube.energy >= value["splitX"]
-            region = cube.Z[np.ix_(ym, xm)] if np.any(ym) and np.any(xm) else cube.Z if side is None else np.array([])
-            finite = region[np.isfinite(region)]
-            if value["colorLog"] and value["mode"] != "vp" and np.any(finite > 0):
-                finite = finite[finite > 0]
-            if finite.size:
-                parts.append(finite)
-        if not parts:
-            return
-        finite = np.concatenate(parts)
-        vp = value["mode"] == "vp"
-        low, high = (float(np.min(finite)), float(np.max(finite))) if vp else map(float, np.percentile(finite, [.01, 99.99]))
-        if high <= low:
-            pad = max(abs(low) * .01, .005 if vp else 1e-12)
-            low, high = low - pad, high + pad
-        if vp:
-            low, high = max(-1., low), min(1., high)
-        keys = ("vpMin", "vpMax") if vp else (side + "Min", side + "Max") if side else ("vmin", "vmax")
-        bounds = [value[key] if self._fixed[key] else bound for key, bound in zip(keys, (low, high))]
-        if bounds[0] >= bounds[1]:
-            self._message("Auto color range conflicts with a fixed bound.")
-            return
-        for key, bound in zip(keys, bounds):
-            value[key] = bound
+            return False
+        from ui_qt.quick.heatmap_style import channel_auto_limits
+
+        vp = self._values["mode"] == "vp"
+        axes = self._maps if explicit and self._stage == "plot" and not self._plot_timer.isActive() else None
+        try:
+            limits = channel_auto_limits(self._products["cubes"], self._values, self._fixed, side,
+                                         vp=vp, log=self._values["colorLog"] and not vp, axes=axes)
+        except ValueError as error:
+            if explicit:
+                self._message(str(error))
+            return False
+        changed = any(self._values[key] != value for key, value in limits.items())
+        self._values.update(limits)
+        return changed
 
     def _review_pairs(self):
         if self._review is None:

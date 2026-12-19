@@ -35,6 +35,32 @@ with TemporaryDirectory() as directory:
         bridge.setParameter('energy_min', 1.7); bridge.setParameter('energy_max', 1.8)
         assert wait_for(lambda: bool(bridge.snapshot['canExport'])), bridge.snapshot['error']
         assert bridge.plotBackend is not None
+        # A spike may dominate a tiny map even after percentile interpolation.
+        # Exercise a real Auto toggle without changing the measurement grid.
+        import numpy as np
+        spike = root / 'spike.csv'
+        spike.write_text(source.read_text().replace('1,1,13,12', '1,1,10000000,12'))
+        bridge.selectFiles([str(spike)])
+        bridge.setParameter('auto_baseline', False); bridge.setParameter('baseline', 0)
+        bridge.setParameter('energy_min', 1.7); bridge.setParameter('energy_max', 1.8)
+        assert wait_for(lambda: bridge.snapshot['canExport'] and np.max(bridge._result['z']) > 1e6)
+        before = bridge._result['z'].copy()
+        first_result = bridge._result
+        from unittest.mock import patch
+        assert bridge._canvas.figure.axes[0].collections[0].get_clim()[1] < 100.
+        bridge.setParameter('color_auto', False)
+        bridge.setParameter('vmax', 2e7)
+        assert bridge._canvas.figure.axes[0].collections[0].get_clim()[1] == 2e7
+        with patch('core.megasweep.megasweep_analysis.resolve_color_limits') as recompute:
+            bridge.setParameter('color_auto', True)
+            recompute.assert_not_called()
+        assert bridge._canvas.figure.axes[0].collections[0].get_clim()[1] < 100.
+        np.testing.assert_array_equal(bridge._result['z'], before)
+        bridge.selectFiles([str(source)])
+        assert wait_for(lambda: bridge.snapshot['canExport'] and np.max(bridge._result['z']) < 100.)
+        assert bridge._result is not first_result
+        from core.megasweep.megasweep_analysis import resolve_color_limits
+        assert bridge._map_color_limits() == resolve_color_limits(bridge._result['z'])
         bridge.setParameter('cut_type', 'x')
         bridge.setParameter('view', 'slice')
         assert wait_for(lambda: bridge.snapshot['canExport']), bridge.snapshot['error']

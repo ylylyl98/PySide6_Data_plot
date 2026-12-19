@@ -4,9 +4,12 @@ if __name__ == '__main__':
     # Dispatch frozen process workers before importing Qt or creating an app.
     from multiprocessing import freeze_support
     freeze_support()
+    import sys
+    if sys.argv[1:2] == ["--watch-report-background"]:
+        from core.report.__main__ import main as report_main
+        raise SystemExit(report_main(["--watch", *sys.argv[2:]]))
     from windows_source import protect_source_code
     protect_source_code()
-    import sys
     # Take the lifetime guard before importing application code. Child analysis
     # processes have their own IPC and are dispatched separately below.
     if not any(flag in sys.argv for flag in (

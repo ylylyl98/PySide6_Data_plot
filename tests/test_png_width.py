@@ -230,6 +230,9 @@ class PngWidthUiTests(unittest.TestCase):
             other_toolbar = QToolBar()
             install_png_width_control(second, other_toolbar)
             self.assertEqual(second.png_width_spin.value(), 1.5)
+            self.assertEqual(export_width(second), 1.)
+            self.assertFalse(second.png_width_spin.isEnabled())
+            second.png_layout_combo.setCurrentIndex(1)
             self.assertEqual(export_width(second), 1.5)
             self.assertTrue(second.png_width_spin.isEnabled())
             owner.png_layout_combo.setCurrentIndex(0)
@@ -245,10 +248,10 @@ class PngWidthUiTests(unittest.TestCase):
             other_toolbar.close()
             third_toolbar.close()
 
-    def test_invalid_saved_layout_uses_original_without_losing_width(self):
+    def test_previous_wide_layout_uses_original_without_losing_width(self):
         with tempfile.TemporaryDirectory() as folder:
             settings = QSettings(str(Path(folder) / 'settings.ini'), QSettings.IniFormat)
-            settings.setValue('export/png_layout', 'invalid')
+            settings.setValue('export/png_layout', 'wide')
             settings.setValue('export/png_width_scale', 2.5)
             owner = SimpleNamespace(settings=settings)
             toolbar = QToolBar()

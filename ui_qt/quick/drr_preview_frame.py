@@ -43,11 +43,7 @@ def _pixels(cube, params, width, height):
         samples = data[np.ix_(rows, cols[use] - start)]
         rgba[:, use] = cmap(norm(np.ma.masked_invalid(samples)), bytes=True)
         start = stop
-    return rgba, boundaries, [norm for _, norm in layers]
-
-
-def _label(value):
-    return f"{value:.3g}".replace("e+0", "e").replace("e-0", "e-")
+    return rgba, boundaries
 
 
 def preview_frame(cube, params, size, colors, view, reference):
@@ -61,7 +57,7 @@ def preview_frame(cube, params, size, colors, view, reference):
     depth = bottom - top
     if view["spectrumVisible"]:
         depth = round(depth * view["heatmapFraction"] / 1.11)
-    pixels, boundaries, norms = _pixels(cube, params, span, depth)
+    pixels, boundaries = _pixels(cube, params, span, depth)
     image = QImage(width, height, QImage.Format.Format_RGB32)
     image.fill(QColor(colors["canvas"]))
     painter = QPainter(image)
@@ -76,15 +72,8 @@ def preview_frame(cube, params, size, colors, view, reference):
         painter.drawImage(left, top, QImage(pixels.data, span, depth, span * 4, QImage.Format.Format_RGBA8888))
         painter.setPen(QColor(colors["text"]))
         painter.drawText(QRectF(0, 2, width, 18), center, f"D2E   ·   {reference}   ·   Preview")
-        ramp = colormaps.get_cmap(params.cmap)(np.linspace(0., 1., 128), bytes=True)
-        bar = QImage(ramp.data, 128, 1, 512, QImage.Format.Format_RGBA8888)
-        for i, norm in enumerate(norms):
-            mid = left + (i + .5) * span / len(norms)
-            half = max(8, min(56, span / (2 * len(norms)) - 54))
-            painter.drawImage(QRectF(mid - half, 26, 2 * half, 8), bar)
-            painter.drawText(QRectF(mid - half - 54, 20, 51, 18), right, _label(norm.vmin))
-            painter.drawText(QRectF(mid + half + 3, 20, 51, 18),
-                             Qt.AlignmentFlag.AlignVCenter, _label(norm.vmax))
+        title = painter.fontMetrics().elidedText(params.title, Qt.TextElideMode.ElideMiddle, span)
+        painter.drawText(QRectF(left, 20, span, 20), Qt.AlignmentFlag.AlignVCenter, title)
         painter.setPen(QPen(QColor("#66758a"), 1, Qt.PenStyle.DashLine))
         for edge in boundaries if params.split_scale and params.split_scale.show_boundary else ():
             x = round(left + span * (edge - x0) / (x1 - x0))

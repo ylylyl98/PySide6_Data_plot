@@ -42,6 +42,27 @@ jobs:
         run: python -m unittest discover -s tests/megasweep_upstream -v
       - name: Exercise Megasweep in the real application shell
         run: python scripts/check_megasweep_integration.py
+      - name: Verify portable HTML reports and native export linking
+        run: >-
+          python -m unittest -v
+          tests.test_report_catalog
+          tests.test_report_average_key
+          tests.test_report_averages
+          tests.test_report_background
+          tests.test_report_watch
+          tests.test_report_startup
+          tests.test_report_peak_plot
+          tests.test_report_mcd
+          tests.test_report_channels
+          tests.test_report_scans
+          tests.test_report_pl_reuse
+          tests.test_report_project
+          tests.test_report_cards
+          tests.test_report_full_range
+          tests.test_report_public
+          tests.test_report_nas
+          tests.test_report_render
+          tests.test_quick_report
       - name: Verify PowerPoint and DeckCraft figure editing
         run: >-
           python -m unittest -v
@@ -134,6 +155,7 @@ jobs:
           tests.test_drr_quick_review
           tests.test_drr_review_cache
           tests.test_quick_drr_restart_ranges
+          tests.test_drr_d2e
           tests.test_quick_drr_workflow
           tests.test_quick_drr_export_names
           tests.test_quick_drr_background

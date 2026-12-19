@@ -161,7 +161,8 @@ def _history_document(index, destination, metadata):
 
 
 def export_peak_shift_analysis(snapshot, output_root):
-    """Save one analysis identity, preserving the previous pair on failure."""
+    """Publish a plot, CSV and settings together, preserving the previous set on failure."""
+    from core.mcd_peak_figure import peak_png
     descriptor = dict(snapshot["source_descriptor"])
     identity = analysis_identity(snapshot)
     label = _analysis_label(identity)
@@ -171,12 +172,18 @@ def export_peak_shift_analysis(snapshot, output_root):
         package.mkdir(parents=True, exist_ok=True)
         destination = package / (label+".csv")
         sidecar = destination.with_suffix(".metadata.json")
+        png = destination.with_suffix(".png")
         updated = destination.exists()
-        if destination.exists() or sidecar.exists():
+        if any(path.is_symlink() for path in (destination, sidecar, png)):
+            raise ValueError("Cannot update linked Peak Shift outputs.")
+        if destination.exists() or sidecar.exists() or png.exists():
             try:
                 old = json.loads(sidecar.read_text(encoding="utf-8"))
                 verified = (_source_identity(old["source_descriptor"]) == source_id
-                            and old["analysis_identity"] == identity)
+                            and old["analysis_identity"] == identity
+                            and (not png.exists() or old.get("png_sha256") == hashlib.sha256(png.read_bytes()).hexdigest())
+                            and (not destination.exists() or not old.get("csv_sha256")
+                                 or old["csv_sha256"] == hashlib.sha256(destination.read_bytes()).hexdigest()))
             except (OSError, ValueError, KeyError, TypeError):
                 verified = False
             if not verified:
@@ -187,6 +194,8 @@ def export_peak_shift_analysis(snapshot, output_root):
             analysis_identity=identity, analysis_id=label,
             selection=dict(feature=list(snapshot["selected"]) if snapshot.get("selected") else None,
                            selected_k=snapshot.get("selected_k"), selected_kp=snapshot.get("selected_kp")))
+        if "result_curves" in snapshot:
+            metadata["result_curves"] = snapshot["result_curves"]
         folder = snapshot.get("experiment_folder")
         index = Path(folder).expanduser().resolve()/HISTORY_DIR/HISTORY_INDEX_NAME if folder else None
         history = _history_document(index, destination, metadata) if index else None
@@ -195,9 +204,14 @@ def export_peak_shift_analysis(snapshot, output_root):
         recovery_failed = False
         try:
             export_peak_shift_csv(snapshot, staging/destination.name)
+            csv_data = (staging/destination.name).read_bytes()
+            image, quantity = peak_png(csv_data, metadata)
+            (staging/png.name).write_bytes(image)
+            metadata.update(png=png.name, quantity=quantity, png_sha256=hashlib.sha256(image).hexdigest(),
+                            csv_sha256=hashlib.sha256(csv_data).hexdigest())
             _atomic_json(staging/sidecar.name, metadata)
             marker = package/".source.json"
-            targets = [destination, sidecar]
+            targets = [destination, png, sidecar]
             if not marker.exists():
                 _atomic_json(staging/marker.name, dict(source_identity=source_id, source_descriptor=descriptor))
                 targets.append(marker)
@@ -227,5 +241,5 @@ def export_peak_shift_analysis(snapshot, output_root):
         finally:
             if not recovery_failed and staging.resolve().parent == package.resolve():
                 shutil.rmtree(staging)
-    return dict(csv_path=str(destination), sidecar_path=str(sidecar), package_dir=str(package),
+    return dict(csv_path=str(destination), png_path=str(png), sidecar_path=str(sidecar), package_dir=str(package),
                 analysis_id=label, updated=updated)

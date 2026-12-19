@@ -22,7 +22,7 @@ Controls.ApplicationWindow {
     readonly property bool resultsVisible: state.resultsVisible === true
     readonly property bool logVisible: state.logVisible === true
     readonly property bool compact: width < 1040
-    readonly property bool plotWorkflow: currentWorkflow !== "slides" && currentWorkflow !== "tools"
+    readonly property bool plotWorkflow: currentWorkflow !== "slides" && currentWorkflow !== "report" && currentWorkflow !== "tools"
     readonly property bool deckCraftAvailable: Qt.platform.os === "windows"
     readonly property var slidesState: currentWorkflow === "slides" && workspaceLoader.item ? workspaceLoader.item.state : null
     property string fileDialogPurpose: "select-files"
@@ -39,6 +39,7 @@ Controls.ApplicationWindow {
         {key: "shg", label: "SHG", description: "Second harmonic generation processing"},
         {key: "megasweep", label: "Megasweep", description: "Dual-axis optical and transport sweeps"},
         {key: "slides", label: "Slides", description: "Build a PowerPoint from processed plot PNGs"},
+        {key: "report", label: "Report", description: "Automatic HTML reports"},
         {key: "tools", label: "Tools", description: "Data tools and application diagnostics"}
     ]
     width: 1440
@@ -66,6 +67,12 @@ Controls.ApplicationWindow {
     palette.placeholderText: colors.muted
 
     function invoke(command) { appBridge.invoke(command) }
+    function selectSourcePath(path) {
+        if (window.state.reportAvailable === true)
+            appBridge.selectSourcePath(path)
+        else
+            appBridge.setSourcePath(path)
+    }
     function exportCurrent() {
         if (pngWidthEditor.visible && pngWidthEditor.enabled) {
             pngWidthEditor.commit()
@@ -198,6 +205,11 @@ Controls.ApplicationWindow {
             Qt.callLater(window.reloadPages)
         }
         function onFileDialogRequested(purpose, multiple) { window.chooseFiles(purpose, multiple) }
+        function onReportFolderRequested(root, start) {
+            reportFolder.experiment = root
+            DialogState.prepareFolder(reportFolder, start)
+            Qt.callLater(function() { reportFolder.open() })
+        }
         function onPptActivateRequested() {
             if (window.visibility === Window.Minimized) window.showNormal()
             window.show()
@@ -314,6 +326,15 @@ Controls.ApplicationWindow {
         }
     }
     AppFolderDialog {
+        id: reportFolder
+        objectName: "app_report_folder_dialog"
+        property string experiment: ""
+        title: "Choose the HTML report folder for " + experiment.split(/[\\/]/).pop()
+        parentWindow: window
+        colors: window.colors
+        onAccepted: window.appBridge.linkReportFolder(experiment, selectedFolder)
+    }
+    AppFolderDialog {
         colors: window.colors
         parentWindow: window
         id: folderDialog
@@ -382,7 +403,7 @@ Controls.ApplicationWindow {
                     delegate: Controls.MenuItem {
                         required property string modelData
                         text: modelData
-                        onTriggered: window.appBridge.setSourcePath(modelData)
+                        onTriggered: window.selectSourcePath(modelData)
                     }
                 }
             }
@@ -390,6 +411,25 @@ Controls.ApplicationWindow {
             Controls.MenuItem { action: reloadAction }
             Controls.MenuItem { action: updateAction }
             Controls.MenuItem { action: exportAction }
+            Controls.MenuItem {
+                text: qsTr("Link report folder…")
+                visible: window.state.reportAvailable === true
+                enabled: !!window.state.sourcePath
+                onTriggered: window.appBridge.chooseReportFolder()
+            }
+            Controls.MenuItem {
+                id: backgroundReportsMenu
+                objectName: "app_report_background_menu_item"
+                text: qsTr("Keep reports updated after closing DPTK")
+                visible: !!window.appBridge.reportBackground && window.appBridge.reportBackground.supported
+                checkable: true
+                checked: visible && window.appBridge.reportBackground.enabled
+                Accessible.description: qsTr("Watch linked experiment folders for new report results. Turn off to stop background updates.")
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: Accessible.description
+                Controls.ToolTip.delay: 550
+                onTriggered: window.appBridge.setReportBackgroundEnabled(checked)
+            }
             Controls.MenuSeparator {}
             Controls.MenuItem { text: qsTr("E&xit"); onTriggered: window.close() }
         }
@@ -486,7 +526,7 @@ Controls.ApplicationWindow {
                 selectByMouse: true
                 Accessible.name: "Data source path"
                 Accessible.description: "Enter a data folder or use Folder and File to browse."
-                onAccepted: window.appBridge.setSourcePath(text)
+                onAccepted: window.selectSourcePath(text)
                 SourceDropArea {}
             }
             AppButton { objectName: "app_browse_folder"; colors: window.colors; text: "Folder…"; description: "Choose a data folder (Ctrl+Shift+O)"; onClicked: window.chooseFolder("source-folder") }
@@ -526,6 +566,15 @@ Controls.ApplicationWindow {
             }
             Text { text: "×"; color: window.colors.muted; visible: window.state.pngExportSupported === true }
             AppButton { objectName: "app_export"; colors: window.colors; text: window.compact ? "Export" : window.state.exportLabel || "Save PNG + DAT"; description: "Export the active workflow (Ctrl+Shift+S)"; enabled: exportAction.enabled; primary: true; onClicked: exportAction.trigger() }
+            AppButton {
+                objectName: "app_open_report"
+                colors: window.colors
+                visible: window.state.reportAvailable === true && window.width >= 920
+                enabled: !!window.state.sourcePath
+                text: window.state.reportLinked ? "Open report" : "Link report…"
+                description: window.state.reportLinked ? "Open " + window.state.reportDevice + " in your browser" : "Choose a report folder for this experiment"
+                onClicked: window.appBridge.openCurrentReport()
+            }
             AppButton { colors: window.colors; text: "More"; visible: window.compact; description: "More source and plot commands"; onClicked: sourceOverflow.open() }
             Controls.Menu {
                 id: sourceOverflow
@@ -534,11 +583,17 @@ Controls.ApplicationWindow {
                 Controls.MenuItem { action: reloadAction }
                 Controls.MenuItem { action: updateAction }
                 Controls.MenuItem { action: exportAction }
+                Controls.MenuItem {
+                    text: window.state.reportLinked ? "Open report" : "Link report…"
+                    visible: window.state.reportAvailable === true && window.width < 920
+                    enabled: !!window.state.sourcePath
+                    onTriggered: window.appBridge.openCurrentReport()
+                }
             }
         }
     }
 
-    SourceDropArea {}
+    SourceDropArea { enabled: window.currentWorkflow !== "report" }
 
     RowLayout {
         anchors.fill: parent

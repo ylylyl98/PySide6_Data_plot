@@ -370,6 +370,33 @@ def _isolated():
                     self.assertNotEqual(again.snapshot["numbers"][low]["value"], minimum)
                     self.assert_manual(again, {high: maximum})
 
+        def test_derivative_recommendation_is_not_a_manual_lock_on_future_data(self):
+            self.assertTrue(self.state.invoke("recommend.overall.second"))
+            old = self.state._numbers["second.vmax"]
+            self.state.sync_cube(self.raw, replace(self.second, Z=self.second.Z * 10), reprocessed=True)
+            self.assertGreater(self.state._numbers["second.vmax"], 9 * old)
+            restored = self.restart()
+            self.load(restored)
+            self.assertTrue(restored.second_auto_scale)
+
+        def test_single_derivative_fix_is_independent_of_auto_and_manual_mode(self):
+            self.edit("second.vmin", -.5, fixed=True)
+            self.assertTrue(self.state.invoke("auto.second"))
+            self.assertTrue(self.state.invoke("recommend.overall.second"))
+            self.assert_manual(self.state, {"second.vmin": -.5})
+            saved = self.state.capture_state(["a_720nmc.csv"])
+            restored = self.restart()
+            self.load(restored)
+            self.assert_manual(restored, {"second.vmin": -.5})
+            self.assertTrue(restored.second_auto_scale)
+            self.assertFalse(restored._flags["fix.second.vmax"])
+            self.ini = self.root / "new-machine.ini"
+            borrowed = self.new_state()
+            self.load(borrowed, candidates={"exact": saved})
+            self.assertTrue(borrowed._flags["fix.second.vmin"])
+            self.assertEqual(borrowed._numbers["second.vmin"], -.5)
+            self.assertFalse(borrowed._flags["fix.second.vmax"])
+
         def test_explicit_second_auto_persists_after_restart(self):
             self.edit("second.vmin", -.5)
             self.edit("second.vmax", .6)

@@ -1210,12 +1210,18 @@ class PeakAnalysisBridge(PeakAnalysisPlotMixin, QObject):
         processing = ""
         if derivative:
             info = dataset.get("source_processing") or {}
-            if info.get("method") == "Savitzky–Golay" and info.get("derivative") in (1, 2):
+            if info.get("method") == "Gaussian" and info.get("derivative") == 2:
+                processing = (f"Input: Gaussian 2nd derivative · σ {info['sigma_mev']:g} meV "
+                              f"(≈ {info['sigma_points']:.2f} pts). Adjust D2E in the main DRR page and import the updated product.")
+            elif info.get("method") == "Weighted Savitzky–Golay" and info.get("derivative") == 2:
+                processing = (f"Input: Weighted SG 2nd derivative · {info['window_samples']} points "
+                              f"· order {info['polyorder']}. Adjust D2E in the main DRR page and import the updated product.")
+            elif info.get("method") == "Savitzky–Golay" and info.get("derivative") in (1, 2):
                 processing = f"Input: SG {'2nd' if info['derivative'] == 2 else '1st'} derivative · {info['window_samples']} samples · order {info['polyorder']}. Adjust derivative generation in the main DRR page and import the updated product."
             elif info.get("method") == "Savitzky–Golay" and info.get("derivative") == "mixed":
                 processing = f"Input: SG mixed derivative · energy {info['window_samples']} samples · scan {info['scan_window_samples']} samples · order {info['polyorder']}. Adjust derivative generation in the main DRR page and import the updated product."
             else:
-                processing = "Input: derivative · upstream SG settings unavailable. Do not assume the supplied product is unsmoothed."
+                processing = "Input: derivative · processing settings unavailable. Do not assume the supplied product is unsmoothed."
         bounds = []
         for axis, label in (("x", "X (eV)"), ("y", dataset["cube"].gate_label)):
             for suffix, title in (("min", "Minimum"), ("max", "Maximum")):

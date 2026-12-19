@@ -26,7 +26,9 @@ Choose a workflow in the persistent navigation rail or workspace header. **Contr
 
 Use **View → Appearance** for system, light, dark or high-contrast appearance; the choice is remembered. Windows, dialogs and plots use Arial, including exported titles, labels, ticks, legends and annotations. Mathematical glyphs may use a symbol fallback. Appearance applies to independent analysis and background windows too.
 
-PL/DRR start with a draggable **70% heatmap / 30% spectrum** split. **Hide spectrum / Show spectrum** is in the bottom-right footer. Spectrum captions are inside the axes; colorbars are horizontal above the maps. Spectrum Y limits follow the visible curves and X range in PL/DRR, Compare, Power, MCD and MCD Peak. Manual Y zoom persists until **Home** restores automatic fitting. The common plot toolbar acts on the active workflow, including Compare.
+PL/DRR start with a draggable **70% heatmap / 30% spectrum** split. **Hide spectrum / Show spectrum** is in the bottom-right footer. Spectrum captions are inside the axes. Spectrum Y limits follow the visible curves and X range in PL/DRR, Compare, Power, MCD and MCD Peak. Manual Y zoom persists until **Home** restores automatic fitting. The common plot toolbar acts on the active workflow, including Compare.
+
+In a single DRR map, the filename can span two lines above the plot. Check each region’s range in **C limits** below the plot. **Side by side** keeps a colorbar above each map. DRR PNG exports always include the colorbars.
 
 ### Editing numbers
 
@@ -65,6 +67,10 @@ the sliders; **Weak strength** is in the sidebar. In paired views, the product
 selector chooses the colors being edited.
 Compare uses its intensity regions or VP range; MCD uses one map range and its
 existing shared color lock. Pure spectrum/curve panels have no color slider.
+After zooming or panning, color **Auto** uses the visible samples in DRR, PL,
+Compare, Power and MCD. Compare and Power pool the visible samples from each
+channel. With a split Power map, **Auto color** recalculates both sides
+independently. **Auto left / Auto right** adjusts just one side.
 
 The nonlinear track retains the full editable data range when limits are
 narrowed: drag outward for a wider view without a mode switch. Numeric entry can
@@ -112,11 +118,17 @@ Successful saves retain exact-file display settings in the experiment folder and
 
 ## DRR
 
-DRR supports native CSV self/external references, precomputed DAT/XLSX maps, energy SG derivatives and mixed derivatives. The native Display page uses the common approved `Display.qml` controls. Keep **Data**, **Display** and **Processing** roles distinct:
+DRR supports native CSV self/external references, precomputed DAT/XLSX maps, Gaussian second energy derivatives, SG energy derivatives and mixed derivatives. The native Display page uses the shared `Display.qml` controls.
 
 - **Data** stays above the parameter pages, showing measurement selection, current background summary and **Background…**.
 - **Display** controls axes and colors; **More display settings** contains the right Y axis, scale/clip options and display memory.
-- **Processing** contains derivative/SG controls and single-spectrum fits. Y-window controls appear only for the mixed derivative.
+- **Processing** contains derivative controls and single-spectrum fits. Y-window controls appear only for the mixed derivative.
+
+The main Quick DRR page starts with **Processing → Derivative processing → Auto D2E** on. The app estimates narrow peak widths and noise from up to 33 representative spectra, chooses one Gaussian σ for the map and computes the Gaussian second derivative on the measured energy coordinates. **Applied D2E** shows the result. For example, at a mean spacing of 0.324 meV, σ of 1.14 meV is about 3.52 pts. Here, pts estimates how many mean sampling intervals fit in one standard deviation. The local point count varies on an uneven grid.
+
+To fine-tune narrow peaks, uncheck Auto, choose **Gaussian** and edit **Gaussian σ** in meV. The first switch to manual keeps the applied settings. Smaller values preserve finer details and amplify noise. Check weak features against the original ΔR/R and repeat scans. For **Weighted SG** or **Standard SG**, set the full window in points and the polynomial order. Recheck Auto to estimate the settings again from the source.
+
+Gaussian uses data up to 6σ on each side and leaves unsupported edges, gaps and background transitions blank. Short or inconclusive spectra use standard SG (21 points, degree 2, shortened when necessary) in Auto. A calibrated BN retains its validated standard SG settings. Export metadata records the actual method and parameters. First and mixed derivatives and the separate DRR Analysis window retain their own processing.
 
 Use the toolbar's **Gate / Previous / Next** to inspect adjacent measured scan coordinates. **Analysis…** can add the current committed source to DRR Analysis or open its workspace. A derivative view sends the original committed source, avoiding differentiation of an already differentiated input.
 
@@ -143,8 +155,13 @@ Click **Save PNG + DAT** once to export the displayed group and its current refe
 ### Recommended display ranges
 
 The native DRR bottom **C limits** bar offers **Overall** and **Weak features** beside
-each region's color limits, in addition to the existing **Auto**. Overall uses
-robust percentiles; Weak features estimates variation within quieter energy
+each region's color limits, in addition to **Auto**. Check the product named
+in **C limits**. All three actions use the visible samples for the selected
+product and region, preserving zoom and **Fix**. **Overall** uses the 1st and
+99th percentiles. **Auto** uses the 0.01st and 99.99th percentiles.
+Recommendations apply to the current view and leave the single-region
+derivative scale free to update for new or reprocessed data.
+**Weak features** estimates variation within quieter energy
 windows, separately from differences between their background levels. It also
 keeps a central portion of the visible data within the color scale, so a quiet
 patch cannot saturate most of a map with a changing background. Select
@@ -202,6 +219,11 @@ For a new file with the same filename wavelength center (such as `720nmc`), X ra
 The native app remembers region count, boundary positions and visibility, and the associated X range on this computer as you edit them. You can close the app or switch centers without exporting or checking **Fix**. Under **Display → More display settings**, **Restore this file's saved display** keeps each file or group's own edits. **Reuse X range / boundaries by center** lets files without their own view use the latest compatible layout for that center in the same experiment folder. If both options are off, the display panel reports that region memory is off. If the center is unknown or mixed, only the same file or group can reuse the layout. Incompatible spectral coverage falls back to Auto. Fixing one axis retains saved zoom on the other.
 
 **Display → More display settings** can disable same-file/center memory, enable optional color reuse, or share center templates across experiment folders. Color reuse and sharing start off. **Lock X range across files** also starts off; enabling it locks current X geometry and active boundaries, including preset-restored values, across restarts. Status text and Fix tooltips explain scope.
+
+When a saved or reused raw ΔR/R color range has no overlap with the current
+**Auto** range, Quick recalculates that region on load or a background reference
+change. A region with either endpoint fixed keeps its limits. Other regions,
+the derivative scale and the axes retain their own settings.
 
 | Fix label | Meaning |
 | --- | --- |
@@ -392,9 +414,13 @@ Increasing traces use solid lines/filled markers; decreasing traces use dashed l
 
 ### MCD Peak Shift and Organizer
 
-MCD Peak Shift reuses accepted processed MCD products without reloading. It supports raw/derivative feature tracking, actual-field selection, field fits, manual feature merging and CSV/metadata export. MCD Organizer opens separately for saved-series comparison, energy grouping, slopes, Curie-Weiss fitting, field/temperature range scans, batch theta analysis and scientific export. Tools exposes the independent Organizer entry.
+MCD Peak Shift reuses accepted processed MCD products without reloading. It supports raw/derivative feature tracking, actual-field selection, field fits and manual feature merging. MCD Organizer opens separately for saved-series comparison, energy grouping, slopes, Curie-Weiss fitting, field/temperature range scans, batch theta analysis and scientific export. Tools exposes the independent Organizer entry.
 
-Native Peak Shift saves under `Processed Data/MCD Peak Shift/<source>_PeakShift/`. Repeating the same peak-location/method/result identity updates its CSV and metadata; other analyses remain alongside it. Creation times stay in metadata, and existing timestamp-named exports remain available.
+In Peak Shift, choose **Save PNG + CSV** to save the result plot, data and settings under
+`Processed Data/MCD Peak Shift/<source>_PeakShift/`. The PNG shows valley splitting, shift from zero field
+or absolute peak energy for the displayed methods and sweep directions. Saving the same peak location,
+method and result updates its output set. Other analyses and older timestamped exports remain available.
+The report keeps previous plot versions.
 
 ## Slides
 
@@ -443,26 +469,174 @@ If the target picture has changed or its window has closed, the new files remain
 available. In DeckCraft 0.18.1, **Undo** restores an ordinary picture in one
 step. A cropped picture takes two steps because its crop is reapplied.
 
+### Generate a report from the analysis pages
+
+Use **Folder…** to select an experiment. The first time, a second picker asks where
+to keep its HTML report. Choose a separate folder for that sample, such as its
+Dropbox folder. DPTK imports existing results and remembers the pairing locally.
+Canceling the second picker leaves the experiment open. **Link report…** or
+**File → Link report folder…** opens the picker again. On narrow screens use **More**.
+
+Continue exporting on the usual analysis page. **Open report** opens the report
+in a browser. **By Measurement** and **By Date** share the same plots, notes and
+history. Check the date source under measurement details. Missing acquisition
+dates fall back to the filename, source modification time or export timestamps.
+Use the language selector to switch between English and Simplified Chinese.
+The browser remembers the choice. The setting applies to the report interface,
+and plot images and custom text appear as supplied. The visible report checks
+for updates every 10 seconds and checks immediately when you return to it.
+Checks pause while the tab is hidden.
+
+PL, DRR, Compare, Power, MCD, MCD Peak Shift, SHG and Megasweep contribute plots to
+the same HTML. When DPTK can match exports from the same PL or DRR repeat series,
+a result such as `avg8` updates its `avg1` plot and keeps the earlier version in
+the history. Reports use completed exports. Process new raw CSV measurements in
+their analysis page first. The report can draw from older Peak Shift result CSVs
+with matching metadata and labels the quantities available. Open movies and
+standalone workbooks in their export folders. Use **Report → Import results** to
+import existing results in the experiment's `Processed Data` tree. Custom output
+folders contribute the explicit artifacts returned on save.
+
+Results of the same PL or DRR measurement share one card. PL shows Log and can
+switch to Linear. DRR shows D2E and can switch to DR/R. The card and enlarged
+view start at 1× when available. If you exported a wide PNG, you can choose
+2× in the enlarged view. The card keeps the ordinary width. The page loads only the image
+on screen. Each result keeps its own history, and an automatic update keeps the
+result, version and zoom you chose. DPTK merges plots only when their source
+files, background, averaged repeats and X/Y ranges match. Any other plot keeps
+its own card. Filtering by **Product** shows that result on each card.
+
+For DR/R and D2E, set the X range of interest and save once. **Focus** opens
+the PNG you saved. Choose **Full X** on the card or in the enlarged view to see
+the entire measured X range. The Y range, color limits and region boundaries
+stay the same. The range choice follows you between DR/R and D2E. If the
+original already covers all X values or a preview is unavailable, only the
+original appears.
+
+DPTK builds the extra PNG from the matching local DAT during report import.
+It reuses that image for other X windows with the same data and display
+settings. The report stores images in `.assets` and leaves DAT files in the
+experiment folder. A standalone share includes the available previews so
+readers can switch ranges offline. To add previews to older results, use
+**Report → Import results** on a computer with the original exports.
+
+Plots already in a report merge after DPTK checks them again on a PC that has
+their exports. Start DPTK there or use **Report → Import results**. Use the same
+DPTK version on every PC that writes to a report. An earlier version returns the
+page to one card per plot.
+
+On Windows, opening **DPTK Source** starts a separate report updater when at least
+one linked report has automatic updates enabled. The updater comes with DPTK and
+runs after you close the app. Open DPTK once after signing in or restarting
+Windows. Use **File → Keep reports updated after closing DPTK** to turn it off.
+DPTK remembers your choice.
+
+Startup imports existing matching exports. The background updater imports changes
+made outside DPTK after the exports stabilize, typically within 20–40 seconds.
+Saving in DPTK updates the report directly. For a one-time check of automatically
+linked reports, run `python -m core.report --sync` from the source checkout with
+the DPTK Python environment active. The command runs independently of Qt.
+
+**Optional NAS publishing.** On one Windows PC with access to the linked
+report, choose a dedicated directory on the share. Its last folder name must
+match the device ID. To publish YZ301 and enable future updates, run
+`python -m core.report --nas-link YZ301 "Z:\_dptk_reports\YZ301"` from the source
+checkout. Keep automatic report updates and the Windows background updater
+enabled. The destination is saved on this PC only. If the first copy fails,
+the enrollment remains active and the updater retries.
+
+Save a plot once in DPTK. After the local report settles, the updater checks
+the published files and copies missing images in the background. Open
+**Report → Settings → Open NAS report** to read `index.html` from the share.
+The status shows the last revision published to the share. Reload an open
+page to display it. The share and Dropbox use the same cards, order and range
+controls. Cards default to 1×. Enlarge a plot to select an existing 2× view.
+The NAS website requires one initial deployment of the read-only viewer on
+the server. It can then use `report.json` and the same `images` folder to
+display the report and match the selected version to processed files by
+SHA-256 digest. DPTK publishes visible figures and
+their history, captions, notes and the device map. DAT files and local editor
+links stay out of this copy.
+
+Use `python -m core.report --nas-sync YZ301` for an immediate retry or
+`python -m core.report --nas-unlink YZ301` to stop publishing. Unlinking or
+hiding a figure leaves previously copied files on the share. Changing the
+experiment or report folder requires enrolling the new binding separately.
+
+**Report** also lets you place points on a device image, map aliases such as
+`pa, pan1`, list materials from top to bottom and edit figure notes or visibility.
+For a sample-specific analysis chat, open the report folder and use `REPORT.md`.
+Edit `layout.json` to set the order, sections, captions or exclusions, then
+choose **Refresh layout** or run `python -m core.report "<report folder>"` from
+the source checkout. DPTK preserves that file when adding results. Direct changes
+to generated HTML block replacement until you reconcile the changed copy.
+A title, section or note entered for one result applies to its whole card.
+Hiding applies to that result only. Results assigned to different sections
+appear separately.
+Plots without a section follow the last section that shows the same position.
+Without such a section they follow the last section for the same point, or
+come last. A series whose filenames carry a fixed gate voltage, such as
+`TG−1BG=5`, is ordered by that voltage and then by angle, whenever each
+plot was measured. Series along different gate axes, such as `TG−BG` and
+`TG−1.12BG`, are ordered separately. A voltage measured later joins the
+section that already shows its series, and the whole series takes the place
+of its first plot listed in `order`. A series spread over several sections
+is left as it is. Other plots listed in `order` in `layout.json` come first.
+A plot of such a series whose title still repeats the filename is shown with
+a short title made of its position, angle and fixed voltage, such as
+`pan1 · In 30° · TG−BG = −10 V`. The filename stays in the measurement
+details. A title entered in the Report page or `layout.json`, or typed in
+DPTK before the export, is kept. Clear a title you entered to get the short
+one.
+
+When the sample moves to another setup, wait for Dropbox to finish syncing
+the whole report folder on both PCs. The first time you use that setup, link
+its local experiment to the same report folder. Earlier figures and their history
+stay in the report. Avoid simultaneous writes from two setups.
+
+If two PCs still change the same report at once, Dropbox leaves an extra copy with
+a suffix in parentheses, such as `catalog (… conflicted copy 2026-12-18).json`.
+DPTK then pauses updates to that report and names the copy. Move it out of the
+report folder and use **Report → Import results** on each PC. Display changes
+recorded only in that copy need saving again.
+
+If a power cut or crash interrupts an update, the same PC finishes the page on
+its next update. Other PCs wait until the page has synced.
+
+For viewing only, sync the HTML and its complete sibling `.assets` directory
+and open the local HTML in a browser. No DPTK installation or local folder
+mapping is needed. **Export single HTML**
+creates an optional offline copy of the visible plots and their history with
+no edit connection. The live HTML and this snapshot can contain scientific
+results and source filenames. Review them before sharing.
+
 ### Open a plot from a linked local HTML report
 
 Start DPTK, then open the local HTML file in your browser. Click a plot to enlarge it.
-Double-click a linked plot or choose **Open in DPTK** in the enlarged view to load its
-saved DAT and display settings. Allow local connections only for a trusted report.
-Embedded plots remain available when DPTK is closed.
+Double-click a linked plot or choose **Open in DPTK** in the enlarged view.
+Allow local connections only for a trusted report. Viewing works with DPTK closed.
 
-After adjusting the axes or color limits, click **Save PNG + DAT** once. For a plot
-opened from HTML, DPTK reuses the linked DAT and updates one PNG in the report's
+Compare, Power, MCD, MCD Peak Shift, SHG and Megasweep reopen the original analysis
+page using the recorded measurements and export settings. Power trends are refitted
+from the saved model. Keep the original measurements, backgrounds and complete export
+packages in the experiment folder. Missing files, outdated paths, unreproducible peak
+selections or PNG-only custom exports can prevent editing. Use the page's usual save
+action. Unambiguous edits retain plot history. Separate analyses get their own plots.
+
+For PL and DRR, adjust the axes or color limits, then click **Save PNG + DAT** once.
+DPTK reuses the linked DAT and saves a new version of that plot in the report's
 adjacent `.assets` folder. Saving an unchanged view skips the write. The PNG stores
 the current view and up to ten previous sets of display settings. Reopening the plot
 loads the latest view. Keep the linked export and its metadata, including any older
-numbered files such as `_HTML_01`. Choose **Reload DPTK plots** or refresh the page.
+numbered files such as `_HTML_01`. Use **Check now** or **Refresh** on an individual
+plot to check manually.
 The original files, PowerPoint slides and peak summaries stay unchanged. Open the
 original measurement to change the background or numerical processing.
 
 Only reports configured on this PC can use this feature. DPTK reads the local mapping
 from `%LOCALAPPDATA%\DPTK\report-links.json`. While running, it listens on loopback
 and accepts only previously linked figure IDs. Link the data again on another PC.
-The HTML file alone still works offline. To turn off the connection, quit DPTK
+Only a standalone or older embedded HTML file works without its assets. To turn off the connection, quit DPTK
 and move the configuration file out of that folder.
 
 ### Edit a dragged PNG from PowerPoint (Windows prototype)

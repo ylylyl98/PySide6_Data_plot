@@ -1,0 +1,276 @@
+"""Version history, portable cards and local bindings of averaged exports."""
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+from core.report.library import ReportLibrary, binding_report
+from core.report.project import Report
+
+
+class ReportAverageTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name).resolve()
+        self.root = self.folder / "experiment"
+        self.plots = self.root / "Processed Data" / "DRR"
+        self.plots.mkdir(parents=True)
+        self.output = self.folder / "shared"
+        self.output.mkdir()
+        self.lib = ReportLibrary(self.folder / "pc1.json")
+        self.base = self.export(1)
+        self.high = self.export(8)
+
+    def export(self, count, *, day=None, group="a"):
+        day = day or count
+        name = f"{group}_avg{count}_day{day}"
+        png = self.plots / f"{name}.png"
+        dat = png.with_suffix(".dat")
+        meta = png.with_suffix(".metadata.json")
+        Image.new("RGB", (20, 16), (day, count, ord(group))).save(png)
+        dat.write_bytes(name.encode())
+        meta.write_text("{}")
+        return dict(id=sha256(name.encode()).hexdigest()[:24], device="YZ301", position="pan1",
+                    product="Linear", workflow="DRR", source=f"{name}.csv", title=name,
+                    png=png.relative_to(self.root).as_posix(), png_sha256=sha256(png.read_bytes()).hexdigest(),
+                    dat=dat.relative_to(self.root).as_posix(), dat_sha256=sha256(dat.read_bytes()).hexdigest(),
+                    metadata=meta.relative_to(self.root).as_posix(), editable=True,
+                    average_key="same-conditions", average_count=count, average_base=count == 1,
+                    average_members=[f"{group}{i}" for i in range(count)] if count > 1 else ["baseline"],
+                    exported_utc=f"2026-01-{day:02d}T12:00:00+00:00")
+
+    def ingest(self, entries, *, action="link", report=None, lib=None, root=None):
+        lib = lib or self.lib
+        root = root or self.root
+        payload = dict(root=str(root), output=str(self.output), device="YZ301") if action == "link" else {}
+        paths = [root / e["png"] for e in entries] if action == "auto" else None
+        with patch("core.report.catalog.collect", return_value=entries):
+            saved, _, _ = lib.run(action, report.id if report else "", payload, paths=paths)
+        return Report(saved.folder, saved.device)
+
+    def assert_history(self, report, *entries):
+        self.assertEqual(len(report.data["figures"]), 1)
+        row = report.data["figures"][0]
+        self.assertEqual(row["average_id"], entries[-1]["id"])
+        self.assertEqual(row["dat_sha256"], entries[-1]["dat_sha256"])
+        self.assertEqual([v["export_id"] for v in row["versions"]], [e["id"] for e in entries])
+        for version, entry in zip(row["versions"], entries):
+            self.assertEqual(version["average_count"], entry["average_count"])
+            self.assertEqual(version["dat_sha256"], entry["dat_sha256"])
+            self.assertEqual(report.image(version["src"]).read_bytes(), (self.root / entry["png"]).read_bytes())
+        return row
+
+    def test_first_import_sorts_history_and_repeat_import_is_idempotent(self):
+        mid = self.export(4)
+        entries = [self.high, self.base, mid]
+        report = self.ingest(entries)
+        row = self.assert_history(report, self.base, mid, self.high)
+        cfg = self.lib.config()["figures"]
+        self.assertEqual(list(cfg), [report.token(row["id"])])
+        item = cfg[report.token(row["id"])]
+        self.assertEqual(Path(item["png"]), self.root / self.high["png"])
+        self.assertEqual(binding_report(item)[1], report.image(row["versions"][-1]["src"]))
+        files = [report.catalog, report.html, self.lib.path]
+        original = [p.read_bytes() for p in files]
+        for action in ("import", "startup", "auto"):
+            self.ingest(list(reversed(entries)), action=action, report=report)
+            self.assertEqual([p.read_bytes() for p in files], original)
+
+    def test_auto_upgrade_preserves_card_layout_and_late_intermediate(self):
+        report = self.ingest([self.base])
+        key = self.base["id"]
+        token = report.token(key)
+        self.lib.run("figure", report.id, dict(id=key, note="Keep me", section="", title="Gate", hidden=False))
+        report = self.ingest([self.high], action="auto", report=report)
+        self.assert_history(report, self.base, self.high)
+        mid = self.export(4, day=18)
+        report = self.ingest([mid], action="auto", report=report)
+        row = self.assert_history(report, self.base, mid, self.high)
+        self.assertEqual(row["id"], key)
+        self.assertEqual(report.arranged()[0]["note"], "Keep me")
+        self.assertEqual(self.lib.config()["figures"][token]["dat_sha256"], self.high["dat_sha256"])
+
+    def test_partial_second_pc_retains_synced_latest_without_local_binding(self):
+        report = self.ingest([self.high])
+        token = report.token(self.high["id"])
+        pc2 = ReportLibrary(self.folder / "pc2.json")
+        root2 = self.folder / "second experiment"
+        shutil.copytree(self.root, root2)
+        for key in ("png", "metadata", "dat"):
+            (root2 / self.high[key]).unlink()
+        report = self.ingest([self.base], lib=pc2, root=root2)
+        for action in ("startup", "import", "auto"):
+            report = self.ingest([self.base], lib=pc2, root=root2, report=report, action=action)
+            row = self.assert_history(report, self.base, self.high)
+            self.assertEqual(row["id"], self.high["id"])
+            self.assertNotIn(token, pc2.config()["figures"])
+        for key in ("png", "metadata", "dat"):
+            shutil.copy2(self.root / self.high[key], root2 / self.high[key])
+        before = report.catalog.read_bytes()
+        self.ingest([self.high], lib=pc2, root=root2, report=report, action="auto")
+        self.assertEqual(report.catalog.read_bytes(), before)
+        self.assertEqual(Path(pc2.config()["figures"][token]["png"]), root2 / self.high["png"])
+        self.assertEqual(Path(self.lib.config()["figures"][token]["png"]), self.root / self.high["png"])
+
+    def test_same_count_uses_export_time_not_import_order(self):
+        report = self.ingest([self.high])
+        later, earlier = self.export(8, day=15), self.export(8, day=2)
+        for entry in (later, earlier, self.high):
+            report = self.ingest([entry], action="auto", report=report)
+        row = self.assert_history(report, earlier, self.high, later)
+        item = self.lib.config()["figures"][report.token(row["id"])]
+        self.assertEqual(item["dat_sha256"], later["dat_sha256"])
+
+    def test_drr_focus_ranges_have_separate_histories_after_rescan(self):
+        first, second, third = [[1.4, 1.8], [-4, 4]], [[1.6, 1.8], [-4, 4]], [[1.4, 1.8], [-2, 2]]
+        base = dict(self.base, average_limits=first)
+        left, right, gate = [dict(self.export(2, day=day), average_limits=limits)
+                             for day, limits in zip((4, 5, 6), (first, second, third))]
+        latest = [dict(self.export(8, day=day), average_limits=limits)
+                  for day, limits in zip((15, 16, 17), (first, second, third))]
+        entries = [*latest, gate, left, right, base]
+        report = self.ingest(entries)
+        histories = {r["id"]: [v["export_id"] for v in r["versions"]] for r in report.data["figures"]}
+        self.assertEqual(histories, {base["id"]: [base["id"], left["id"], latest[0]["id"]],
+                                     right["id"]: [right["id"], latest[1]["id"]],
+                                     gate["id"]: [gate["id"], latest[2]["id"]]})
+        before = report.catalog.read_bytes()
+        pc2 = ReportLibrary(self.folder / "pc2.json")
+        root2 = self.folder / "second experiment"
+        shutil.copytree(self.root, root2)
+        self.ingest(list(reversed(entries)), lib=pc2, root=root2)
+        self.assertEqual(report.catalog.read_bytes(), before)
+        self.assertEqual(len(pc2.config()["figures"]), 3)
+
+    def test_drr_small_cross_count_drift_is_compatible_until_ranges_compete(self):
+        wide = [[1.4, 1.8], [-4, 4]]
+        shifted = [[1.401, 1.8], [-4, 4]]
+        base = dict(self.base, average_limits=wide)
+        mid = dict(self.export(2), average_limits=shifted)
+        high = dict(self.high, average_limits=wide)
+        report = self.ingest([high, mid, base])
+        self.assert_history(report, base, mid, high)
+
+        alt = dict(self.export(8, day=7), average_limits=shifted)
+        report = self.ingest([alt], action="auto", report=report)
+        self.assertEqual({r["average_id"] for r in report.data["figures"]}, {high["id"], alt["id"]})
+
+    def test_drr_nearby_same_count_view_does_not_take_exact_match_in_batch(self):
+        wide = [[1.4, 1.8], [-4, 4]]
+        mid = dict(self.export(2), average_limits=wide)
+        high = dict(self.high, average_limits=wide)
+        alt = dict(self.export(8, day=7), average_limits=[[1.401, 1.8], [-4, 4]])
+        report = self.ingest([high, alt, mid])
+        histories = {r["id"]: [v["export_id"] for v in r["versions"]] for r in report.data["figures"]}
+        self.assertEqual(histories, {alt["id"]: [alt["id"]], mid["id"]: [mid["id"], high["id"]]})
+
+    def test_drr_legacy_range_evidence_is_revalidated_without_replacing_versions(self):
+        report = self.ingest([self.base, self.high])
+        base = dict(self.base, average_limits=[[1.4, 1.8], [-4, 4]])
+        high = dict(self.high, average_limits=[[1.4, 1.8], [-4, 4]])
+        alt = dict(self.export(8, day=7), average_limits=[[1.6, 1.8], [-4, 4]])
+        report = self.ingest([base, high, alt], action="startup", report=report)
+        row = report.figure(base["id"])
+        self.assertEqual([v["export_id"] for v in row["versions"]], [base["id"], high["id"]])
+        self.assertEqual([v["average_limits"] for v in row["versions"]],
+                         [base["average_limits"], high["average_limits"]])
+        self.assertEqual(report.figure(alt["id"])["average_id"], alt["id"])
+
+    def test_drr_unavailable_legacy_range_does_not_swallow_a_same_count_view(self):
+        report = self.ingest([self.high])
+        alt = dict(self.export(8, day=7), average_limits=[[1.6, 1.8], [-4, 4]])
+        report = self.ingest([alt], action="auto", report=report)
+        self.assertEqual({r["id"] for r in report.data["figures"]}, {self.high["id"], alt["id"]})
+        report = self.ingest([self.base], action="auto", report=report)
+        self.assertEqual({r["id"] for r in report.data["figures"]},
+                         {self.high["id"], alt["id"], self.base["id"]})
+
+    def test_remote_upgrade_invalidates_old_binding_and_scan_removes_it(self):
+        report = self.ingest([self.base])
+        token = report.token(self.base["id"])
+        old = self.lib.config()["figures"][token]
+        pc2 = ReportLibrary(self.folder / "pc2.json")
+        report = self.ingest([self.high], lib=pc2)
+        with self.assertRaises(ValueError):
+            binding_report(old)
+        for action in ("auto", "startup"):
+            report = self.ingest([self.base], report=report, action=action)
+            self.assert_history(report, self.base, self.high)
+            self.assertEqual(pc2.config()["figures"][token]["dat_sha256"], self.high["dat_sha256"])
+            self.assertNotIn(token, self.lib.config()["figures"])
+
+    def legacy_cards(self):
+        return self.ingest([{k: v for k, v in e.items() if not k.startswith("average_") and k != "exported_utc"}
+                            for e in (self.base, self.high)])
+
+    def test_upgrade_old_unannotated_cards_after_local_revalidation(self):
+        report = self.legacy_cards()
+        self.assertEqual(len(report.data["figures"]), 2)
+        report = self.ingest([self.high, self.base], action="import", report=report)
+        row = self.assert_history(report, self.base, self.high)
+        self.assertEqual(row["id"], self.base["id"])
+        self.assertEqual(list(self.lib.config()["figures"]), [report.token(row["id"])])
+
+    def test_upgrade_does_not_delete_curated_card(self):
+        report = self.legacy_cards()
+        self.lib.run("figure", report.id, dict(id=self.high["id"], note="Curated", section="",
+                                               title="My plot", hidden=False))
+        report = self.ingest([self.high, self.base], action="startup", report=report)
+        self.assertEqual(len(report.data["figures"]), 2)
+        self.assertEqual({f["id"]: f["note"] for f in report.arranged()}[self.high["id"]], "Curated")
+
+    def test_single_scan_reexports_alone_are_not_averaged(self):
+        other = self.export(1, day=7)
+        report = self.ingest([self.base, other])
+        report = self.ingest([other, self.base], action="startup", report=report)
+        self.assertEqual({f["id"] for f in report.data["figures"]}, {self.base["id"], other["id"]})
+        self.assertEqual(len(self.lib.config()["figures"]), 2)
+
+    def test_different_repeat_sets_and_ambiguous_baseline_stay_separate(self):
+        second = self.export(8, group="b")
+        report = self.ingest([self.high, second])
+        report = self.ingest([self.base], action="auto", report=report)
+        self.assertEqual({r["id"] for r in report.data["figures"]},
+                         {self.high["id"], second["id"], self.base["id"]})
+        mid = self.export(4, group="b")
+        report = self.ingest([mid], action="auto", report=report)
+        self.assertEqual([v["export_id"] for v in report.figure(second["id"])["versions"]],
+                         [mid["id"], second["id"]])
+
+    def test_initial_import_does_not_assign_baseline_to_arbitrary_repeat_set(self):
+        second = self.export(8, group="b")
+        report = self.ingest([self.base, self.high, second])
+        self.assertEqual({r["id"] for r in report.data["figures"]},
+                         {self.high["id"], second["id"], self.base["id"]})
+        original = report.catalog.read_bytes()
+        self.ingest([second, self.high, self.base], action="startup", report=report)
+        self.assertEqual(report.catalog.read_bytes(), original)
+
+    def test_edited_preview_survives_historical_and_full_rescans(self):
+        report = self.ingest([self.high])
+        key = self.high["id"]
+        token = report.token(key)
+        before = report.image(report.figure(key)["versions"][-1]["src"])
+        edit = BytesIO()
+        Image.new("RGB", (24, 18), "teal").save(edit, "PNG")
+        preview = report.append(key, before, edit.getvalue())
+        report.publish()
+        report = self.ingest([self.base], action="auto", report=report)
+        report = self.ingest([self.high, self.base], action="startup", report=report)
+        versions = report.figure(key)["versions"]
+        self.assertEqual([v["average_count"] for v in versions], [1, 8, 8])
+        self.assertNotIn("export_id", versions[-1])
+        self.assertEqual(report.image(versions[-1]["src"]), preview)
+        self.assertEqual(preview.read_bytes(), edit.getvalue())
+        self.assertEqual(binding_report(self.lib.config()["figures"][token])[1], preview)
+        model = json.loads(report.html.read_text("utf-8").split('id="model">')[1].split("</script>")[0])
+        public = model["figures"][0]["versions"]
+        self.assertEqual(public, [{k: v[k] for k in ("src", "when", "average_count", "source")}
+                                  for v in versions])

@@ -57,10 +57,11 @@ def _processed_path(owner, mode, derivative=None, products=None, channel="raw", 
         return None
     from core.export import build_drr_export_base
     from ui_qt.quick.drr_workflow import _export_mode_label
+    d2e = products.d2e if channel == "second" else None
     base = build_drr_export_base(request.files[0], len(request.files), _export_mode_label(request),
         derivative if isinstance(derivative, int) else None,
         products.second_window if channel == "second" else products.raw_window,
-        request.polyorder, "More correct (regrid)")
+        d2e.polyorder if d2e else request.polyorder, d2e.grid if d2e else "More correct (regrid)")
     if isinstance(derivative, tuple):
         base += "_dXdY"
     return str(Path(folder) / "Processed Data" / "DRR" / f"{base}.dat")
@@ -171,9 +172,17 @@ def _root_sources(owner, mode):
             processed_path_hint=_processed_path(owner, "drr", derivative, products, channel, prefer_saved=False),
             processed_path_inferred=_path_is_inferred(owner, "drr", derivative, products, channel),
             source_export=capture_source_export(owner, "drr", cube, axis, channel))
-        if derivative is not None:
+        d2e = products.d2e if channel == "second" else None
+        if d2e and d2e.method == "gaussian":
+            descriptor["source_processing"] = dict(method="Gaussian", derivative=2,
+                sigma_mev=d2e.sigma_mev, sigma_points=d2e.sigma_points, grid=d2e.grid,
+                d2e_mode=request.d2e_mode)
+        elif derivative is not None:
             descriptor["source_processing"] = dict(method="Savitzky–Golay", derivative="mixed" if mixed else derivative,
                 window_samples=int(products.second_window if channel == "second" else products.raw_window), polyorder=int(request.polyorder))
+            if d2e:
+                descriptor["source_processing"].update(polyorder=d2e.polyorder, window_mev=d2e.span_mev,
+                    d2e_mode=request.d2e_mode, method="Weighted Savitzky–Golay" if d2e.method == "weighted" else "Savitzky–Golay")
             if mixed:
                 from core.drr_mixed_derivative import effective_window
                 descriptor["source_processing"]["scan_window_samples"] = effective_window(derivative[1], len(cube.gate), request.polyorder)

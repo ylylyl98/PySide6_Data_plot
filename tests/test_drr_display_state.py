@@ -326,6 +326,57 @@ def _isolated():
             self.assertEqual((params.vmin, params.vmax), (-20., 30.))
             self.assertEqual(params.cmap, "plasma")
 
+        def test_unlocked_stale_raw_colors_match_auto_for_file_and_center_history(self):
+            self.state.set_memory_status("History connected", available=True)
+            self.state.setFlag("memory.colors", True)
+            self.state.setChoice("regionCount", 2)
+            saved = self.state.capture_state(["a_720nmc.csv"])
+            saved["regions"]["drr"].update(left_vmin=.64, left_vmax=.68, middle_vmin=.49,
+                                           middle_vmax=.69, right_vmin=-.7, right_vmax=-.4)
+            saved["ranges"].update(vmin=.49, vmax=.79)
+            saved["regions"]["drr_second"].update(left_vmin=400., left_vmax=500.)
+            original = deepcopy(saved)
+            for kind, name in (("template", "b_720nmc.csv"), ("exact", "a_720nmc.csv")):
+                with self.subTest(kind=kind):
+                    cube = replace(self.raw, Z=.22 + self.raw.Z / 2000)
+                    self.state.sync_cube(cube, self.second)
+                    self.assertTrue(self.state.restore_candidates({kind: saved, "center": "720"},
+                                    folder=self.temporary.name, files=[name]))
+                    params = self.state.heatmap_params(cube)
+                    self.assertLess(params.vmin, .22)
+                    self.assertGreater(params.vmax, .22)
+                    self.assertEqual(self.state.heatmap_params(self.second, "second").split_scale.left_vmin, 400.)
+                    for side in ("left", "middle", "right"):
+                        self.assertTrue(self.state.invoke("auto.raw." + side))
+                    self.assertEqual(params.split_scale, self.state.heatmap_params(cube).split_scale)
+                    self.assertEqual(saved, original)
+
+        def test_obsolete_raw_colors_only_recover_unlocked_disjoint_regions(self):
+            self.state.setChoice("regionCount", 2)
+            saved = self.state.capture_state(["a_720nmc.csv"])
+            saved["regions"]["drr"].update(left_vmin=400., left_vmax=500., middle_vmin=-1.,
+                                           middle_vmax=2., right_vmin=400., right_vmax=500.)
+            saved["regions"]["drr_fix"].update(left_vmin=True, left_vmax=True)
+            self.state.restore_candidates(dict(exact=saved), folder=self.temporary.name, files=["a_720nmc.csv"])
+            scale = self.state.heatmap_params(self.raw).split_scale
+            self.assertEqual((scale.left_vmin, scale.left_vmax), (400., 500.))
+            self.assertEqual((scale.middle_vmin, scale.middle_vmax), (-1., 2.))
+            self.assertLess(scale.right_vmin, 0.)
+            self.assertGreater(scale.right_vmax, 0.)
+
+        def test_same_axes_reference_change_recovers_only_stale_raw_limits(self):
+            self.state.setNumber("raw.vmin", "-10")
+            self.state.setNumber("raw.vmax", "20")
+            self.state.sync_cube(replace(self.raw, Z=self.raw.Z * .5), self.second, preserve_view=True)
+            self.assertEqual((self.state._numbers["raw.vmin"], self.state._numbers["raw.vmax"]), (-10., 20.))
+            before = self.state.heatmap_params(self.second, "second")
+            shifted = replace(self.raw, Z=self.raw.Z + 1000)
+            self.state.sync_cube(shifted, self.second, preserve_view=True)
+            auto = self.state.heatmap_params(shifted)
+            self.state.invoke("auto.raw")
+            self.assertEqual(auto, self.state.heatmap_params(shifted))
+            self.assertEqual(before, self.state.heatmap_params(self.second, "second"))
+
         def test_exact_source_and_axis_validation_reject_wrong_or_malformed_history(self):
             saved = self.saved_view()
             for payload in (saved, {**saved, "axis": {**saved["axis"], "y_spec": "tg"}},

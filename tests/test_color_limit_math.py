@@ -8,6 +8,26 @@ from core.plotting import HeatmapParams, SplitColorScale
 
 
 class ColorLimitMathTests(unittest.TestCase):
+    def test_rectangular_and_disjoint_crops_preserve_original_samples(self):
+        from core.display_recommendations import select_grid
+
+        z = np.arange(30., dtype=float).reshape(5, 6)[:, ::-1]
+        z[1, 2] = np.nan
+        z.flags.writeable = False
+        original = z.copy()
+        y = np.arange(5.)
+        for x, contiguous in ((np.arange(6.), True), (np.array([1., 0., 3., 5., 2., 4.]), False)):
+            with self.subTest(contiguous=contiguous):
+                cube = DataCube(x, y, z, 'Gate', 'Math', 'Signal')
+                mask_x, mask_y = (x >= 1) & (x <= 3), (y >= 1) & (y <= 3)
+                crop = select_grid(z, mask_y, mask_x)
+                self.assertEqual(np.shares_memory(crop, z), contiguous)
+                expected = z[np.ix_(mask_y, mask_x)]
+                np.testing.assert_array_equal(crop, expected)
+                bounds = calculate_bounds((cube,), ColorRequest((1., 3.), (1., 3.)))
+                np.testing.assert_allclose(bounds, np.nanpercentile(expected, [.01, 99.99]))
+                np.testing.assert_array_equal(z, original)
+
     def test_roi_and_center_zero_keep_exact_percentiles(self):
         cube = DataCube(np.arange(5.), np.array([0., 1.]),
                         np.array([[-2., 1., 3., 5., 7.], [100., np.nan, 200., np.inf, 300.]]),

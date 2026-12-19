@@ -24,7 +24,7 @@ class ScreenHeatmapTests(unittest.TestCase):
         for scale in (None, split):
             params = HeatmapParams("D2E", "eV", "V", "D2E", -10, 14, (1., 10.), (-2., 4.),
                                    center_zero=True, clip_outliers=True, split_scale=scale)
-            rgba, boundaries, _ = _pixels(cube, params, 450, 300)
+            rgba, boundaries = _pixels(cube, params, 450, 300)
             axis = Figure().subplots()
             meshes = plot_drr(axis, cube, params).images
             self.assertEqual(boundaries, () if scale is None else (2.5, 6.))

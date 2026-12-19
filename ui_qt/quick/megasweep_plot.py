@@ -1,10 +1,21 @@
 """Agg-only plot presentation for Megasweep Quick."""
+
+
+def auto_map_limits(result):
+    """Keep two display scalars for the lifetime of one analysis result."""
+    # Every analysis publishes a fresh result, including reprocessing a file
+    # with different parameters. Display-only edits leave its grid unchanged.
+    if '_auto_map_limits' not in result:
+        from core.megasweep.megasweep_analysis import resolve_color_limits
+        result['_auto_map_limits'] = resolve_color_limits(result['z'], spectral_slice=result['kind'] == 'slice')
+    return result['_auto_map_limits']
+
+
 class MegasweepPlotMixin:
     def _map_color_limits(self):
         values = self._state['values']
         if values['color_auto']:
-            from core.megasweep.megasweep_analysis import resolve_color_limits
-            return resolve_color_limits(self._result['z'], spectral_slice=self._result['kind'] == 'slice')
+            return auto_map_limits(self._result)
         return values['vmin'], values['vmax']
 
     def _render(self):

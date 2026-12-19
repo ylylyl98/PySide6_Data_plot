@@ -81,7 +81,7 @@ class DrrRecommendationsMixin:
         if not boundaries:
             return ()
         # Both products share region geometry. Validate rounding before
-        # borrowing anything and leave all raw color limits untouched.
+        # borrowing anything.
         from core.plotting import resolve_split_boundary
 
         cuts = tuple(boundaries.values())
@@ -98,6 +98,8 @@ class DrrRecommendationsMixin:
         for key, value in boundaries.items():
             memory._borrow('numbers', key, value, origin='preview')
         self._preview_auto_regions = True
+        # A newly visible band can still carry limits from a previous scan.
+        self._auto_product('raw', all_regions=True, stale_only=True)
         self.refresh()
         return cuts
 
@@ -127,8 +129,7 @@ class DrrRecommendationsMixin:
         cube = self._raw if product == 'raw' else self._second
         if cube is None:
             return False
-        xlim = tuple(self._memory.viewport.get('xlim', (self._numbers['axis.xmin'], self._numbers['axis.xmax'])))
-        ylim = tuple(self._memory.viewport.get('ylim', (self._numbers['axis.ymin'], self._numbers['axis.ymax'])))
+        xlim, ylim = self._color_view(product, live=not preview)
         count = self._choices['regionCount'] + 1
         if side is not None:
             sides = ('left', 'right') if count == 2 else ('left', 'middle', 'right')
@@ -152,10 +153,9 @@ class DrrRecommendationsMixin:
             finite = finite[finite > 0]
         if not finite.size:
             raise ValueError('No usable values in this visible region for a color recommendation.')
-        if preview and mode == 'overall':
-            # A preview uses no weak-feature background/noise diagnostics.
-            # Reuse the same visible samples for limits, tails and clipping.
-            low, high = overall_limits(finite, log_scale=self._flags['log'])
+        if mode == 'overall':
+            # Use exactly the same visible samples for limits and clipping.
+            low, high = overall_limits(finite, log_scale=self._flags['log'], overwrite_input=True)
         else:
             suggestion = recommend_color_bounds(cube, xlim=xlim, ylim=ylim, mode=mode,
                 strength=(.5, 1., 2., 4.)[self._recommend_strength], log_scale=self._flags['log'])
@@ -171,27 +171,18 @@ class DrrRecommendationsMixin:
             low, high = -limit, limit
         if mode == 'overall' and self._flags['zero'] and not self._flags['log']:
             low, high = -max(abs(low), abs(high)), max(abs(low), abs(high))
-        values = dict(self._numbers)
-        for key, value in zip(keys, (low, high)):
-            if key in unlocked:
-                values[key] = self._quantize(key, value)
-        low, high = (values[key] for key in keys)
-        # Tiny/constant signals still need a representable, ordered range.
-        if high <= low and len(unlocked) == 2:
-            quantum = 10 ** -self._decimals(keys[0])
-            low, high = low - quantum, high + quantum
-            if self._flags['log']:
-                low = max(low, quantum)
-                high = max(high, low + quantum)
-            values.update(zip(keys, (low, high)))
+        low, high = self._color_pair(keys, (low, high), unlocked)
         if high <= low or (self._flags['log'] and low <= 0):
             raise ValueError('The recommendation conflicts with a fixed color limit. Adjust or release its Fix.')
-        for key in unlocked:
-            self._numbers[key] = values[key]
+        for key, value in zip(keys, (low, high)):
+            if key not in unlocked:
+                continue
+            self._numbers[key] = value
             if not preview:
                 self._memory.edited('numbers', key)
         if product == 'second' and side is None and not preview:
-            self._second_auto_scale = False
+            # Recommendations belong to this view, not future measurements.
+            self._second_auto_scale = True
         if mode == 'weak' and not self._flags['log'] and self._flags['zero']:
             self._flags['zero'] = False
             self._memory.edited('flags', 'zero')

@@ -105,6 +105,8 @@ class McdSnapshotResponsivenessTests(unittest.TestCase):
         prepare_auto_limits(result)
         self.assertEqual(set(result._quick_mcd_auto_limits), {"Combo"})
         self.assertEqual(result._quick_mcd_auto_limits["Combo"].xmin, 1.5)
+        self.assertLess(result._quick_mcd_auto_limits["Combo"].vmin, 1.)
+        self.assertGreater(result._quick_mcd_auto_limits["Combo"].vmax, 1.)
         result.maps["Combo"].Z[:] = np.nan
         result._quick_mcd_auto_limits.clear()
         with self.assertRaisesRegex(ValueError, "no finite"):

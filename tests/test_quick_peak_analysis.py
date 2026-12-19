@@ -399,8 +399,14 @@ def _run_isolated():
 
         def test_drr_full_dataset_controls_and_inspection(self):
             source = dict(cube=cube(multiplier=-1), kind="DRR", channel="second", source="drr.csv",
-                name="DRR · second · " + "long_measurement_name_" * 6, product_label="2nd derivative")
+                name="DRR · second · " + "long_measurement_name_" * 6, product_label="2nd derivative",
+                source_processing=dict(method="Gaussian", derivative=2, sigma_mev=1.14, sigma_points=3.523))
             self.bridge.addDatasets(prepare_sources([source]))
+            applied = next(field for group in self.bridge.snapshot["parameterGroups"]
+                           for field in group["fields"] if field["key"] == "input-processing")
+            self.assertTrue(applied["visible"])
+            self.assertIn("Gaussian", applied["value"])
+            self.assertIn("1.14 meV (≈ 3.52 pts)", applied["value"])
             self.bridge.invoke("detect"); self.idle()
             result = self.bridge.dataset["result"]
             self.assertTrue(self.bridge.snapshot["autoFilters"])

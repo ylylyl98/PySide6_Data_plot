@@ -271,6 +271,10 @@ def isolated():
                 assert find('color_slider_'+item['id']).isVisible()
         assert max(heights)-min(heights) < 3, heights
         old_colors = [(g['low'],g['high']) for g in controller.snapshot['groups']]
+        for group in controller.snapshot['groups']:
+            assert controller.commitNumber(group['id'], 'high', '99')
+        bridge.invoke('auto-colors'); idle()
+        assert [(g['low'],g['high']) for g in controller.snapshot['groups']] == old_colors
         click(find('app_toggle_spectrum'))
         assert_spectrum_button_clear()
         assert [(g['low'],g['high']) for g in controller.snapshot['groups']] == old_colors
@@ -282,6 +286,37 @@ def isolated():
         raw = DataCube(x,y,z-1.3,"Gate (V)","DRR color controls","ΔR/R")
         bridge._drr_products = DrrProducts(DrrRequest(()),None,raw,raw,21,21)
         bridge.set_cube(raw); idle()
+        # Toolbar navigation changes the axes without editing the X/Y fields.
+        # Check the actual buttons, controller, rendered mesh and retained zoom.
+        axis = bridge._maps[0][0]
+        axis.set_xlim(1.81, 1.94)
+        axis.set_ylim(-1.45, -.25)
+        visible = raw.Z[np.ix_((y >= -1.45) & (y <= -.25), (x >= 1.81) & (x <= 1.94))]
+        for action, percentiles in (('overall', (1, 99)), ('auto', (.01, 99.99))):
+            click(find('color_' + action + '_all'))
+            expected = [round(float(q), 4) for q in np.percentile(visible, percentiles)]
+            group = controller.snapshot['groups'][0]
+            np.testing.assert_allclose([group['low'], group['high']], expected)
+            assert bridge._maps[0][0] is axis
+            np.testing.assert_allclose(axis._dptk_quick_render[0].images[0].get_clim(), expected)
+            np.testing.assert_allclose(axis.get_xlim(), (1.81, 1.94))
+            np.testing.assert_allclose(axis.get_ylim(), (-1.45, -.25))
+        # In a paired plot the two products can have different toolbar zooms.
+        # Both the derivative mesh and its compact colorbar must follow its own axes.
+        bridge.setParameter('drrView', 'pair'); idle()
+        controller.setProduct('second'); idle()
+        raw_map, derivative_map = (entry[0] for entry in bridge._maps)
+        raw_mesh = raw_map._dptk_quick_render[0].primary
+        raw_limits = raw_mesh.get_clim()
+        derivative_map.set_xlim(1.81, 1.94)
+        derivative_map.set_ylim(-1.45, -.25)
+        click(find('color_overall_all'))
+        mesh = derivative_map._dptk_quick_render[0].primary
+        expected = np.round(np.percentile(visible, (1, 99)), 8)
+        np.testing.assert_allclose(mesh.get_clim(), expected)
+        np.testing.assert_allclose(mesh.colorbar.ax.get_xlim(), expected)
+        assert raw_mesh.get_clim() == raw_limits
+        bridge.setParameter('drrView', 'raw'); idle()
         bridge.drrDisplayBridge.setChoice('regionCount',2); idle()
         # Editing tabs choose the same product for colormap, sidebar numbers
         # and slider even when only the raw heatmap is displayed.
@@ -295,6 +330,12 @@ def isolated():
         assert bridge.drrDisplayBridge._numbers['second.left_vmax'] == target_high
         assert bridge.drrDisplayBridge._numbers['raw.left_vmax'] == original_raw
         bridge.drrDisplayBridge.setChoice('colorProduct',0); idle()
+        raw_limits = [(g['low'],g['high']) for g in controller.snapshot['groups']]
+        for group in controller.snapshot['groups']:
+            assert controller.commitNumber(group['id'], 'high', '99')
+        bridge.invoke('auto-colors'); idle()
+        assert [(g['low'],g['high']) for g in controller.snapshot['groups']] == raw_limits
+        assert bridge.drrDisplayBridge._numbers['second.left_vmax'] == target_high
         for g in controller.snapshot['groups']:
             assert find('color_overall_'+g['id']).isVisible()
             assert find('color_weak_'+g['id']).isVisible()

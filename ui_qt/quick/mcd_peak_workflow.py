@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import copy, deepcopy
 from dataclasses import asdict, replace
+from math import isfinite
 from pathlib import Path
 
 from core.load_cancellation import check_load_cancelled
@@ -200,4 +201,14 @@ def export_peak(products,methods,values,selected,output,selected_ids):
         spectrum_source=values["peakSource"],background_model=values["localBackground"],experiment_folder=products.request.folder,
         source_descriptor=source_descriptor(products.request.folder,products.result.source_file),history_settings=deepcopy(values))
     check_load_cancelled()
+    # The CSV contains the tracker output, whereas the displayed result can
+    # compare methods and both sweep directions. Preserve that exact selection.
+    if selected:
+        curves, _ = result_curves(products.result, methods, values, selected)
+        snapshot["result_curves"] = [
+            dict(method=str(row["method"]), branch=str(row["branch"]),
+                 x=[float(x) for x in row["x"]],
+                 y=[float(y) if y is not None and isfinite(y) else None for y in row["y"]])
+            for row in curves
+        ]
     return export_peak_shift_analysis(snapshot,output)

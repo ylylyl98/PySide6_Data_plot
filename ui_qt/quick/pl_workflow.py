@@ -93,6 +93,18 @@ def export_pl(path,cube,params,context):
         if display is None:
             raise ValueError("The PL display settings are invalid; review the ranges before saving.")
         extra.update(pl_display=display, pl_display_save_pending=True)
+    reuse_key = None
+    if (context.get("auto_report") and display is not None and signatures
+            and Path(signatures[0][0]) == path and isinstance(request, PlRequest)
+            and request == getattr(cube, "_quick_pl_request", None)):
+        from core.report.pl_reuse import export_key, verified_paths
+        reuse_key = export_key(folder, cube, request, display, params)
+        previous = verified_paths(getattr(cube, "_quick_pl_report_export", None), reuse_key)
+        if previous is not None:
+            from core.pl_display_settings import publish_snapshot
+            verify_signatures(signatures)
+            publish_snapshot(folder, path, display, previous["dat"])
+            return previous
     paths=export_pl_pngs_and_dat(str(folder),path.name,cube_linear=cube,cube_log=cube,
         params_linear=params["linear"],params_log=params["log"],include_pair=False,include_original_png=True,
         processed_name=str(Path("Processed Data")/"PL"),
@@ -101,6 +113,9 @@ def export_pl(path,cube,params,context):
     if display is not None:
         from core.pl_display_settings import publish_snapshot
         publish_snapshot(folder, path, display, paths["dat"])
+    if reuse_key is not None:
+        from core.report.pl_reuse import remember_export
+        cube._quick_pl_report_export = remember_export(reuse_key, folder, paths, display, params)
     return paths
 
 

@@ -71,6 +71,7 @@ class CompareBridge(QObject):
     logMessage = Signal(str)
     sourceDialogRequested = Signal(str, bool)
     operationCompleted = Signal(str, float)
+    exportCompleted = Signal(str, object)
     maintenanceExported = Signal(object, object)
     _completed = Signal(int, str, object, str, float)
 
@@ -370,9 +371,10 @@ class CompareBridge(QObject):
             if not self._error:
                 self._message(f"Loaded {len(cubes)} Compare channels in {elapsed / 1000:.3f} s.")
         else:
-            maintained, context = payload
+            maintained, context, metadata = payload
             payload = maintained.result
             self._result = [str(path) for path in payload]
+            self.exportCompleted.emit(context[0], [*self._result, *metadata])
             self.maintenanceExported.emit(maintained, context)
             self._message(f"Compare export completed: {len(payload)} files in {elapsed / 1000:.3f} s.")
             self._refresh_catalog()
@@ -759,43 +761,21 @@ class CompareBridge(QObject):
         if axis == "x" and not self._fixed["splitX"]:
             self._values["splitX"] = (self._values["xmin"] + self._values["xmax"]) / 2
 
-    def _roi(self, cube, side=None):
-        import numpy as np
-        value = self._values
-        x, y = np.asarray(cube.energy), np.asarray(cube.gate)
-        xm = (x >= value["xmin"]) & (x <= value["xmax"])
-        if side:
-            xm &= x < value["splitX"] if side == "left" else x >= value["splitX"]
-        ym = (y >= value["ymin"]) & (y <= value["ymax"])
-        result = (np.asarray(cube.Z)[np.ix_(ym, xm)] if np.any(ym) and np.any(xm)
-                  else np.asarray(cube.Z) if side is None else np.array([]))
-        return result[np.isfinite(result)]
+    def _auto_color(self, side=None, *, explicit=False):
+        from ui_qt.quick.heatmap_style import channel_auto_limits
 
-    def _auto_color(self, side=None):
-        import numpy as np
-        parts = [self._roi(cube, side) for cube in self._derived.values()]
-        parts = [part for part in parts if part.size]
-        if not parts:
-            return
-        finite = np.concatenate(parts)
         vp = self._values["view"] == "vp"
-        if not vp and self._values["log"] and np.any(finite > 0):
-            finite = finite[finite > 0]
-        lo, hi = (float(np.min(finite)), float(np.max(finite))) if vp else map(float, np.percentile(finite, [.01, 99.99]))
-        if hi <= lo:
-            pad = max(abs(lo) * .01, .005 if vp else 1e-12)
-            lo, hi = lo - pad, hi + pad
-        if vp:
-            lo, hi = max(-1., lo), min(1., hi)
-            if hi <= lo:
-                lo, hi = -1., 1.
-        keys = ("vpMin", "vpMax") if vp else ((side + "Min", side + "Max") if side else ("vmin", "vmax"))
-        candidates = [self._values[key] if self._fixed[key] else value for key, value in zip(keys, (lo, hi))]
-        if candidates[0] >= candidates[1]:
-            self._message("Auto color range conflicts with a fixed bound.")
-            return
-        for key, value in zip(keys, candidates):
-            self._values[key] = value
+        axes = self._maps if explicit and not self._plot_timer.isActive() else None
+        try:
+            limits = channel_auto_limits(self._derived, self._values, self._fixed, side, vp=vp,
+                                         log=self._values["log"] and not vp, axes=axes)
+        except ValueError as error:
+            if explicit:
+                self._message(str(error))
+            return False
+        changed = any(self._values[key] != value for key, value in limits.items())
+        self._values.update(limits)
+        return changed
 
     @Slot(str, "QVariant")
     def setParameter(self, key, value):
@@ -887,10 +867,21 @@ class CompareBridge(QObject):
             if key == "splitX" and not self._values["xmin"] < value < self._values["xmax"]:
                 self._message("Color split must be inside the X range.", error=True)
                 return
+            if (key in {"vmin", "vmax", "leftMin", "leftMax", "rightMin", "rightMax"}
+                    and self._values["log"] and value <= 0):
+                self._message("Log color limits must be positive.", error=True)
+                return
         else:
             value = str(value)
         if old == value:
             return
+        if key in {"log", "split", "view"}:
+            options = {**self._values, key: value}
+            if options["log"] and options["view"] != "vp":
+                active = ("leftMin", "leftMax", "rightMin", "rightMax") if options["split"] else ("vmin", "vmax")
+                if any(self._fixed[limit] and options[limit] <= 0 for limit in active):
+                    self._message("Log color scale requires positive fixed limits. Edit or unfix the active limit first.", error=True)
+                    return
         self._values[key] = value
         self._error = ""
         if key in {"inK", "inKp", "outK", "outKp", "angleTolerance", "rotationMapping", "powerTolerance"}:
@@ -916,7 +907,8 @@ class CompareBridge(QObject):
             if key == "preset" and value in _PRESETS:
                 self._visible = {channel: channel in _PRESETS[value] for channel in CHANNELS}
                 self._update_groups()
-            self._safe_refresh(auto_colors=key in {"view", "preset", "log", "autoBackground", "background"})
+            self._safe_refresh(auto_colors=key in {"view", "preset", "log", "autoBackground", "background"}
+                               or (key == "split" and not value and self._values["log"] and self._values["vmin"] <= 0))
             if key == "split" and value and self._derived:
                 self._auto_color("left")
                 self._auto_color("right")
@@ -973,9 +965,15 @@ class CompareBridge(QObject):
         elif action in {"auto-x", "auto-y", "auto-color", "auto-left", "auto-right"} and self._derived:
             if action in {"auto-x", "auto-y"}:
                 self._auto_axes(action[-1])
+                self._schedule_plot()
             else:
-                self._auto_color(action.split("-")[1] if action in {"auto-left", "auto-right"} else None)
-            self._schedule_plot()
+                from ui_qt.quick.heatmap_style import channel_auto_sides
+                split = self._values["split"] and self._values["view"] != "vp"
+                changed = False
+                for side in channel_auto_sides(action, split):
+                    changed |= self._auto_color(side, explicit=True)
+                if changed:
+                    self._update_plot_colors()
         elif action in {"previous-gate", "next-gate"} and self._derived:
             import numpy as np
             cube = next(iter(self._derived.values()))
@@ -1016,6 +1014,7 @@ class CompareBridge(QObject):
         signatures = tuple(item for item in self._signatures if item[0] in active_paths)
         folder = self._folder
         values, background = dict(self._values), self._background
+        y_axis = self._y_axis()
         params = self._params(next(iter(cubes.values())))
         def export():
             if signatures != _fingerprints(name for _, name in loaded_mapping):
@@ -1023,7 +1022,8 @@ class CompareBridge(QObject):
             return export_compare_panels(folder, cubes=cubes, source_files=sources, params=params,
                 scale_tag="log" if values["log"] else "linear", clip_outliers=values["clip"],
                 correction_background=background, export_clipped_data=values["exportClippedData"], export_vp=values["exportVP"] or values["view"] == "vp",
-                vp_vmin=values["vpMin"], vp_vmax=values["vpMax"], processed_name="Processed Data/Compare")
+                vp_vmin=values["vpMin"], vp_vmax=values["vpMax"], processed_name="Processed Data/Compare",
+                metadata_extra={"compare_y_axis": y_axis})
         self._sequence += 1
         sequence, context = self._sequence, self.maintenanceContext
         cleanup = self._maintenance_cleanup
@@ -1032,7 +1032,11 @@ class CompareBridge(QObject):
             result = run_export_with_maintenance(export, folder=folder, sources=tuple(sources.values()), workflow="cmp",
                 cleanup_verified=cleanup,
                 cancelled=lambda: self._closed or self._sequence != sequence)
-            return result, context
+            # Keep the displayed PNG/DAT receipt unchanged, but include each
+            # published sidecar in the report notification.
+            metadata = [str(path.with_suffix(".metadata.json")) for path in result.result
+                        if path.suffix == ".dat" and path.with_suffix(".metadata.json").is_file()]
+            return result, context, metadata
         self._busy = True
         self._message("Exporting Compare channels…")
         self._start(self._sequence, "export", maintained_export)

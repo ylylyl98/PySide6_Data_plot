@@ -8,7 +8,7 @@ from time import perf_counter
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from core.megasweep import display_axis_name
 from ui_qt.quick.megasweep_state import new_state, restore_export_resolution
-from ui_qt.quick.megasweep_plot import MegasweepPlotMixin
+from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
 _BACKGROUND_OPTIONS = (('custom', 'Custom'), ('p', 'P'), ('n', 'N'), ('bn', 'BN'))
@@ -61,6 +61,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
     logMessage = Signal(str)
     sourceDialogRequested = Signal(str, bool)
     operationCompleted = Signal(str, float)
+    exportCompleted = Signal(str, object)
     savedFigureCloseRequested = Signal()
     _completed = Signal(int, str, object, str, float)
     _movieProgress = Signal(object, float, str)
@@ -303,7 +304,6 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         if self._busy and self._operation == 'export':
             raise ValueError('Wait for the Megasweep export to finish.')
         recipe = record.snapshot
-        mode = recipe['mode']
         root = experiment_root(record.png_path)
 
         def source_file(value):
@@ -324,27 +324,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
 
         source = source_file(recipe['source_path'])
         backgrounds = [source_file(path) for path in recipe.get('background_paths', [])]
-        if mode not in self._states:
-            raise ValueError(f'Unknown Megasweep mode: {mode}')
-        state = new_state(mode)
-        values = state['values']
-        params = recipe['parameters']
-        values.update({k: deepcopy(params[k]) for k in values if k in params})
-        restore_export_resolution(values)
-        if mode == 'Reflection':
-            # Early exports recorded the actual energies without their later Auto flags.
-            for flag in ('auto_energy_window', 'auto_energy_target', 'auto_scale_windows'):
-                if flag not in params: values[flag] = False
-        role = values['background_role']
-        if role not in _BACKGROUND_ROLES:
-            raise ValueError(f'Unknown Megasweep background role: {role}')
-        groups = params.get('background_groups') or {}
-        state['background_groups'].update({key: list(groups.get(key, [])) for key in _BACKGROUND_ROLES})
-        state['background_groups'][role] = backgrounds
-        state.update(source=source, recent_source=source, source_root=str(root),
-                     experiment_root=str(root), picker_folder=str(Path(source).parent), backgrounds=backgrounds)
-        if backgrounds:
-            state['background_folders'][role] = str(Path(backgrounds[0]).parent)
+        mode, state = self._reopened_state(root, recipe, source, backgrounds)
 
         if self._saved_figure is None:
             self._save()
@@ -366,6 +346,49 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         if self._canvas:
             self._canvas.figure.clear(); self._canvas.draw_idle()
         self._queue(immediate=True, force=True)
+
+    def _reopened_state(self, root, recipe, source, backgrounds):
+        mode = recipe['mode']
+        if mode not in self._states:
+            raise ValueError(f'Unknown Megasweep mode: {mode}')
+        state = new_state(mode)
+        values = state['values']
+        params = recipe['parameters']
+        values.update({key: deepcopy(params[key]) for key in values if key in params})
+        restore_export_resolution(values)
+        if mode == 'Reflection':
+            # Early exports recorded the actual energies without their later Auto flags.
+            for flag in ('auto_energy_window', 'auto_energy_target', 'auto_scale_windows'):
+                if flag not in params: values[flag] = False
+        role = values['background_role']
+        if role not in _BACKGROUND_ROLES:
+            raise ValueError(f'Unknown Megasweep background role: {role}')
+        groups = params.get('background_groups') or {}
+        state['background_groups'].update({key: list(groups.get(key, [])) for key in _BACKGROUND_ROLES})
+        state['background_groups'][role] = backgrounds
+        state.update(source=source, recent_source=source, source_root=str(root),
+                     experiment_root=str(root), picker_folder=str(Path(source).parent), backgrounds=backgrounds)
+        if backgrounds:
+            state['background_folders'][role] = str(Path(backgrounds[0]).parent)
+        return mode, state
+
+    def open_report_figure(self, root, recipe):
+        if self._closed or (self._busy and self._operation == 'export'):
+            raise ValueError('Wait for the Megasweep export to finish.')
+        if self._saved_figure is not None:
+            raise ValueError('Close the PowerPoint figure editor before opening a report plot.')
+        try:
+            mode, state = self._reopened_state(root, recipe, recipe['source_path'], recipe['background_paths'])
+        except (TypeError, KeyError, AttributeError) as error:
+            raise ValueError('The original Megasweep settings are incomplete.') from error
+        self.invalidateBackgroundSelection()
+        self._states[mode] = state
+        self._mode, self._folder = mode, state['picker_folder']
+        self._dataset_cache = {key: value for key, value in self._dataset_cache.items() if key[1] != mode}
+        self._result = None
+        if self._canvas:
+            self._canvas.figure.clear(); self._canvas.draw_idle()
+        self._queue(immediate=True, force=True, save=False)
 
     def saved_figure_export_request(self):
         """Capture the displayed result on the UI thread for the slide export worker."""
@@ -403,9 +426,11 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             self._canvas.figure.clear(); self._canvas.draw_idle()
         self.snapshotChanged.emit()
 
-    def _queue(self, immediate=False, force=False, keep_reference=False):
+    def _queue(self, immediate=False, force=False, keep_reference=False, *, save=True):
         reopen = keep_reference and (self._reflection_visible or self._reopen_reference)
-        self._invalidate(); self._save()
+        self._invalidate()
+        if save:
+            self._save()
         self._reopen_reference = reopen
         if self._state['source']:
             self._status = 'Waiting to update Megasweep…'; self._error = ''
@@ -737,6 +762,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                         if len(measured): values['cut_value'] = float(measured.iloc[0])
             try:
                 result = analyze(data, values, backgrounds, cancelled=cancel.is_set); error = ''
+                if values['color_auto'] and result['kind'] in ('map', 'slice') and not cancel.is_set():
+                    # Calculate the initial scale on the analysis worker.
+                    auto_map_limits(result)
             except Exception as exc:
                 result = None; error = str(exc) or type(exc).__name__
             return (cache_key, data, values, result, error)
@@ -823,6 +851,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         else:
             self._result_sequence = sequence
             self._result_paths = [str(p) for p in (payload.values() if isinstance(payload, dict) else payload if isinstance(payload, (list, tuple)) else [payload])]
+            self.exportCompleted.emit(self._export_root, list(self._result_paths))
             self._message('Megasweep export complete.')
         self.operationCompleted.emit(kind, elapsed)
 
@@ -982,7 +1011,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             cached = self._cached_dataset(path, mode)
             if action in ('export', 'save'):
                 values = self._export_values()
-            directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(state.get('source_root') or Path(path).parent) / 'Processed Data' / 'Megasweep' / Path(path).stem)
+            self._export_root = str(state.get('source_root') or Path(path).parent)
+            directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(self._export_root) / 'Processed Data' / 'Megasweep' / Path(path).stem)
             def work(cancel):
                 from core.megasweep.workflow import export_result, export_batch, export_video
                 if action in ('export', 'save'): return export_result(result, directory, parameters=values)

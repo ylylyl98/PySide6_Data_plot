@@ -18,6 +18,15 @@ class ColorRecommendation:
     message: str
 
 
+def select_grid(z, row_mask, column_mask):
+    """Select the Cartesian product, returning a view for rectangular crops."""
+    rows, cols = np.flatnonzero(row_mask), np.flatnonzero(column_mask)
+    if (rows.size and cols.size and rows[-1] - rows[0] + 1 == rows.size
+            and cols[-1] - cols[0] + 1 == cols.size):
+        return z[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+    return z[np.ix_(rows, cols)]
+
+
 def _selection(cube, xlim, ylim):
     x = np.asarray(cube.energy, dtype=float).reshape(-1)
     y = np.asarray(cube.gate, dtype=float).reshape(-1)
@@ -29,13 +38,7 @@ def _selection(cube, xlim, ylim):
         lo, hi = sorted(map(float, xlim)); xm &= (x >= lo) & (x <= hi)
     if ylim is not None:
         lo, hi = sorted(map(float, ylim)); ym &= (y >= lo) & (y <= hi)
-    # Most measured views select contiguous rows and columns. Keep those
-    # slices read-only in the algorithms below instead of gathering a map.
-    rows, cols = np.flatnonzero(ym), np.flatnonzero(xm)
-    if (rows.size and cols.size and rows[-1] - rows[0] + 1 == rows.size
-            and cols[-1] - cols[0] + 1 == cols.size):
-        return x[xm], y[ym], z[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
-    return x[xm], y[ym], z[np.ix_(rows, cols)]
+    return x[xm], y[ym], select_grid(z, ym, xm)
 
 
 def _quiet_statistics(z):
@@ -91,9 +94,9 @@ def _guard_weak_bounds(finite, low, high, strength):
     return guarded_low, guarded_high, adjusted
 
 
-def overall_limits(finite, *, log_scale=False):
+def overall_limits(finite, *, log_scale=False, overwrite_input=False):
     """Overall percentile limits for an already filtered, nonempty sample."""
-    low, high = np.percentile(finite, [1, 99])
+    low, high = np.percentile(finite, [1, 99], overwrite_input=overwrite_input)
     return _ordered_limits(low, high, log_scale)
 
 
@@ -139,7 +142,7 @@ def recommend_color_bounds(cube, *, xlim=None, ylim=None, mode='overall', streng
         if adjusted:
             message += ' Background coverage protected; range capped at Overall.'
     else:
-        low, high = overall_limits(finite, log_scale=log_scale)
+        low, high = overall_limits(finite, log_scale=log_scale, overwrite_input=True)
         message = ('Positive-data percentile scale; weak linear contrast is unavailable on a log scale.'
                    if log_scale and mode == 'weak' else 'Overall 1st–99th percentile scale.')
     fraction = float(np.mean((finite < low) | (finite > high)))

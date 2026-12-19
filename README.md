@@ -71,6 +71,11 @@ See [troubleshooting](docs/en/troubleshooting.md) if checking or downloading fai
 | [Megasweep](docs/en/megasweep.md) | Analyze dual-axis PL/Reflection and scalar transport sweeps, spectral slices and movies | Maps, cuts, CSV/PNG packages and MP4 |
 | Peak Analysis | Detect, fit and inspect spectral branches in a separate workspace | Fits, diagnostics and saved analysis results |
 | Slides | Find exported PNGs and arrange them in PowerPoint | Editable layouts and captions with embedded figures |
+| Report | Link an experiment to a report folder once and keep working in the analysis pages | Offline HTML grouped by measurement or date, device maps, editable layouts and per-plot history |
+
+On Windows, DPTK can keep linked reports updated in the background after you
+close the app. On another PC, open the synced HTML alongside its `.assets`
+folder. See [Generate a report](docs/en/user-guide.md#generate-a-report-from-the-analysis-pages).
 
 Input requirements differ by workflow. See the [user guide](docs/en/user-guide.md)
 and [data reference](docs/en/data-and-exports.md) before interpreting a new file type.

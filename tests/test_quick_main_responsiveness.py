@@ -160,6 +160,41 @@ def isolated():
             replacement=b._maps[0][0]._dptk_quick_render[0].primary
             np.testing.assert_allclose(replacement.to_rgba(replacement.get_array()),expected)
 
+        def test_single_drr_title_uses_map_width_and_reflows_on_resize(self):
+            b = self.bridge
+            self.assertIsNotNone(b._maps[0][0]._dptk_quick_render[0].primary.colorbar)
+            filename = "YZ301_pan1_9T_3.6KREF_700nmc_0.4sx10_RotIn100deg_TG+BG=0_session003_repeat02_END.csv"
+            raw = replace(self.drr(), title=filename)
+            second = replace(raw, title=filename + " (d2(DR/R)/dE2)", cbar_label="d2(DR/R)/dE2")
+            b._drr_products = replace(b._drr_products, source=raw, raw=raw, second=second)
+            b.set_cube(raw)
+            self.idle()
+            self.assertTrue(b._drr_display.setChoice("regionCount", 2))
+            for view, cube in (("raw", raw), ("second", second)):
+                b.setParameter("drrView", view)
+                b.setParameter("spectrumVisible", view == "raw")
+                self.idle()
+                axis = b._maps[0][0]
+                render = axis._dptk_quick_render[0]
+                self.assertEqual(len(render.images), 3)
+                self.assertEqual(len(b.colorRangeController.snapshot["groups"]), 3)
+                for width, ratio in ((870, 1.), (520, 1.25), (260, 1.), (870, 1.)):
+                    b._canvas.set_logical_size(width, 620, ratio)
+                    self.idle()
+                    title = axis.get_title()
+                    if width == 260:
+                        self.assertIn("…", title)
+                        self.assertTrue(title.startswith("YZ301") and title.endswith(cube.title[-6:]))
+                    else:
+                        self.assertEqual(title.replace("\n", ""), cube.title)
+                        self.assertEqual(title.count("\n"), int(width == 520))
+                    bounds = axis.title.get_window_extent(b._canvas.get_renderer())
+                    self.assertGreaterEqual(bounds.x0, axis.bbox.x0 - 1)
+                    self.assertLessEqual(bounds.x1, axis.bbox.x1 + 1)
+                    self.assertGreater(bounds.y0, axis.bbox.y1)
+                    self.assertLessEqual(bounds.y1, axis.figure.bbox.y1)
+                self.assertTrue(all(mesh.colorbar is None for mesh in render.images))
+
         def test_pending_new_data_cannot_be_suppressed_by_color_edit(self):
             b=self.bridge;old=b._maps[0][0]
             other=DataCube(self.energy,self.gate,self.z*2,"Gate (V)","New data","PL")
@@ -173,7 +208,7 @@ def isolated():
             b = self.bridge
             axes = tuple(b._canvas.figure.axes)
             render = b._maps[0][0]._dptk_quick_render[0]
-            mesh, bar = render.primary, render.primary.colorbar
+            mesh = render.primary
             b._spectra[0][0].set_ylim(-99., -98.)
             b._maps[0][0].set_xlim(1.75, 1.85)
             raw = replace(previous, Z=previous.Z * 3 + .2, title="Another measurement")
@@ -182,9 +217,9 @@ def isolated():
             self.idle()
             self.assertEqual(tuple(b._canvas.figure.axes), axes)
             self.assertIs(b._maps[0][0]._dptk_quick_render[0].primary, mesh)
-            self.assertIs(mesh.colorbar, bar)
+            self.assertIsNone(mesh.colorbar)
             np.testing.assert_array_equal(mesh.get_array(), raw.Z)
-            self.assertEqual(render.colorbar_host._dptk_header_title, raw.title)
+            self.assertEqual(b._maps[0][0].get_title(), raw.title)
             self.assertTrue(b._spectra[0][0].get_autoscaley_on())
             self.assertEqual(b._maps[0][0].get_xlim(), b._drr_display.heatmap_params(raw).xlim)
             gate, spectrum = nearest_gate_spectrum(raw, b._values["gate"])

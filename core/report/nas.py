@@ -1,0 +1,205 @@
+"""Publish a verified, read-only report for a locally enrolled NAS destination."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import stat
+
+from .library import locked, read_configuration
+from .project import Report, encode, read_json, write
+from .render import render_html
+
+
+def report_id(config_path, device):
+    matches = [rid for rid, info in read_configuration(config_path).get("reports", {}).items()
+               if info["device"].casefold() == device.casefold()]
+    if len(matches) != 1:
+        raise ValueError("Choose one uniquely linked device for NAS publishing.")
+    return matches[0]
+
+
+def _check_source(report, rid):
+    if report.id != rid or not re.fullmatch("[a-f0-9]{32}", rid):
+        raise ValueError("The local report identity changed.")
+    if report.data.get("sample_id", report.device) != report.device:
+        raise ValueError("Confirm the sample before publishing to NAS.")
+    if conflict := report.conflict_message():
+        raise ValueError(conflict)
+    if (report._previous is None or report.catalog.read_bytes() != report._previous
+            or sha256(report.layout_path.read_bytes()).hexdigest() != report.data.get("layout_sha256")
+            or sha256(report.html.read_bytes()).hexdigest() != report.data.get("html_sha256")):
+        raise ValueError("Wait for a complete local report, including its layout and HTML.")
+
+
+def _destination(directory, report, info):
+    # Pin the resolved share, including the server/share behind a mapped drive.
+    # The destination only comes from local settings, never a synced catalog.
+    target = Path(directory)
+    if (not target.is_absolute() or target.name != report.device or target.resolve() != target
+            or target.is_relative_to(report.folder) or report.folder.is_relative_to(target)
+            or target.is_relative_to(Path(info["root"]).resolve())):
+        raise ValueError("Use a separate NAS directory named after the device.")
+    return target
+
+
+def configure(config_path, rid, directory):
+    """Opt in on one PC, or disconnect without deleting any published images."""
+    target = None if directory is None else Path(directory).resolve()
+    with locked(config_path):
+        cfg = read_configuration(config_path)
+        info = cfg["reports"][rid]
+        if target is None:
+            info.pop("nas", None)
+        else:
+            report = Report(info["output"], info["device"])
+            _check_source(report, rid)
+            _destination(target, report, info)
+            info["nas"] = dict(directory=str(target))
+        write(config_path, encode(cfg))
+
+
+def _images(model):
+    refs = {v[k] for f in model["figures"] for v in f["versions"]
+            for k in ("src", "full_src") if k in v}
+    if model.get("map"):
+        refs.add(model["map"])
+    if any(not isinstance(p, str) or not re.fullmatch(r"images/[0-9a-f]{64}\.png", p) for p in refs):
+        raise ValueError("Only content-addressed report PNGs can be published.")
+    return refs
+
+
+def _stamp(info):
+    if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000):
+        raise ValueError("Unexpected link in the NAS image directory.")
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _validate(data, expected):
+    if not data.startswith(b"\x89PNG\r\n\x1a\n") or sha256(data).hexdigest() != expected:
+        raise ValueError("An image differs from its report digest. The NAS index was not advanced.")
+
+
+def _remote_index(path, model):
+    if path.is_symlink():
+        raise ValueError("Unexpected link at the NAS report index.")
+    try:
+        previous = read_json(path)
+    except FileNotFoundError:
+        return None
+    if any(previous.get(k) != model[k] for k in ("format", "schema", "device", "report_id")):
+        raise ValueError("The NAS folder already contains a different report.")
+    revision = previous.get("revision")
+    if type(revision) is not int or revision > model["revision"] or (
+            revision == model["revision"] and previous != model):
+        raise ValueError("NAS contains a newer or conflicting revision. Check the linked report.")
+    return previous
+
+
+def _publish(report, destination, model, cache_path, check, *, background):
+    index = destination / "report.json"
+    previous = _remote_index(index, model)
+    page = destination / "index.html"
+    mark = f'<!-- DPTK read-only {report.id} -->'.encode("ascii")
+    if page.is_symlink():
+        raise ValueError("Unexpected link at the NAS report page.")
+    try:
+        prior_page = page.read_bytes()
+        if not prior_page.endswith(mark):
+            raise ValueError("An unrelated page already exists at the NAS destination.")
+    except FileNotFoundError:
+        prior_page = None
+    rendered = render_html(model, relative_images=True).encode("utf-8") + mark
+    images = destination / "images"
+    if images.resolve() != images:
+        raise ValueError("The NAS image directory must stay inside the enrolled folder.")
+    images.mkdir(exist_ok=True)
+    refs = _images(model)
+    # One directory listing obtains timestamps and sizes on Windows SMB. Only
+    # skip bytes we previously checked on this PC at this exact destination.
+    try:
+        cache = read_json(cache_path)
+    except (OSError, ValueError):
+        cache = {}
+    verified = cache.get("images") if cache.get("directory") == str(destination) else None
+    if not isinstance(verified, dict):
+        verified = {}
+    with os.scandir(images) as files:
+        existing = {entry.name: _stamp(entry.stat(follow_symlinks=False))
+                    for entry in files if "images/" + entry.name in refs}
+
+    def transfer(src):
+        path = destination / src
+        stamp = existing.get(path.name)
+        if stamp is not None and verified.get(path.name) == stamp:
+            return path.name, stamp, 0
+        check()
+        copied = 0
+        if stamp is None:
+            data = report.image(src).read_bytes()
+            _validate(data, path.stem)
+            check()
+            write(path, data, create=True)
+            copied = len(data)
+        _validate(path.read_bytes(), path.stem)
+        return path.name, _stamp(path.lstat()), copied
+
+    # A watcher already has a dedicated daemon thread. An executor would wait
+    # for a blocked network path on exit. Parallelize only explicit imports.
+    if background:
+        results = [transfer(src) for src in sorted(refs)]
+    else:
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="dptk-nas-image") as pool:
+            results = list(pool.map(transfer, sorted(refs)))
+    state = dict(directory=str(destination), images={name: stamp for name, stamp, _ in results})
+    if state != cache:
+        write(cache_path, encode(state))
+    check(final=True)
+    if previous != model:
+        write(index, encode(model), create=previous is None)
+    if rendered != prior_page:
+        write(page, rendered, create=prior_page is None)
+    return dict(device=model["device"], revision=model["revision"], images=len(refs),
+                copied=sum(size > 0 for _, _, size in results),
+                bytes=sum(size for _, _, size in results), updated=previous != model or rendered != prior_page)
+
+
+def sync_report(config_path, rid, *, alive=None):
+    """Send images first and atomically advance report.json after validation.
+
+    No network transfer runs under the application's report writer lock.
+    """
+    from .public import public_report
+
+    signature = config_path.stat()
+    cfg = read_configuration(config_path)
+    info = cfg["reports"][rid]
+    nas = info.get("nas")
+    if not isinstance(nas, dict) or not isinstance(nas.get("directory"), str):
+        raise ValueError("This report is not enrolled for NAS publishing.")
+    report = Report(info["output"], info["device"])
+    _check_source(report, rid)
+    model = public_report(report)
+    destination = _destination(nas["directory"], report, info)
+    cache = config_path.with_name(f"nas-verified-{rid}.json")
+
+    def check(*, final=False):
+        if alive is not None and not alive():
+            raise RuntimeError("NAS publishing session stopped.")
+        if final or config_path.stat() != signature:
+            current = read_configuration(config_path).get("reports", {}).get(rid)
+            if current != info:
+                raise ValueError("The NAS publication settings changed.")
+        if final:
+            _check_source(report, rid)
+
+    check()
+    destination.mkdir(parents=True, exist_ok=True)
+    guard = destination / ".publish.writer.lock"
+    if guard.is_symlink():
+        raise ValueError("Unexpected link at the publication lock.")
+    with locked(destination / ".publish"):
+        check(final=True)
+        return _publish(report, destination, model, cache, check, background=alive is not None)

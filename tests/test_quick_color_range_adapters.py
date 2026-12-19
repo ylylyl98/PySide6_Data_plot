@@ -51,6 +51,74 @@ class ColorRangeAdapterTests(unittest.TestCase):
         b._compact = True
         self.assertEqual(adapter.describe()['groups'], [])
 
+    def _mcd_auto_fixture(self, z):
+        from functools import partial
+        from matplotlib.figure import Figure
+        from core.loader import DataCube
+        from ui_qt.quick.color_range_controller import ColorRangeController
+        from ui_qt.quick.mcd_bridge import McdBridge
+
+        xlim, ylim = (1., 3.), (-1., 1.)
+        cube = DataCube(np.array([1., 2., 3.]), np.array([-1., 0., 1.]), np.array(z, dtype=float),
+                        'B field', 'MCD color test', 'MCD')
+        axis = Figure().add_subplot()
+        axis.set_xlim(xlim)
+        axis.set_ylim(ylim)
+        mesh = axis.pcolormesh(cube.energy, cube.gate, cube.Z, vmin=-1., vmax=1.)
+        values = dict(map='Combo', panel='map', xmin=xlim[0], xmax=xlim[1], ymin=ylim[0], ymax=ylim[1],
+                      vmin=-1., vmax=1., fixX=False, fixY=False, fixColors=False, centerZero=False)
+
+        def recolor():
+            mesh.set_clim(values['vmin'], values['vmax'])
+            return True
+
+        result = SimpleNamespace(cube=lambda name: cube)
+        bridge = SimpleNamespace(_closed=False, _exporting=False, _compact=False, _current=lambda: True,
+                                 _products=SimpleNamespace(result=result), _values=values, _axes={'map': axis},
+                                 _heatmap_cube=cube, _heatmap_params=SimpleNamespace(xlim=xlim, ylim=ylim),
+                                 _recolor_map=recolor, _publish=lambda: None, _canvas=None)
+        bridge._visible_color_limits = partial(McdBridge._visible_color_limits, bridge)
+        bridge._auto_ranges = partial(McdBridge._auto_ranges, bridge)
+        return bridge, ColorRangeController(McdColorAdapter(bridge)), axis, mesh
+
+    def test_mcd_auto_colors_follow_visible_energy_and_field(self):
+        bridge, controller, axis, mesh = self._mcd_auto_fixture([[100, 3, 4], [100, 6, 7], [100, 100, 100]])
+        axis.set_xlim(3.1, 1.9)
+        axis.set_ylim(-1.1, .1)
+        controller.autoRange('map')
+        expected = np.percentile([3, 4, 6, 7], [.01, 99.99])
+        self.assertEqual(controller.snapshot['error'], '')
+        np.testing.assert_allclose(mesh.get_clim(), expected)
+        np.testing.assert_allclose(axis.get_xlim(), (3.1, 1.9))
+        np.testing.assert_allclose(axis.get_ylim(), (-1.1, .1))
+
+        # An axis edit queued before redraw supersedes the displayed viewport.
+        bridge._values['xmax'] = 1.5
+        controller.autoRange('map')
+        self.assertEqual(mesh.get_clim(), (99., 101.))
+
+    def test_mcd_auto_colors_handle_constant_empty_and_fixed_maps(self):
+        bridge, controller, axis, mesh = self._mcd_auto_fixture(np.zeros((3, 3)))
+        bridge._auto_ranges()
+        self.assertLess(bridge._values['vmin'], 0.)
+        self.assertGreater(bridge._values['vmax'], 0.)
+        controller.autoRange('map')
+        low, high = mesh.get_clim()
+        self.assertEqual(controller.snapshot['error'], '')
+        self.assertLess(low, 0.)
+        self.assertGreater(high, 0.)
+
+        axis.set_xlim(10., 11.)
+        controller.autoRange('map')
+        self.assertIn('no finite', controller.snapshot['error'])
+        self.assertEqual(mesh.get_clim(), (low, high))
+
+        bridge._values['fixColors'] = True
+        axis.set_xlim(1., 3.)
+        controller.autoRange('map')
+        self.assertIn('fixed', controller.snapshot['error'])
+        self.assertEqual(mesh.get_clim(), (low, high))
+
 
 if __name__ == '__main__':
     unittest.main()

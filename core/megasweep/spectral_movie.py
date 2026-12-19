@@ -17,7 +17,8 @@ import time
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-from .megasweep_analysis import plot_line_cut_spectrogram, spectral_slice_title, spectral_title_precision
+from core.display_recommendations import select_grid
+from .megasweep_analysis import display_extrema, plot_line_cut_spectrogram, spectral_slice_title, spectral_title_precision
 from .spectral_cache import SpectralSliceCache
 
 _render_lock = threading.RLock()
@@ -117,7 +118,7 @@ def _limits(spec, fallback):
     return low, high
 
 
-def _visible_signal(cut, xlim, ylim):
+def _visible_grid(cut, xlim, ylim):
     energy, axis = np.asarray(cut['energy']), np.asarray(cut['axis_values'])
     def visible_cells(centers, limits):
         # Match pcolormesh(shading='auto'): a visible cell can intersect a
@@ -129,8 +130,7 @@ def _visible_signal(cut, xlim, ylim):
                 (np.minimum(edges[:-1], edges[1:]) < limits[1]))
     mask_x = visible_cells(energy, xlim)
     mask_y = visible_cells(axis, ylim)
-    signal = np.asarray(cut['spectra'])[np.ix_(mask_y, mask_x)]
-    return signal[np.isfinite(signal)]
+    return select_grid(np.asarray(cut['spectra']), mask_y, mask_x)
 
 
 def _signal_limits(low, high, derivative=False):
@@ -156,13 +156,17 @@ def resolve_sequence_view(cut_factory, values, ranges=None, color_mode='global',
     manual = {axis: (_limits(ranges[axis], (0, 1)) if axis in ranges and
                      not ranges[axis].get('auto', True) else None) for axis in ('x', 'y')}
     statistics = {} if statistics is None else statistics
+    # Only global colors need extrema from every frame before playback.
+    # Manual and per-frame modes still skip empty views, but the latter
+    # computes limits only for the frames that are actually rendered.
+    shared_colors = color_mode == 'global'
     visible_values, skipped = [], []
     xmin, xmax, ymin, ymax = math.inf, -math.inf, math.inf, -math.inf
     low, high = math.inf, -math.inf
     derivative, representative, structural_count = False, None, 0
     for index, value in enumerate(values):
         _check_cancel(cancel)
-        key = (float(value), manual['x'], manual['y'])
+        key = (float(value), manual['x'], manual['y'], shared_colors)
         stats = statistics.get(key)
         if stats is None:
             cut = cut_factory(value)
@@ -174,13 +178,15 @@ def resolve_sequence_view(cut_factory, values, ranges=None, color_mode='global',
                     raise ValueError('Slice axes must contain finite coordinates.')
                 bounds_x = (float(energy.min()), float(energy.max()))
                 bounds_y = (float(axis.min()), float(axis.max()))
-                finite = _visible_signal(cut, manual['x'] or bounds_x, manual['y'] or bounds_y)
-                stats = dict(x=bounds_x, y=bounds_y,
-                             low=float(finite.min()) if finite.size else None,
-                             high=float(finite.max()) if finite.size else None,
+                grid = _visible_grid(cut, manual['x'] or bounds_x, manual['y'] or bounds_y)
+                valid = np.isfinite(grid)
+                stats = dict(x=bounds_x, y=bounds_y, visible=bool(valid.any()),
                              derivative=cut.get('processing') == 'second_derivative',
                              title={name: cut[name] for name in ('cut_type', 'c_value_used', 'fixed_axis_label')
                                     if name in cut})
+                if shared_colors and stats['visible']:
+                    finite = grid.ravel() if valid.all() else grid[valid]
+                    stats['low'], stats['high'] = display_extrema(finite)
             statistics[key] = stats
         if 'reason' in stats:
             skipped.append(dict(value=float(value), reason=stats['reason']))
@@ -191,11 +197,12 @@ def resolve_sequence_view(cut_factory, values, ranges=None, color_mode='global',
             derivative |= stats['derivative']
             if representative is None:
                 representative = stats['title']
-            if stats['low'] is None:
+            if not stats['visible']:
                 skipped.append(dict(value=float(value), reason='No finite signal inside the display range.'))
             else:
                 visible_values.append(float(value))
-                low, high = min(low, stats['low']), max(high, stats['high'])
+                if shared_colors:
+                    low, high = min(low, stats['low']), max(high, stats['high'])
         if progress:
             progress(index + 1, len(values), 'Finding shared coordinate ranges and color limits')
     if not structural_count:
@@ -297,8 +304,10 @@ class MovieFrameRenderer:
         cmap = 'RdBu_r' if derivative or 'RC' in label else 'jet'
         clim = view['clim']
         if clim is None:
-            finite = _visible_signal(cut, view['xlim'], view['ylim'])
-            clim = _signal_limits(float(finite.min()), float(finite.max()), derivative)
+            grid = _visible_grid(cut, view['xlim'], view['ylim'])
+            valid = np.isfinite(grid)
+            finite = grid.ravel() if valid.all() else grid[valid]
+            clim = _signal_limits(*display_extrema(finite), derivative=derivative)
         title = _slice_title(cut, precision=view.get('title_precision', 6))
         layout = (options.width, options.height, tuple(view['xlim']), tuple(view['ylim']),
                   view.get('title_reference', title), cut.get('axis_label'), label, cmap, tuple(clim))

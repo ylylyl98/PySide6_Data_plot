@@ -73,7 +73,7 @@ processed-result storage.
 | DRR | `Processed Data/DRR/` | averaged or derivative DAT, metadata, PNG |
 | Compare | `Processed Data/Compare/` | channel DAT/PNG/metadata and VP results |
 | MCD | `Processed Data/MCD/<analysis package>/` | map DAT/PNG/metadata, MCD(B) CSV/PNG, diagnostics, settings |
-| MCD Peak Shift | `Processed Data/MCD Peak Shift/<source>_PeakShift/` | stable analysis CSV and metadata sidecar |
+| MCD Peak Shift | `Processed Data/MCD Peak Shift/<source>_PeakShift/` | result PNG, analysis CSV and metadata sidecar |
 | SHG | `Processed Data/SHG/<analysis package>/` | Cartesian and polar PNGs, `shg.xlsx` with angular results and all-angle spectra, `analysis_settings.json` |
 | Power Dependence | `Processed Data/Power Dependence/<package>/` | KK/KKp/VP DAT, PNG, metadata |
 
@@ -83,7 +83,7 @@ uses `<source>_PeakShift/`. Its filenames identify channel, peak location,
 sweep direction, tracking method, spectrum source, result type and a short
 identity hash. Peak locations are rounded to six decimal places in eV; local
 fits use the locator rather than the fitted model center. The same identity
-updates the existing CSV/metadata pair; different centers, methods or result
+updates the existing PNG, CSV and settings. Different centers, methods or result
 types coexist. Timestamps remain in metadata. Old timestamp-named exports and
 their history entries are retained. Custom roots follow the same convention:
 a selected `MCD Peak Shift` directory is used directly, `Processed Data` gains
@@ -205,7 +205,7 @@ fields record details such as DRR backgrounds, MCD windows, SHG fits, or Power
 pairing and alignment.
 
 MCD replaces results for the same source and center set; native Peak Shift
-updates the same analysis identity after staging the new CSV and metadata,
+updates the same analysis identity after staging the PNG, CSV and metadata,
 with rollback on a failed publication. Simple result stems
 use collision-safe suffixes such as `_01`; SHG and Power analyses
 use collision-safe package directories. Associated DAT, PNG, and JSON files
@@ -252,9 +252,10 @@ calling those helpers directly is separate from the normal GUI workflow.
 
 Heatmap PNGs default to `8.0 × 6.2 in @ 150 DPI` (`1200 × 930 px`), independently
 of the window size. In the native PL/DRR toolbar, **PNG 1.0× / Wide PNG** and the
-width multiplier sit beside **Save PNG + DAT**. A fresh settings profile starts
-at **PNG 1.0×**. The selected mode and multiplier are shared export preferences,
-retained across measurements, group changes, PL/DRR tabs, and application restarts.
+width multiplier sit beside **Save PNG + DAT**. Each session starts at
+**PNG 1.0×**. Choose **Wide PNG** to enable wider exports for this session.
+The choice stays active across measurements, group changes and PL/DRR tabs.
+DPTK remembers the multiplier when you restart.
 The multiplier defaults to **2.00×** and accepts **1.00×–3.00×**. At **1.50×** the
 image is `1800 × 930 px`; at **2.00×** it is `2400 × 930 px`.
 
@@ -276,8 +277,10 @@ display stays on D2E and each DAT retains its complete numerical grid.
 The original-width PNG keeps its normal filename. Wide PNGs append a multiplier
 such as `_2.0x.png`. Other multipliers, including 1.50×, also retain the 1.0×
 image. DRR repeat saves reuse matching images and repair missing selected widths
-without duplicating DAT files. PL saves create a new collision-safe result stem
-and DAT for each export. The legacy Widgets DRR toolbar's PNG-only save follows
+without duplicating DAT files. PL saves normally create a new collision-safe result stem
+and DAT for each export. With automatic reports enabled, repeating the last identical
+PL save on the same loaded cube reuses the verified PNGs, DAT and metadata. Reloading
+the measurement clears this cache. The legacy Widgets DRR toolbar's PNG-only save follows
 the same width rule using one frozen figure. The native shell provides
 **Save PNG + DAT**, without that legacy PNG-only toolbar action.
 

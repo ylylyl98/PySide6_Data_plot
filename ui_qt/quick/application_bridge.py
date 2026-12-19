@@ -19,6 +19,7 @@ from time import perf_counter
 
 from PySide6.QtCore import QObject, Property, QSettings, QTimer, QUrl, Qt, Signal, Slot
 
+from core.drr_d2e_settings import DEFAULT_SIGMA_MEV
 from ui_qt.feature_registry import QUICK_FEATURES as FEATURES
 from ui_qt.quick.peak_application import PeakApplicationMixin
 from ui_qt.quick.maintenance_application import MaintenanceApplicationMixin
@@ -59,6 +60,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
     pptActivateRequested = Signal()
     pptBindingRequested = Signal()
     deckCraftBindingRequested = Signal()
+    reportFolderRequested = Signal(str, str)
 
     def __init__(self, *, settings: QSettings, deckcraft_role=None, parent=None):
         super().__init__(parent)
@@ -102,8 +104,10 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         self._bn_payload = None
         self._drr_processing = dict(backgroundMode="self-last", backgroundFrame="last",
             drrView="raw", rawDerivative="none", secondDerivative="energy",
+            d2eAuto=True, d2eMode=None, gaussianSigma=DEFAULT_SIGMA_MEV,
             sgWindow=21, sgPolyorder=2, sgYWindow=5)
         self._slides_bridge = None
+        self._report_bridge = None
         self._drr_analysis_launcher = None
         self._update_bridge = None
         self._slides_controls_restore = None
@@ -176,7 +180,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         feature = next(item for item in FEATURES if item.key == self._workflow)
         available = self._workflow in {"pl", "drr"}
         state = dict(title=feature.description, workspaceTitle=feature.description, workflow=self._workflow,
-                    exportLabel={"shg": "Save plots + XLSX", "mcd": "Save MCD package", "mcd_peak_shift": "Save peak CSV + metadata"}.get(self._workflow, "Save PNG + DAT"),
+                    exportLabel={"shg": "Save plots + XLSX", "mcd": "Save MCD package", "mcd_peak_shift": "Save PNG + CSV"}.get(self._workflow, "Save PNG + DAT"),
                     pngExportSupported=available, pngLayout=self._pl_values["pngLayout"], pngWidth=self._pl_values["pngWidth"],
                     sourcePath=self._folder, recentFolders=list(self._recent_folders), status=self._status, busy=self._busy,
                     sourceFolderUrl=QUrl.fromLocalFile(self._folder).toString() if self._folder else "",
@@ -203,7 +207,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                         "Measurements selected. Choose a background to calculate and display DRR.")
                         if self._workflow == "drr" and self._drr_background_required else
                         "" if self._cube is not None else f"Select {feature.label} measurement files to display the heatmap and spectrum.")
-                    if available else "" if self._workflow in {"slides", "tools"} else f"{feature.label} is not available in this development preview yet.",
+                    if available else "" if self._workflow in {"slides", "report", "tools"} else f"{feature.label} is not available in this development preview yet.",
                     inspectionVisible=available and self._cube is not None,
                     spectrumVisible=self._values["spectrumVisible"],
                     heatmapFraction=self._values["heatmapFraction"], dividerY=self._divider_y(),
@@ -243,6 +247,12 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         state.update(self._peak_snapshot(child_state), **self._maintenance_snapshot(), appearance=self._appearance.mode,
             drrAnalysisBusy=self._drr_analysis_launcher is not None and self._drr_analysis_launcher.busy,
             canAddDrrAnalysis=self._workflow == "drr" and self._drr_products is not None and not self._busy)
+        if self._workflow not in {"slides", "tools", "report"}:
+            # Megasweep can browse a subdirectory of the experiment. The
+            # export receipt and report link must use the same root.
+            state["reportRoot"] = (child_state or {}).get("experimentRoot") or state["sourcePath"]
+            link = self._report_bridge.target(state["reportRoot"]) if self._report_bridge else None
+            state.update(reportAvailable=True, reportLinked=bool(link), reportDevice=link["device"] if link else "")
         update_state = self._update_bridge.snapshot if self._update_bridge is not None else {}
         state.update(autoUpdateCheck=update_state.get("automaticChecksEnabled",
             str(self.settings.value("updates/check_automatically", True)).lower() in {"true", "1", "yes", "on"}),
@@ -271,7 +281,74 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
 
     @Property(QObject, notify=workflowBridgeChanged)
     def workflowBridge(self):
+        if self._workflow == "report":
+            return self._report_bridge
         return self._slides_bridge if self._workflow == "slides" else self._workflow_bridges.get(self._workflow, self)
+
+    def _reports(self):
+        if self._report_bridge is None:
+            from ui_qt.quick.report_bridge import ReportBridge
+            from ui_qt.quick.report_links import configuration_path
+            path = self._report_links.path if self._report_links is not None else configuration_path()
+            self._report_bridge = ReportBridge(self, path)
+            self._report_bridge.snapshotChanged.connect(self._publish)
+        return self._report_bridge
+
+    def _report_auto_enabled(self, folder):
+        if self._report_bridge is None and self._report_links is None:
+            return False
+        return self._reports().auto_enabled(folder)
+
+    def _request_report_folder(self, root):
+        start = self.settings.value("report/last_parent", "") or root
+        self.reportFolderRequested.emit(str(root), QUrl.fromLocalFile(str(start)).toString())
+
+    @Slot()
+    def chooseReportFolder(self):
+        root = self.snapshot.get("reportRoot")
+        if root and self._workflow not in {"slides", "report", "tools"}:
+            self._request_report_folder(root)
+
+    @Slot(str, QUrl)
+    def linkReportFolder(self, root, url):
+        if self._closed or not url.isLocalFile() or not root:
+            return
+        output = Path(url.toLocalFile())
+        self.settings.setValue("report/last_parent", str(output.parent))
+        self._reports().act("link", {"root": root, "output": str(output)})
+
+    @Slot()
+    def openCurrentReport(self):
+        from PySide6.QtGui import QDesktopServices
+        from ui_qt.quick.report_bridge import report_html
+        info = self._reports().target(self.snapshot.get("reportRoot"))
+        if not info:
+            self.chooseReportFolder()
+            return
+        try:
+            path = report_html(info)
+            if path.is_file() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                return
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._child_log("report", str(exc))
+        self._message("Report unavailable. Check that the folder has finished syncing.")
+
+    def _report_outputs(self, workflow, folder, paths):
+        if not self._closed and self._report_bridge is not None:
+            self._report_bridge.outputs(folder, workflow, paths)
+
+    @Property(QObject, constant=True)
+    def reportBackground(self):
+        if not hasattr(self, "_report_background"):
+            from ui_qt.quick.report_background import ReportBackground
+            self._report_background = ReportBackground(
+                allowed=self.settings.format() != QSettings.Format.IniFormat, status=self._message, parent=self)
+        return self._report_background
+
+    @Slot(bool)
+    def setReportBackgroundEnabled(self, enabled):
+        if not self._closed:
+            self.reportBackground.setEnabled(enabled)
 
     @Property(QObject, notify=workflowBridgeChanged)
     def drrDisplayBridge(self):
@@ -299,14 +376,18 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         self._ensure_update_bridge().scheduleAutomaticCheck()
         self._ppt_start()
         self._deckcraft_start()
-        if self._report_links is None:
-            from ui_qt.quick.report_links import ReportLinks, configuration_path
-            path = configuration_path()
-            if path.is_file():
+        from ui_qt.quick.report_links import ReportLinks, configuration_path
+        path = self._report_links.path if self._report_links is not None else configuration_path()
+        if path.is_file():
+            reports = self._reports()
+            if self._report_links is None:
                 try:
                     self._report_links = ReportLinks(self, path)
                 except (OSError, ValueError) as exc:
-                    self._message(f"HTML report links unavailable: {exc}")
+                    self._child_log("report", f"HTML report links unavailable: {exc}")
+            # A listener is optional. A busy port must not prevent local catch-up.
+            if not self.reportBackground.start():
+                reports.startup()
 
     @Slot(QUrl)
     def openInDeckCraft(self, value):
@@ -695,7 +776,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
 
     @Property(QUrl, notify=workspaceUrlChanged)
     def workspaceUrl(self):
-        name = {"slides": "Presentation.qml", "tools": "ToolsWorkspace.qml", "cmp": "CompareWorkspace.qml", "shg": "ShgWorkspace.qml",
+        name = {"slides": "Presentation.qml", "report": "ReportWorkspace.qml",
+                "tools": "ToolsWorkspace.qml", "cmp": "CompareWorkspace.qml", "shg": "ShgWorkspace.qml",
                 "mcd": "McdWorkspace.qml", "mcd_peak_shift": "McdPeakWorkspace.qml", "power": "PowerWorkspace.qml", "megasweep": "MegasweepWorkspace.qml"}.get(self._workflow)
         return QUrl.fromLocalFile(str(Path(__file__).with_name("qml") / name)) if name else QUrl()
 
@@ -813,6 +895,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             else:
                 raise ValueError(f"No native workflow bridge is registered for {key}")
             self._workflow_bridges[key] = child
+            child.exportCompleted.connect(lambda folder, paths: self._report_outputs(key, folder, paths))
             if key == "cmp":
                 child.maintenanceExported.connect(self._accept_compare_export)
                 child.setMaintenanceCleanup(self._maintenance_snapshot()["cleanVerifiedSources"])
@@ -869,6 +952,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
     def selectWorkflow(self, key):
         if key == self._workflow or key not in {item.key for item in FEATURES}:
             return
+        if self._report_bridge is not None:
+            self._report_bridge.editing = None
         self._ppt_leave_display()
         self._ppt_record = None
         if self._workflow == "megasweep":
@@ -890,7 +975,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self._drr_display.setActive(key == "drr")
         self._pl_display.setActive(key == "pl")
         self._retain_workflow_plot()
-        if self._workflow in {"slides", "tools"} and self._slides_controls_restore is not None:
+        if self._workflow in {"slides", "report", "tools"} and self._slides_controls_restore is not None:
             self._controls_visible = self._slides_controls_restore
             self._slides_controls_restore = None
         self._busy = False
@@ -928,7 +1013,9 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self._slides_bridge.setExperimentFolder(self._folder)
             self._slides_controls_restore = self._controls_visible
             self._controls_visible = False
-        elif key == "tools":
+        elif key in {"report", "tools"}:
+            if key == "report":
+                self._reports().show(self._folder)
             self._slides_controls_restore = self._controls_visible
             self._controls_visible = False
         if self._cube is not None:
@@ -983,11 +1070,22 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
     def _ensure_drr_display(self):
         if self._drr_display is None:
             from ui_qt.quick.drr_display_state import DrrDisplayState
-            self._drr_display = DrrDisplayState(settings=self.settings, parent=self)
+            self._drr_display = DrrDisplayState(settings=self.settings, parent=self,
+                                               color_viewport=self._drr_color_viewport)
             self._drr_display.parameterChanged.connect(self._drr_parameter_changed)
             self._drr_display.actionRequested.connect(self._drr_action)
             if hasattr(self, '_color_range_controller'):
                 self._drr_display.snapshotChanged.connect(self._color_range_controller.refresh)
+
+    def _drr_color_viewport(self, product, cube):
+        """Read toolbar zoom from the requested map, never an outgoing frame."""
+        if self._workflow != "drr" or self._plot_dirty:
+            return None
+        for axis, _ in self._maps:
+            _, plotted, name = axis._dptk_quick_render
+            if plotted is cube and name == product:
+                return tuple(axis.get_xlim()), tuple(axis.get_ylim())
+        return None
 
     def _drr_parameter_changed(self, key, value):
         if self._workflow != "drr":
@@ -997,8 +1095,10 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self._review_edited = True
         if key.startswith("yaxis.") and key != "yaxis.right" and self._sources:
             self._load_drr()
-        else:
-            self._schedule_plot(colors_only=key.startswith(("raw.", "second.", "recommend.overall.", "recommend.weak.")) or key in {"log", "zero", "clip"})
+        elif not key.startswith(("fix.raw.", "fix.second.")):
+            color_edit = key.startswith(("raw.", "second.", "auto.raw", "auto.second",
+                                         "recommend.overall.", "recommend.weak."))
+            self._schedule_plot(colors_only=color_edit or key in {"log", "zero", "clip"})
         self._publish()
 
     def _drr_action(self, action):
@@ -1037,6 +1137,15 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         self._publish()
 
     @Slot(str)
+    def selectSourcePath(self, value):
+        """Handle explicit user folder selection, never automatic restoration."""
+        self.setSourcePath(value)
+        path = _local_path(value)
+        if (value and self._workflow not in {"slides", "tools", "report"} and path.is_dir()
+                and not self._reports().target(path.resolve())):
+            self._request_report_folder(str(path.resolve()))
+
+    @Slot(str)
     def setSourcePath(self, value):
         self._ppt_leave_display()
         self._ppt_record = None
@@ -1058,6 +1167,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                 child.setExperimentFolder(self._folder)
             elif self._workflow == "slides" and self._slides_bridge is not None:
                 self._slides_bridge.setExperimentFolder(self._folder)
+            elif self._workflow == "report":
+                self._reports().show(self._folder)
             self._message("Folder selected. Choose measurement files to load them.")
             if changed and self._review_auto:
                 self._review_start_follow()
@@ -1193,7 +1304,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         if self._closed or workflow != self._workflow:
             return
         if purpose == "source-folder":
-            self.setSourcePath(value.toString())
+            self.selectSourcePath(value.toString())
         else:
             child = self._workflow_bridges.get(workflow)
             if child is not None:
@@ -1225,6 +1336,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             y_axis=self._drr_display.y_axis_spec(),
             raw_derivative=1 if values["rawDerivative"] == "first" else None,
             second_derivative=("mixed", int(values["sgYWindow"])) if values["secondDerivative"] == "mixed" else 2,
+            d2e_mode="auto" if values["d2eAuto"] else (values["d2eMode"] or "gaussian"),
+            gaussian_sigma_mev=values["gaussianSigma"],
             window=int(values["sgWindow"]), polyorder=int(values["sgPolyorder"]),
             restore_files=self._drr_display.memory_preferences["files"],
             restore_centers=self._drr_display.memory_preferences["centers"])
@@ -1302,6 +1415,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         signatures = self._drr_products.input_signatures if source is not None else ()
         references = self._drr_products.background_references if source is not None else ()
         raw_snapshot = self._drr_products.raw_snapshot if source is not None else None
+        certified_bn = self._drr_products.certified_bn if source is not None else False
         if source is not None and self._drr_products.request.background_mode == "imported":
             from dataclasses import replace
             request = replace(request, background_mode="imported", backgrounds=())
@@ -1322,7 +1436,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                     # Matplotlib initialization off the GUI thread as well.
                     import_module("matplotlib.figure")
                 result = process_drr(source, captured, input_signatures=signatures,
-                    background_references=references, raw_snapshot=raw_snapshot) if source is not None else load_drr(captured)
+                    background_references=references, raw_snapshot=raw_snapshot,
+                    certified_bn=certified_bn) if source is not None else load_drr(captured)
                 cancellation.check()
                 return result
         self._submit("load-drr-selection" if restore_background else "load-drr", load)
@@ -1404,7 +1519,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                       if keep_background else "Measurement selection cleared.")
 
     def _submit(self, kind, operation):
-        if kind not in {"ppt-load", "ppt-export", "report-export"}:
+        if kind not in {"ppt-load", "ppt-export", "report-load", "report-export"}:
             self._ppt_leave_display()
             self._ppt_record = None
         if kind.startswith("load"):
@@ -1413,7 +1528,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         self._sequence += 1
         sequence = self._sequence
         self._busy = True
-        self._message("Loading saved figure…" if kind == "ppt-load" else
+        self._message("Loading saved figure…" if kind in {"ppt-load", "report-load"} else
                       "Loading measurement…" if kind.startswith("load") else "Exporting…")
         started = perf_counter()
         future = self._executor.submit(operation)
@@ -1430,6 +1545,11 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
     @Slot(int, str, object, str, float)
     def _finish_request(self, sequence, kind, result, error, elapsed):
         self._pending.pop(sequence, None)
+        if (not self._closed and kind == "export" and not error and hasattr(result, "receipt")
+                and (self._report_bridge is not None or self._report_links is not None)):
+            # The receipt captures the original experiment even if the active
+            # workflow has changed since this export was requested.
+            self._reports().exported(result.receipt)
         prepared = self._background_applications.pop(sequence, None)
         if self._closed or sequence != self._sequence:
             self._maintenance_export_contexts.pop(sequence, None)
@@ -1499,6 +1619,23 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                 self._review_error = error
             self._message(error)
             return
+        if kind == "report-load":
+            workflow, rid, fid, apply = result
+            try:
+                child = self._workflow_bridges.get(workflow)
+                if child is not None and (child.snapshot.get("busy") or child.snapshot.get("analysisBusy")):
+                    raise ValueError("Wait for the analysis to finish, then reopen the figure.")
+                self.selectWorkflow(workflow)
+                self._ppt_leave_display()
+                self._ppt_record = None
+                self._reports().editing = None
+                apply(self._workflow_bridges[workflow])
+                self._reports().editing = (rid, workflow, fid)
+                self._publish()
+            except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+                self._message(f"Cannot reopen the report figure: {exc}")
+            self.operationCompleted.emit(kind, elapsed * 1000)
+            return
         if kind in {"ppt-load", "ppt-export", "report-export"}:
             try:
                 self._ppt_finish(kind, result)
@@ -1558,6 +1695,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                         folder=self._folder, files=self._sources, y_axis_spec=result.request.y_axis)
                 if result.second is None:
                     self._drr_processing["drrView"] = "raw"
+                    self._drr_display.setChoice("colorProduct", 0)
                     self.setParameter("sideBySide", False)
                 elif preview:
                     if not swapping:
@@ -1645,12 +1783,11 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         self._message("Synthetic PL inspection. No measurement files or production settings are used.")
 
     def _auto_colors(self):
-        from core.processing import compute_auto_limits
-        for scale in self._scales:
-            limits = compute_auto_limits(self._cube, log_scale=scale == "log",
-                                         xlim=(self._values["xmin"], self._values["xmax"]),
-                                         ylim=(self._values["ymin"], self._values["ymax"]))
-            self._scales[scale] = dict(vmin=limits.vmin, vmax=limits.vmax)
+        # The compatibility action must use the same product and regions as
+        # the footer. Updating the legacy PL projection cannot recolor DRR.
+        controller = self._color_range_controller
+        for group in controller.snapshot.get("groups", ()):
+            controller.autoRange(group["id"])
 
     def _parameter_groups(self):
         ready = self._cube is not None
@@ -1685,6 +1822,15 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
     def _processing_groups(self):
         values = self._drr_processing
         ready = self._cube is not None
+        energy = values["secondDerivative"] == "energy"
+        auto = energy and values["d2eAuto"]
+        products = self._drr_products
+        applied = products.d2e if products is not None else None
+        summary = applied.summary if applied else (products.second_error if products else "")
+        certified = products is not None and products.certified_bn
+        gaussian = energy and not auto and not certified and values["d2eMode"] == "gaussian"
+        sg_primary_only = (auto or gaussian) and not certified
+        show_sg = not sg_primary_only or values["rawDerivative"] == "first"
         def choice(key, label, options, enabled=True):
             return dict(key=key, type="choice", label=label, value=values[key], options=[
                 dict(label=text, value=value) for value, text in options], enabled=enabled)
@@ -1701,12 +1847,25 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             dict(key="background", title="Background", fields=[
                 dict(key="applied-background", type="summary", label="Applied reference", value=self._background_summary()),
                 dict(key="background-settings", type="action", label="Background…", enabled=not self._busy and bool(self._sources) and all(Path(name).suffix.lower() == ".csv" for name in self._sources))]),
-            dict(key="derivatives", title="Derivative processing", advanced=True, fields=[
+            dict(key="derivatives", title="Derivative processing", advanced=True, expanded=True, fields=[
                 choice("rawDerivative", "Primary product", [("none", "ΔR/R"), ("first", "d(ΔR/R)/dE")], ready),
                 choice("secondDerivative", "Derivative product", [("energy", "d²(ΔR/R)/dE²"), ("mixed", "d²(ΔR/R)/(dE dY)")], ready),
-                number("sgWindow", "SG energy window", 5, 10001),
-                number("sgYWindow", "SG Y window", 5, 10001),
-                number("sgPolyorder", "Polynomial order", 1, 6)])]
+                dict(key="d2eAuto", type="flag", label="Auto D2E (recommended)", value=values["d2eAuto"],
+                     enabled=ready, visible=energy),
+                dict(choice("d2eMode", "D2E method", [("gaussian", "Gaussian"), ("weighted", "Weighted SG"),
+                    ("sg", "Standard SG")], ready), visible=energy and not auto and not certified),
+                dict(key="gaussianSigma", type="number", label="Gaussian σ (meV)",
+                     value=values["gaussianSigma"], min=1e-6, max=1e6, decimals=6, displayDigits=6, step=.01,
+                     description="Standard deviation in energy. A smaller σ preserves finer peaks and more noise. "
+                                 "The point estimate divides σ by the mean energy spacing. SG uses a full window.",
+                     visible=gaussian, enabled=ready),
+                dict(key="d2eApplied", type="summary", label="Applied D2E", value=summary,
+                     visible=energy and bool(summary)),
+                dict(number("sgWindow", "dE window (points)" if sg_primary_only else "SG energy window (points)", 5, 10001),
+                     visible=show_sg, step=2),
+                dict(number("sgYWindow", "SG Y window", 5, 10001), visible=not energy, step=2),
+                dict(number("sgPolyorder", "dE polynomial order" if sg_primary_only else "Polynomial order",
+                            2 if energy else 1, 6), visible=show_sg)])]
 
     @Slot(str, "QVariant")
     def setParameter(self, key, value):
@@ -1748,14 +1907,20 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             if descriptor["type"] == "choice":
                 if value not in {option["value"] for option in descriptor["options"]}:
                     return
+            elif descriptor["type"] == "flag":
+                if not isinstance(value, bool):
+                    return
             else:
                 try:
                     number = float(value)
-                    if not isfinite(number) or not number.is_integer() or not descriptor["min"] <= number <= descriptor["max"]:
+                    if not isfinite(number) or not descriptor["min"] <= number <= descriptor["max"]:
                         raise ValueError
-                    value = int(number)
+                    if descriptor["decimals"] == 0 and not number.is_integer():
+                        raise ValueError
+                    value = int(number) if descriptor["decimals"] == 0 else number
                 except (TypeError, ValueError):
-                    self._message("Enter an integer within the allowed processing range.")
+                    self._message("Enter a positive Gaussian σ in meV." if key == "gaussianSigma"
+                                  else "Enter an integer within the allowed processing range.")
                     return
             if key == "drrView" and value != "raw" and (self._drr_products is None or self._drr_products.second is None):
                 self._message(self._drr_products.second_error if self._drr_products else "Load a measurement first.")
@@ -1769,6 +1934,27 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             if key == "backgroundMode":
                 self._drr_background_recipe = None
                 self._drr_restore_pending = False
+            if key == "secondDerivative" and value == "energy":
+                self._drr_processing["sgPolyorder"] = max(2, self._drr_processing["sgPolyorder"])
+            if key == "d2eAuto" and not value and self._drr_processing["d2eMode"] is None:
+                # Start from the displayed fit once, then remember manual edits.
+                applied = self._drr_products.d2e if self._drr_products else None
+                self._drr_processing["d2eMode"] = applied.method if applied else "gaussian"
+                if applied and applied.method == "gaussian":
+                    self._drr_processing["gaussianSigma"] = applied.sigma_mev
+                elif (applied and self._drr_processing["rawDerivative"] == "none"
+                        and not self._drr_products.certified_bn):
+                    self._drr_processing.update(sgWindow=applied.window, sgPolyorder=applied.polyorder)
+            if key == "gaussianSigma":
+                self._drr_processing.update(d2eAuto=False, d2eMode="gaussian")
+            if key == "d2eMode":
+                self._drr_processing["d2eAuto"] = False
+            if (key in {"sgWindow", "sgPolyorder"} and self._drr_processing["d2eAuto"]
+                    and self._drr_processing["secondDerivative"] == "energy"
+                    and self._drr_processing["rawDerivative"] == "none"):
+                # A direct setting from a legacy client is an explicit override.
+                self._drr_processing["d2eAuto"] = False
+                self._drr_processing["d2eMode"] = "sg"
             self._drr_processing[key] = value
             if key == "drrView":
                 if value in {"raw", "second"}:
@@ -1861,7 +2047,9 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             elif self._workflow == "slides" and self._slides_bridge is not None:
                 self._slides_bridge.setExperimentFolder(self._folder)
             return
-        if action == "refresh" and self._workflow in {"slides", "tools"}:
+        if action == "refresh" and self._workflow in {"slides", "report", "tools"}:
+            if self._workflow == "report":
+                self._reports().show(self._folder)
             if self._workflow == "slides" and self._slides_bridge is not None:
                 self._slides_bridge.refresh()
             return
@@ -1979,7 +2167,6 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self.openFile(QUrl.fromLocalFile(str(self._source)))
         elif action == "auto-colors" and self._cube is not None:
             self._auto_colors()
-            self._schedule_plot()
         elif action == "auto-axes" and self._cube is not None:
             self.set_cube(self._cube)
         elif action in {"previous-gate", "next-gate"} and self._cube is not None:
@@ -2111,7 +2298,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         from ui_qt.inspection_colorbar import add_inspection_colorbar
         from ui_qt.quick.spectrum_limits import fit_spectrum_y
         self._ensure_plot()
-        from ui_qt.quick.drr_plot_update import reuse_drr_plot
+        from ui_qt.quick.drr_plot_update import reuse_drr_plot, single_drr_title_position
         from ui_qt.quick.inspection_plot import switch_plot, update_view_limits
         if update_view_limits(self) or reuse_drr_plot(self) or switch_plot(self):
             return
@@ -2147,9 +2334,15 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             axis = figure.add_subplot(self._grid[0, index])
             render = (plot_drr if drr else plot_pl)(axis, cube, params)
             axis._dptk_quick_render = (render, cube, scale)
-            title = ("ΔR/R" if scale == "raw" else "Derivative") if drr else scale.title()
-            add_inspection_colorbar(figure, render, axis, label=params.cbar_label,
-                                    title=title if len(names) > 1 else params.title)
+            if drr and len(names) == 1:
+                # The footer shows the regional limits. Paired maps need both
+                # legends because the footer edits only one product at a time.
+                axis.set_title(params.title, x=0, y=1, ha="left", va="bottom", pad=5, fontsize=10)
+                axis.set_axes_locator(single_drr_title_position)
+            else:
+                title = ("ΔR/R" if scale == "raw" else "Derivative") if drr else scale.title()
+                add_inspection_colorbar(figure, render, axis, label=params.cbar_label,
+                                        title=title if len(names) > 1 else params.title)
             gate_line = axis.axhline(selected_gate, linestyle="--", color="#66758A", linewidth=.8)
             spectrum_axis = figure.add_subplot(self._grid[1, index], sharex=axis)
             line, = spectrum_axis.plot(cube.energy, spectrum, color="#1976C8", linewidth=1)
@@ -2320,6 +2513,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self._drr_background_bridge.close()
         if self._slides_bridge is not None:
             self._slides_bridge.close()
+        if self._report_bridge is not None:
+            self._report_bridge.close()
         for child in self._workflow_bridges.values():
             child.close()
         self.settings.sync()

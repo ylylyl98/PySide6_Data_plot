@@ -46,4 +46,7 @@ FEATURES: tuple[FeatureSpec, ...] = (
 # Native-only workspaces must not create empty pages in the compatibility shell.
 QUICK_FEATURES = FEATURES[:-2] + (
     FeatureSpec("megasweep", "Megasweep", "Dual-axis optical and transport sweeps"),
-) + FEATURES[-2:]
+    FEATURES[-2],
+    FeatureSpec("report", "Report", "Automatic HTML reports"),
+    FEATURES[-1],
+)

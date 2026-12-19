@@ -188,6 +188,8 @@ def _isolated():
             self.assertEqual(metadata["source_descriptor"]["path"],str(self.source));self.assertEqual(metadata["workflow"],"MCD Peak Shift")
             self.assertTrue(self.bridge.snapshot["peakHistory"].startswith("processed"))
             csv_path=Path(next(path for path in paths if path.endswith(".csv")))
+            self.assertIn(str(csv_path.with_suffix(".png")), paths)
+            self.assertEqual(metadata["png"], csv_path.with_suffix(".png").name)
             self.assertEqual(csv_path.parent,self.root/"Processed Data"/"MCD Peak Shift"/"sample_PeakShift")
             self.assertIn("analysis_identity",metadata)
             self.bridge.invoke("export");self.wait()

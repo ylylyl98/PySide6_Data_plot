@@ -1,4 +1,4 @@
-"""Shared, remembered PNG layout and wide-export multiplier."""
+"""Opt-in wide PNG export with a remembered width multiplier."""
 from dataclasses import replace
 
 from PySide6.QtWidgets import (QComboBox)
@@ -21,8 +21,7 @@ def install_png_width_control(owner, toolbar):
     mode.setAccessibleName('PNG export layout')
     mode.addItem('PNG 1.0×', 'original')
     mode.addItem('Wide PNG', 'wide')
-    layout = str(owner.settings.value('export/png_layout', 'original'))
-    mode.setCurrentIndex(1 if layout == 'wide' else 0)
+    mode.setCurrentIndex(0)
     mode.setToolTip('PNG 1.0× saves only the original width. For DRR, Wide PNG saves both 1.0× and the selected wider version.')
     mode.setAccessibleDescription(mode.toolTip())
     spin = QDoubleSpinBox(toolbar)
@@ -60,7 +59,6 @@ def install_png_width_control(owner, toolbar):
     owner.png_layout_combo = mode
     owner.png_width_spin = spin
     mode.currentIndexChanged.connect(lambda _index: spin.setEnabled(mode.currentData() == 'wide'))
-    mode.currentIndexChanged.connect(lambda _index: owner.settings.setValue('export/png_layout', mode.currentData()))
     spin.valueChanged.connect(lambda value: owner.settings.setValue('export/png_width_scale', value))
 
 

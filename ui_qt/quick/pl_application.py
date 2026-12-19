@@ -69,11 +69,10 @@ class PlApplicationMixin:
             width=float(self.settings.value("export/png_width_scale",2.))
             if not isfinite(width) or not 1<=width<=3:width=2.
         except (TypeError,ValueError):width=2.
-        layout=str(self.settings.value("export/png_layout","original"))
-        if layout not in {"original","wide"}:layout="original"
+        # Wide PNG is opt-in each session. Keep the user's multiplier ready.
         self._pl_values=dict(yAxis="Auto / Default",a=1.,b=-1.,c=0.,datChoice="original",datLabel="",datUnit="",
             clip=False,autoNext=str(self.settings.value("pl/auto_load_next",True)).lower() in {"true","1","yes","on"},
-            pngLayout=layout,pngWidth=width)
+            pngLayout="original",pngWidth=width)
         from ui_qt.quick.pl_display_state import PlDisplayState
         self._pl_display = PlDisplayState(settings=self.settings, parent=self)
         self._pl_display.parameterChanged.connect(self._pl_display_changed)
@@ -275,7 +274,8 @@ class PlApplicationMixin:
             except (TypeError,ValueError):
                 self._message("Choose PNG 1.0× or Wide PNG with a width from 1 to 3×.");return True
             self._pl_values[name]=value
-            self.settings.setValue("export/png_width_scale" if name=="pngWidth" else "export/png_layout",value)
+            if name=="pngWidth":
+                self.settings.setValue("export/png_width_scale",value)
             self._publish();return True
         if key.startswith("spectrum."):
             name=key.removeprefix("spectrum.")
@@ -332,9 +332,10 @@ class PlApplicationMixin:
                 state["fit"]=None;state["status"]="";self._pl_draw_overlays();self._publish()
             return True
         if self._workflow!="pl":return False
-        actions = {"auto-colors": "auto." + self._values["scale"],
-                   "pl-auto-color": "auto." + self._values["scale"],
-                   "pl-auto-x": "auto.x", "pl-auto-y": "auto.y"}
+        if action in {"auto-colors", "pl-auto-color"}:
+            self._auto_colors()
+            return True
+        actions = {"pl-auto-x": "auto.x", "pl-auto-y": "auto.y"}
         for side in ("left", "middle", "right"):
             actions["pl-auto-" + side] = "auto." + self._values["scale"] + "." + side
         if action == "auto-axes":
@@ -497,6 +498,7 @@ class PlApplicationMixin:
         params={key:replace(value,png_width_scale=width) for key,value in params.items()}
         request=self._pl_loading_request
         context=dict(path=str(path),folder=self._folder,request=request,wasProcessed=True,
+                     auto_report=getattr(self, "_report_auto_enabled", lambda folder: False)(self._folder),
                      display_state=self._pl_display.capture_state())
         self._pl_export_context=context
         return lambda:export_pl(path,cube,params,context)

@@ -412,14 +412,17 @@ class QuickDrrWorkflowTests(unittest.TestCase):
         self.assertEqual(bridge._drr_backgrounds, (bn.name,))
         bridge.invoke("export")
         self.review_wait(bridge)
-        self.assertIn("Export completed", bridge.snapshot["status"])
+        # Receipt verification and live navigation can replace the transient
+        # status before this assertion. The log retains the export event.
+        self.assertIn("Export completed", bridge.snapshot["logText"])
         self.assertTrue(bridge._review_saved)
         self.assertTrue(list(self.root.rglob("*_d2E.png")))
         self.assertTrue(list(self.root.rglob("*_d2E.dat")))
         bn.write_bytes(bn.read_bytes() + b"\n")
+        before = bridge.snapshot["logText"]
         bridge.invoke("export")
         self.review_wait(bridge)
-        self.assertIn("changed", bridge.snapshot["status"])
+        self.assertIn("changed", bridge.snapshot["logText"][len(before):])
 
     def tweak_saved_display(self, bridge):
         state = bridge.drrDisplayBridge
@@ -860,6 +863,78 @@ class QuickDrrWorkflowTests(unittest.TestCase):
             self.wait(lambda: not bridge.snapshot["busy"] and not bridge._pending)
         self.assertEqual(bridge._source, source)
         self.assertTrue(bridge.snapshot["canExport"])
+
+    def test_auto_d2e_and_manual_controls_export_the_displayed_computation(self):
+        from core.loader import load_dat
+        from core.processing import apply_sg_derivative_energy
+        from ui_qt.quick.peak_source_adapters import capture_peak_sources
+
+        self.review_csv("TGonly", 15)
+        self.review_csv("BNbackground", 10, reference=True)
+        bridge = self.live_bridge()
+        self.wait_plot(bridge)
+        def field(key):
+            return next(entry for group in bridge.snapshot["processingGroups"]
+                        for entry in group["fields"] if entry["key"] == key)
+        def set_value(key, value):
+            bridge.setParameter(key, value)
+            self.review_wait(bridge)
+            self.wait_plot(bridge)
+            self.assertTrue(bridge.snapshot["canExport"], bridge.snapshot["status"])
+            return bridge._drr_products
+
+        auto = bridge._drr_products
+        self.assertTrue(field("d2eAuto")["value"])
+        self.assertFalse(field("d2eMode")["visible"])
+        self.assertFalse(field("sgWindow")["visible"])
+        self.assertFalse(field("gaussianSigma")["visible"])
+        self.assertEqual(auto.d2e.method, "gaussian")
+        self.assertIn("Gaussian", field("d2eApplied")["value"])
+        self.assertIn("meV", field("d2eApplied")["value"])
+        self.assertIn("pts", field("d2eApplied")["value"])
+        self.assertEqual(auto.request.d2e_mode, "auto")
+        self.assertIs(bridge._plot_cubes[0], auto.second)
+        info = capture_peak_sources(bridge)[0]["source_processing"]
+        self.assertEqual((info["method"], info["sigma_mev"], info["sigma_points"]),
+                         ("Gaussian", auto.d2e.sigma_mev, auto.d2e.sigma_points))
+        self.assertNotIn("window_samples", info)
+        with patch("core.export._save_heatmap_png", side_effect=lambda path, *a, **k: Path(path).write_bytes(b"test png")):
+            saved = self.export(auto)
+        dat = saved["second_dat"]
+        np.testing.assert_allclose(load_dat(dat).Z, auto.second.Z, rtol=1e-9, atol=1e-10)
+        metadata = json.loads(dat.with_suffix(".metadata.json").read_text(encoding="utf-8"))["processing"]
+        self.assertEqual((metadata["d2e_method"], metadata["d2e_mode"]), ("gaussian", "auto"))
+        self.assertEqual((metadata["gaussian_sigma_mev"], metadata["gaussian_sigma_points"]),
+                         (auto.d2e.sigma_mev, auto.d2e.sigma_points))
+        self.assertNotIn("sg_window", metadata)
+        self.assertNotIn("savgol_polyorder", metadata)
+        self.assertIn("Gaussian", metadata["derivative_grid"])
+        manual = set_value("d2eAuto", False)
+        np.testing.assert_array_equal(manual.second.Z, auto.second.Z)
+        self.assertTrue(field("d2eMode")["visible"])
+        self.assertFalse(field("sgWindow")["visible"])
+        self.assertTrue(field("gaussianSigma")["visible"])
+        self.assertEqual(field("gaussianSigma")["value"], auto.d2e.sigma_mev)
+        changed = set_value("gaussianSigma", 2.35)
+        self.assertEqual(changed.d2e.sigma_mev, 2.35)
+        self.assertFalse(np.allclose(changed.second.Z, auto.second.Z, equal_nan=True))
+        set_value("d2eMode", "sg")
+        self.assertTrue(field("sgWindow")["visible"])
+        self.assertFalse(field("gaussianSigma")["visible"])
+        set_value("sgPolyorder", 3)
+        standard = set_value("sgWindow", 13)
+        self.assertFalse(field("d2eAuto")["value"])
+        expected, _ = apply_sg_derivative_energy(auto.source, derivative=2, window_length=13, polyorder=3)
+        np.testing.assert_array_equal(standard.second.Z, expected.Z)
+        weighted = set_value("d2eMode", "weighted")
+        self.assertEqual((weighted.d2e.method, weighted.second_window, weighted.d2e.polyorder), ("weighted", 13, 3))
+        restored = set_value("d2eAuto", True)
+        np.testing.assert_array_equal(restored.second.Z, auto.second.Z)
+        np.testing.assert_array_equal(restored.source.Z, auto.source.Z)
+        replay = set_value("d2eAuto", False)
+        np.testing.assert_array_equal(replay.second.Z, weighted.second.Z)
+        gaussian = set_value("d2eMode", "gaussian")
+        np.testing.assert_array_equal(gaussian.second.Z, changed.second.Z)
 
     def test_native_import_reprocessing_preserves_import_mode_and_exact_derivative(self):
         from core.processing import apply_sg_derivative_energy

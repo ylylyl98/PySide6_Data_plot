@@ -803,8 +803,8 @@ def build_drr_export_base(
     avg_count: int,
     mode_label: str,
     derivative_order: int | None,
-    sg_window: int,
-    sg_polyorder: int,
+    sg_window: int | None,
+    sg_polyorder: int | None,
     sg_mode_label: str,
 ) -> str:
     stem = Path(first_file).stem

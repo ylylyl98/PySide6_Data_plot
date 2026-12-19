@@ -42,9 +42,10 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
     parameterChanged = Signal(str, object)
     actionRequested = Signal(str)
 
-    def __init__(self, *, settings, parent=None):
+    def __init__(self, *, settings, parent=None, color_viewport=None):
         super().__init__(parent)
         self.settings = settings
+        self._color_viewport = color_viewport
         self._raw = self._second = None
         self._figure_mode = False
         self._has_geometry = False
@@ -67,8 +68,7 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             for prefix in ("", *(side + "_" for side in _SIDES)):
                 self._numbers[f"{product}.{prefix}vmin"] = -1.
                 self._numbers[f"{product}.{prefix}vmax"] = 1.
-        self._flags = {"fix." + key: False for key in self._numbers
-                       if not key.startswith("yaxis.") and not key.startswith("second.v")}
+        self._flags = {"fix." + key: False for key in self._numbers if not key.startswith("yaxis.")}
         self._flags.update({"boundary.show": True, "log": False, "clip": True, "zero": False})
         for key, (_, default) in _MEMORY.items():
             value = settings.value("drr/display_memory/" + key, default)
@@ -158,6 +158,7 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             # can have different units. Recalculate its automatic color limits.
             self._memory.reset_borrowed(colors_only=True)
         previous_coordinates = {key: axis.right for key, axis in self._coordinates.items()} if cube is self._raw else {}
+        new_raw = cube is not self._raw
         self._raw, self._second = cube, second_cube
         if cube is not None:
             if np.asarray(cube.Z).shape != (len(cube.gate), len(cube.energy)):
@@ -175,6 +176,10 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             if not preserve_view or reprocessed:
                 self._auto_product("raw", all_regions=True)
                 self._auto_product("second", all_regions=True)
+            elif new_raw:
+                # A replacement BN reference can move the signal entirely
+                # outside the previous scale even when both axes are identical.
+                self._auto_product("raw", all_regions=True, stale_only=True)
         self.set_axis_coordinates(previous_coordinates if axis_coordinates is None else axis_coordinates)
         self.refresh()
 
@@ -210,15 +215,34 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
                 fraction = .5 if count == 2 and index == 0 else (index + 1) / 3
                 self._numbers[key] = self._quantize(key, lo + (hi - lo) * fraction)
 
-    def _auto_product(self, product, *, side=None, all_regions=False):
+    def _color_view(self, product, *, live):
+        if live and self._color_viewport is not None:
+            view = self._color_viewport(product, self._raw if product == "raw" else self._second)
+            if view is not None:
+                return view
+        return (tuple(self._memory.viewport.get("xlim", (self._numbers["axis.xmin"], self._numbers["axis.xmax"]))),
+                tuple(self._memory.viewport.get("ylim", (self._numbers["axis.ymin"], self._numbers["axis.ymax"]))))
+
+    def _color_pair(self, keys, bounds, unlocked):
+        """Keep the original precision if rounding would erase the signal."""
+        exact = [float(value) if key in unlocked else self._numbers[key] for key, value in zip(keys, bounds)]
+        rounded = [self._quantize(key, value) if key in unlocked else value for key, value in zip(keys, exact)]
+        if rounded[0] >= rounded[1] or (self._flags["log"] and rounded[0] <= 0):
+            return exact
+        return rounded
+
+    def _auto_product(self, product, *, side=None, all_regions=False, stale_only=False, explicit=False):
         cube = self._raw if product == "raw" else self._second
         if cube is None:
+            if explicit:
+                raise ValueError("This product has no data for automatic colors.")
             return False
         from core.color_limits import ColorRequest, calculate_bounds
 
         count = self._choices["regionCount"] + 1
         selected = [None, *(_SIDES if count == 3 else ("left", "right"))] if all_regions else [side]
         boundaries = tuple(self._numbers["boundary." + key] for key in ("x0", "x1")[:count - 1])
+        xlim, ylim = self._color_view(product, live=explicit)
         changed = False
         # In a single-region view the dormant left/right limits use the same
         # full-map statistics. Reuse this call's result while still updating
@@ -227,15 +251,17 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         # Explicit Auto actions always inspect the current values.
         bounds_by_request = {}
         for region in selected:
-            if region is None and product == "second" and not self._second_auto_scale:
+            if stale_only and (region is None) != (count == 1):
+                continue
+            if not explicit and region is None and product == "second" and not self._second_auto_scale:
                 continue
             if region is not None and region not in (("left", "right") if count < 3 else _SIDES):
                 continue
             index = None if region is None else (("left", "right") if count < 3 else _SIDES).index(region)
-            request = ColorRequest((self._numbers["axis.xmin"], self._numbers["axis.xmax"]),
-                                   (self._numbers["axis.ymin"], self._numbers["axis.ymax"]),
+            request = ColorRequest(xlim, ylim,
                                    boundaries if region is not None and count > 1 else (),
-                                   index if count > 1 else None, self._flags["log"], self._flags["zero"], "robust", True)
+                                   index if count > 1 else None, self._flags["log"], self._flags["zero"],
+                                   "robust", fallback_full=not explicit)
             if request not in bounds_by_request:
                 try:
                     bounds_by_request[request] = self._preview_statistic(
@@ -244,23 +270,45 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
                     bounds_by_request[request] = None
             bounds = bounds_by_request[request]
             if bounds is None:
+                if explicit:
+                    kind = "positive" if self._flags["log"] else "finite"
+                    raise ValueError(f"No {kind} samples in this visible region. Color limits unchanged.")
                 continue
             prefix = product + "." + (region + "_" if region else "")
-            candidates = {}
-            for key, value in zip((prefix + "vmin", prefix + "vmax"), bounds):
-                candidates[key] = self._numbers[key] if self._flags.get("fix." + key, False) or key in self._memory.protected else self._quantize(key, value)
-            minimum, maximum = candidates[prefix + "vmin"], candidates[prefix + "vmax"]
-            if maximum <= minimum:
-                quantum = 10 ** -self._decimals(prefix + "vmin")
-                if not self._flags.get("fix." + prefix + "vmax", False):
-                    candidates[prefix + "vmax"] = minimum + quantum
-                elif not self._flags.get("fix." + prefix + "vmin", False):
-                    candidates[prefix + "vmin"] = maximum - quantum
-                else:
+            keys = (prefix + "vmin", prefix + "vmax")
+            # A restored color range is normally authoritative, even with
+            # Fix off. Reuse the Auto calculation already made for this ROI
+            # when the two intervals do not overlap, per raw region only.
+            if stale_only or (not explicit and product == "raw" and all(k in self._memory.protected for k in keys)):
+                unlocked = not any(self._flags.get("fix." + k) for k in keys)
+                disjoint = bounds[1] <= self._numbers[keys[0]] or bounds[0] >= self._numbers[keys[1]]
+                if unlocked and disjoint:
+                    for key in keys:
+                        self._memory.release("numbers", key)
+                elif stale_only:
                     continue
-            for key, value in candidates.items():
+            unlocked = [key for key in keys if not self._flags["fix." + key]
+                        and (explicit or key not in self._memory.protected)]
+            if not unlocked:
+                if explicit:
+                    raise ValueError("Both color limits are fixed. Release a Fix to apply Auto.")
+                continue
+            minimum, maximum = self._color_pair(keys, bounds, unlocked)
+            if maximum <= minimum:
+                if explicit:
+                    raise ValueError("Auto conflicts with a fixed color limit. Adjust or release its Fix.")
+                quantum = 10 ** -self._decimals(prefix + "vmin")
+                if keys[1] in unlocked:
+                    maximum = minimum + quantum
+                else:
+                    minimum = maximum / 1.01 if self._flags["log"] else maximum - quantum
+            for key, value in zip(keys, (minimum, maximum)):
                 changed |= self._numbers[key] != value
                 self._numbers[key] = value
+                if explicit and key in unlocked:
+                    self._memory.edited("numbers", key)
+            if explicit and product == "second" and region is None:
+                self._second_auto_scale = True
         return changed
 
     def _enabled_number(self, key):
@@ -530,14 +578,12 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
             _, product, *side = key.split(".")
             if product not in {"raw", "second"} or (side and side[0] not in _SIDES):
                 return False
-            if product == "second" and not side:
-                self._second_auto_scale = True
-            prefix = product + "." + (side[0] + "_" if side else "")
-            for bound in ("vmin", "vmax"):
-                number = prefix + bound
-                if not self._flags.get("fix." + number, False):
-                    self._memory.release("numbers", number)
-            self._auto_product(product, side=side[0] if side else None)
+            try:
+                self._auto_product(product, side=side[0] if side else None, explicit=True)
+            except ValueError as error:
+                self._set_error("auto.colors", str(error))
+                return False
+            self._set_error("auto.colors", "")
         elif key == "memory.enableRegions":
             if not self._memory.regions_off():
                 return False
@@ -757,6 +803,7 @@ class DrrDisplayState(DrrRecommendationsMixin, QObject):
         self._debounce.stop()
         self._pending.clear()
         self._memory.pending = None
+        self._color_viewport = None
         self._raw = self._second = None
         self._coordinates.clear()
         self.settings.sync()
@@ -1194,7 +1241,8 @@ class _DisplayMemory:
             for key in ("ymin", "ymax", "vmin", "vmax"):
                 if exact is not None or restore_colors and key.startswith("v"):
                     number = "raw." + key if key.startswith("v") else "axis." + key
-                    assignments[("numbers", number)] = owner._quantize(number, ranges[key])
+                    assignments[("numbers", number)] = (self._finite(ranges[key]) if key.startswith("v")
+                                                        else owner._quantize(number, ranges[key]))
                     assignments[("flags", "fix." + number)] = bool(state.get("fixes", {}).get(key, False)) if exact else False
             # Regional color limits belong to the split that produced them.
             if local and self._layout_id(local, split_only=True) != self._layout_id(state, split_only=True):
@@ -1204,7 +1252,7 @@ class _DisplayMemory:
                     number = product + "." + key
                     if not restore_colors or number not in owner._numbers or product == "second" and key in state.get("deferred_second_regions", ()):
                         continue
-                    assignments[("numbers", number)] = owner._quantize(number, self._finite(value))
+                    assignments[("numbers", number)] = self._finite(value)
                     if "fix." + number in owner._flags:
                         assignments[("flags", "fix." + number)] = bool(regions.get(prefix + "_fix", {}).get(key, False)) if exact else False
             if restore_colors:
@@ -1220,11 +1268,15 @@ class _DisplayMemory:
                             if cmap not in {key for key, _ in owner._cmaps}:
                                 owner._cmaps = (*owner._cmaps, (cmap, cmap))
                             assignments[("choices", product + ".cmap")] = next(index for index, (key, _) in enumerate(owner._cmaps) if key == cmap)
-                if state.get("second") and not state.get("second_auto_pending", False):
+                if state.get("second"):
                     for key in ("vmin", "vmax"):
                         number = "second." + key
-                        assignments[("numbers", number)] = owner._quantize(number, state["second"][key])
-                else:
+                        fixed = exact is not None and state.get("fixes", {}).get(number, False)
+                        assignments[("flags", "fix." + number)] = fixed
+                        if state.get("second_auto_pending", False) and not fixed:
+                            continue
+                        assignments[("numbers", number)] = self._finite(state["second"][key])
+                if not state.get("second") or state.get("second_auto_pending", False):
                     owner._second_auto_scale = True
             if exact and state.get("right_axis") in _RIGHT_CHOICES:
                 index = _RIGHT_CHOICES.index(state["right_axis"])
@@ -1244,7 +1296,8 @@ class _DisplayMemory:
         for category, key in overrides:
             if category == "numbers" and key.startswith("axis."):
                 self.viewport.pop(key[5] + "lim", None)
-        if state is not None and ("numbers", "second.vmin") in assignments and not any(("numbers", key) in manual for key in ("second.vmin", "second.vmax")):
+        if all(("numbers", key) in assignments and ("numbers", key) not in manual
+               for key in ("second.vmin", "second.vmax")):
             self._borrowed_second_auto = owner._second_auto_scale
             owner._second_auto_scale = False
         owner._auto_product("raw", all_regions=True)
@@ -1288,6 +1341,7 @@ class _DisplayMemory:
         ranges = {key: owner._numbers["axis." + key] for key in ("xmin", "xmax", "ymin", "ymax")}
         ranges.update({key: owner._numbers["raw." + key] for key in ("vmin", "vmax")})
         fixes = {key: owner._flags["fix." + ("raw." if key.startswith("v") else "axis.") + key] for key in ranges}
+        fixes.update({key: owner._flags["fix." + key] for key in ("second.vmin", "second.vmax")})
         state = dict(version=1, files=names, center=center, ranges=ranges, fixes=fixes, regions=regions,
                      raw=params["raw"], second=params["second"], right_axis=_RIGHT_CHOICES[owner._choices["yaxis.right"]],
                      axis=dict(y_spec=owner.y_axis_spec(), unit=getattr(owner._raw, "gate_unit", ""),
@@ -1343,19 +1397,21 @@ class _DisplayMemory:
         """Persist explicit Y/color locks without adopting borrowed file views.
 
         Unfixed peers only validate a complete range at startup; sync_cube still
-        recalculates them for the loaded measurement. Whole-map D2E uses its
-        existing implicit manual mode instead of individual Fix controls.
+        recalculates them for the loaded measurement. Keep the legacy manual
+        derivative pair separate from individually fixed derivative endpoints.
         """
         owner, ranges = self.owner, {}
         manual = self._manual()
         for prefix in self.RANGE_PREFIXES:
             keys = tuple(prefix + bound for bound in ("min", "max"))
             fixed = [bool(manual.get(("flags", "fix." + key), False)) for key in keys]
-            if prefix == "second.v":
-                fixed = [("numbers", key) in manual for key in keys]
-            if not any(fixed):
+            manual_pair = (prefix == "second.v" and not owner._second_auto_scale
+                           and all(("numbers", key) in manual for key in keys))
+            if not any(fixed) and not manual_pair:
                 continue
             ranges[prefix] = dict(limits=[owner._numbers[key] for key in keys], fixed=fixed)
+            if prefix == "second.v":
+                ranges[prefix]["manual"] = manual_pair
         if ranges:
             state = dict(version=1, ranges=ranges)
             if "axis.y" in ranges:
@@ -1378,13 +1434,23 @@ class _DisplayMemory:
             if not isinstance(ranges, dict) or any(prefix not in self.RANGE_PREFIXES for prefix in ranges):
                 raise ValueError("Invalid manual range keys")
             numbers, flags = {}, {}
+            manual_pair = False
             for prefix, entry in ranges.items():
                 if not isinstance(entry, dict):
                     raise ValueError("Invalid manual range")
                 limits, fixed = entry.get("limits"), entry.get("fixed")
                 if not isinstance(limits, list) or len(limits) != 2 or not isinstance(fixed, list) or len(fixed) != 2:
                     raise ValueError("Invalid manual range bounds")
-                if any(type(flag) is not bool for flag in fixed) or not any(fixed) or prefix == "second.v" and not all(fixed):
+                if any(type(flag) is not bool for flag in fixed):
+                    raise ValueError("Invalid manual Fix flags")
+                if prefix == "second.v":
+                    # Older settings represented a manual pair as two locks.
+                    manual_pair = entry.get("manual", True)
+                    if type(manual_pair) is not bool or ("manual" not in entry and not all(fixed)):
+                        raise ValueError("Invalid derivative range mode")
+                    if "manual" not in entry:
+                        fixed = [False, False]
+                if not any(fixed) and not (prefix == "second.v" and manual_pair):
                     raise ValueError("Invalid manual Fix flags")
                 keys = tuple(prefix + bound for bound in ("min", "max"))
                 # The color footer accepts finer limits than the text editors.
@@ -1393,8 +1459,7 @@ class _DisplayMemory:
                 if values[0] >= values[1]:
                     raise ValueError("Invalid manual range order")
                 numbers.update(zip(keys, values))
-                if prefix != "second.v":
-                    flags.update(("fix." + key, checked) for key, checked in zip(keys, fixed))
+                flags.update(("fix." + key, checked) for key, checked in zip(keys, fixed))
             y_axis = None
             if "axis.y" in ranges:
                 axis = state.get("yAxis")
@@ -1414,7 +1479,7 @@ class _DisplayMemory:
             owner._fix_sources.update((flag, "M") for flag, checked in flags.items() if checked)
             if y_axis is not None:
                 owner._choices["yaxis.left"] = y_axis
-            if "second.v" in ranges:
+            if manual_pair:
                 owner._second_auto_scale = False
         except (KeyError, TypeError, ValueError, OverflowError):
             owner.settings.remove(self.RANGES_KEY)

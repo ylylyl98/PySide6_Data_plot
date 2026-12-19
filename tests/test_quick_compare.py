@@ -81,10 +81,10 @@ def _run_isolated():
             self.bridge = CompareBridge(settings=self.settings)
             self.addCleanup(self.bridge.close)
 
-        def files(self, names=None):
+        def files(self, names=None, energy=None):
             import numpy as np
             names = names or [f"sample_PL_{key}.csv" for key in ("KK", "KKp", "KpK", "KpKp")]
-            energy = np.linspace(1.7, 2.7, 41)
+            energy = np.linspace(1.7, 2.7, 41) if energy is None else np.asarray(energy)
             gate = np.linspace(-2, 2, 9)
             paths = []
             for index, name in enumerate(names):
@@ -191,6 +191,107 @@ def _run_isolated():
             self.bridge.invoke("auto-color")
             self.assertEqual(self.bridge._values["vmin"], 1.234567890123)
             self.assertEqual(self.bridge._values["vmax"], 300.)
+
+        def test_split_auto_uses_snapped_regions_and_visible_rows(self):
+            import numpy as np
+            self.loaded(self.files(energy=[1.7, 1.8, 2.2, 2.4]))
+            bridge = self.bridge
+            gates = next(iter(bridge._derived.values())).gate
+            middle = len(gates) // 2
+            ymin, ymax = (gates[middle - 1] + gates[middle]) / 2, (gates[middle] + gates[middle + 1]) / 2
+            bridge.setParameter("split", True)
+            bridge.setParameter("splitX", 1.81)
+            bridge.setParameter("ymin", ymin)
+            bridge.setParameter("ymax", ymax)
+            self.plotted()
+            renders = dict(bridge._heatmap_renders)
+            self.assertTrue(all(abs(item.split_x - 1.75) < 1e-9 for item in renders.values()))
+            controller = bridge.colorRangeController
+            left, right = controller.adapter.describe()["groups"]
+            full_left = np.concatenate([cube.Z[:, :1].ravel() for cube in bridge._derived.values()])
+            full_right = np.concatenate([cube.Z[:, 1:].ravel() for cube in bridge._derived.values()])
+            np.testing.assert_array_equal(left["values"], full_left)
+            np.testing.assert_array_equal(right["values"], full_right)
+            visible_left = np.concatenate([cube.Z[(cube.gate >= ymin) & (cube.gate <= ymax), 0]
+                                           for cube in bridge._derived.values()])
+            expected_high = np.percentile(visible_left, 99.99)
+            bridge.setParameter("leftMin", -5.)
+            bridge.setParameter("leftMax", 500.)
+            controller.setFixed("left", "low", True)
+            self.plotted()
+            frame = bridge._canvas.frame_generation
+            right_limits = bridge._values["rightMin"], bridge._values["rightMax"]
+            controller.autoRange("left")
+            self.plotted()
+            self.assertGreater(bridge._canvas.frame_generation, frame)
+            self.assertAlmostEqual(bridge._values["leftMax"], expected_high)
+            self.assertTrue(all(bridge._heatmap_renders[key] is render for key, render in renders.items()))
+            for render in renders.values():
+                np.testing.assert_allclose(render.primary.get_clim(), (-5., expected_high))
+                self.assertEqual(render.secondary.get_clim(), right_limits)
+            top = max(cube.gate.max() for cube in bridge._derived.values())
+            bridge.setParameter("ymax", top + 2.)
+            bridge.setParameter("ymin", top + 1.)
+            self.plotted()
+            controller.autoRange("left")
+            self.assertIn("no finite data within the current axis limits", bridge.snapshot["status"])
+            self.assertAlmostEqual(bridge._values["leftMax"], expected_high)
+            bridge.setParameter("ymin", ymin)
+            bridge.setParameter("ymax", ymax)
+            bridge.setParameter("leftMax", 500.)
+            bridge.setParameter("leftMin", 250.)
+            bridge.invoke("auto-left")
+            self.assertIn("conflicts with a fixed bound", bridge.snapshot["status"])
+            self.plotted()
+            for render in bridge._heatmap_renders.values():
+                self.assertEqual(render.primary.get_clim(), (250., 500.))
+
+        def test_auto_color_preserves_each_channels_toolbar_zoom(self):
+            import numpy as np
+            self.loaded()
+            bridge = self.bridge
+            windows, samples = {}, []
+            for index, (key, cube) in enumerate(bridge._derived.items()):
+                axis = bridge._maps[key]
+                axis.set_ylim(cube.gate[index] - 1e-6, cube.gate[index] + 1e-6)
+                windows[key] = axis.get_ylim()
+                samples.extend(cube.Z[index])
+            bridge.colorRangeController.autoRange("intensity")
+            self.plotted()
+            expected = np.percentile(samples, (.01, 99.99))
+            for key, axis in bridge._maps.items():
+                np.testing.assert_allclose(bridge._heatmap_renders[key].primary.get_clim(), expected)
+                np.testing.assert_allclose(axis.get_ylim(), windows[key])
+
+        def test_log_auto_keeps_legal_positive_limits_without_positive_data(self):
+            from matplotlib.colors import LogNorm
+            self.loaded()
+            bridge = self.bridge
+            bridge.setParameter("autoBackground", False)
+            bridge.setParameter("background", 1000.)
+            bridge.setParameter("split", True)
+            self.plotted()
+            self.assertLess(bridge._values["leftMax"], 0.)
+            bridge.setParameter("fix.leftMin", True)
+            bridge.setParameter("log", True)
+            self.assertIn("positive fixed limits", bridge.snapshot["error"])
+            self.assertFalse(bridge._values["log"])
+            bridge.setParameter("fix.leftMin", False)
+            bridge.setParameter("log", True)
+            self.plotted()
+            for side, image_index in (("left", 0), ("right", 1)):
+                limits = bridge._values[side + "Min"], bridge._values[side + "Max"]
+                self.assertTrue(0 < limits[0] < limits[1])
+                bridge.colorRangeController.autoRange(side)
+                self.assertIn("no positive data", bridge.snapshot["status"])
+                for render in bridge._heatmap_renders.values():
+                    self.assertIsInstance(render.images[image_index].norm, LogNorm)
+                    self.assertEqual(render.images[image_index].get_clim(), limits)
+            bridge.setParameter("split", False)
+            self.plotted()
+            for render in bridge._heatmap_renders.values():
+                self.assertIsInstance(render.primary.norm, LogNorm)
+                self.assertEqual(render.primary.get_clim(), (bridge._values["vmin"], bridge._values["vmax"]))
 
         def test_gate_reuses_map_axes_and_agg_static_frame_with_exact_scientific_values(self):
             import numpy as np

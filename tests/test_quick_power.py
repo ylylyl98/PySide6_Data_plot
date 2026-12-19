@@ -229,14 +229,81 @@ def _run_isolated():
             value, cube = self.bridge._values, self.bridge._products["cubes"]["Power"]
             self.assertEqual(value["leftMin"], -3.)
             self.assertEqual(value["rightMax"], 3000.)
-            left = cube.Z[:, cube.energy < value["splitX"]]
-            right = cube.Z[:, cube.energy >= value["splitX"]]
+            # A split at a cell center can snap to either adjoining edge.
+            # The limits must cover the same columns as the two plotted meshes.
+            render = self.bridge._heatmap_renders["Power"]
+            cut = render.primary.get_array().shape[1]
+            self.assertEqual(cut + render.secondary.get_array().shape[1], cube.energy.size)
+            left, right = cube.Z[:, :cut], cube.Z[:, cut:]
             self.assertAlmostEqual(value["leftMax"], float(np.percentile(left, 99.99)))
             self.assertAlmostEqual(value["rightMin"], float(np.percentile(right, .01)))
             self.assertGreater(value["leftMax"], old_left_max * 4.)
             bounds = value["leftMin"], value["leftMax"], value["rightMin"], value["rightMax"]
             self.bridge.setParameter("mode", "vp")
             self.assertEqual((value["leftMin"], value["leftMax"], value["rightMin"], value["rightMax"]), bounds)
+
+        def test_auto_color_updates_both_visible_regions_and_keeps_fixed_endpoints(self):
+            self.opened()
+            self.bridge.setParameter("split", True)
+            self.plotted()
+            value = self.bridge._values
+            expected = value["leftMax"], value["rightMin"]
+            for key, bound in (("leftMin", -3.), ("rightMax", 3000.)):
+                self.bridge.setParameter(key, bound)
+                self.bridge.setParameter("fix." + key, True)
+            self.bridge.setParameter("leftMax", 2000.)
+            self.bridge.setParameter("rightMin", -2.)
+            self.bridge.invoke("auto-color")
+            self.plotted()
+            render = self.bridge._heatmap_renders["Power"]
+            self.assertEqual(render.primary.get_clim(), (-3., expected[0]))
+            self.assertEqual(render.secondary.get_clim(), (expected[1], 3000.))
+
+        def test_auto_color_retains_live_zoom_and_rejects_invalid_fixed_log_scale(self):
+            import numpy as np
+            self.opened()
+            bridge = self.bridge
+            bridge.setParameter("split", True)
+            self.plotted()
+            axis = bridge._maps["Power"]
+            axis.set_ylim(1., 5.)
+            bridge.invoke("auto-color")
+            self.plotted()
+            self.assertIs(axis, bridge._maps["Power"])
+            np.testing.assert_allclose(axis.get_ylim(), (1., 5.))
+            cube = bridge._products["cubes"]["Power"]
+            render = bridge._heatmap_renders["Power"]
+            visible = cube.Z[(cube.gate >= 1.) & (cube.gate <= 5.)]
+            cut = render.primary.get_array().shape[1]
+            for image, region in zip(render.images, (visible[:, :cut], visible[:, cut:])):
+                np.testing.assert_allclose(image.get_clim(), np.percentile(region, (.01, 99.99)))
+            bridge.setParameter("leftMin", -5.)
+            bridge.setParameter("fix.leftMin", True)
+            bridge.setParameter("colorLog", True)
+            self.assertFalse(bridge._values["colorLog"])
+            self.assertIn("positive fixed limits", bridge._status)
+            bridge.setParameter("fix.leftMin", False)
+            bridge.setParameter("colorLog", True)
+            self.plotted()
+            for image in bridge._heatmap_renders["Power"].images:
+                self.assertGreater(image.get_clim()[0], 0.)
+
+        def test_log_auto_excludes_nonpositive_channels_and_preserves_bounds_when_empty(self):
+            import numpy as np
+            from types import SimpleNamespace
+            def cube(level):
+                return SimpleNamespace(energy=np.arange(2), gate=np.arange(2), Z=np.full((2, 2), level))
+            self.bridge._values["colorLog"] = True
+            cubes = {"a": cube(-10.), "b": cube(1e-15)}
+            self.bridge._products = {"cubes": cubes}
+            self.bridge._auto_color()
+            value = self.bridge._values
+            bounds = value["vmin"], value["vmax"]
+            self.assertTrue(0 < bounds[0] < 1e-15 < bounds[1])
+            del cubes["b"]
+            self.bridge._auto_color(explicit=True)
+            self.assertEqual((value["vmin"], value["vmax"]), bounds)
+            self.assertIn("positive", self.bridge._status)
 
         def test_color_edits_reuse_meshes_and_keep_zoom_with_original_intensities(self):
             import numpy as np

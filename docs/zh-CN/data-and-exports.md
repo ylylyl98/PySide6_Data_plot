@@ -59,11 +59,11 @@ PL、DRR 和 Compare 使用以下流程：
 | DRR | `Processed Data/DRR/` | 平均图或导数 DAT、元数据、PNG |
 | Compare | `Processed Data/Compare/` | 各通道 DAT/PNG/元数据及 VP 结果 |
 | MCD | `Processed Data/MCD/<analysis package>/` | 图谱 DAT/PNG/元数据、MCD(B) CSV/PNG、诊断、设置 |
-| MCD Peak Shift | `Processed Data/MCD Peak Shift/<source>_PeakShift/` | 稳定命名的分析 CSV 和元数据旁文件 |
+| MCD Peak Shift | `Processed Data/MCD Peak Shift/<source>_PeakShift/` | 结果 PNG、分析 CSV 和元数据旁文件 |
 | SHG | `Processed Data/SHG/<analysis package>/` | 直角坐标图和极坐标图 PNG、包含角度结果与所有角度光谱的 `shg.xlsx`、`analysis_settings.json` |
 | Power Dependence | `Processed Data/Power Dependence/<package>/` | KK/KKp/VP DAT、PNG、元数据 |
 
-MCD 使用 `<source>_MCD/` 源文件目录，能量和宽度标识（如 `E1.65000eV_W5meV`）用于目录内的文件名。原生 MCD Peak Shift 使用 `<source>_PeakShift/`；文件名包含通道、峰定位能量、扫描方向、跟踪方法、光谱来源、结果类型及短身份哈希。峰位置按 eV 保留六位小数，局部拟合使用定位中心而非拟合模型中心。同一身份重复保存更新原 CSV/元数据，不同中心、方法或结果类型分别保留；时间戳写入元数据，已有时间戳文件及历史条目保留。自选输出目录名为 `MCD Peak Shift` 时直接使用，为 `Processed Data` 时补 `MCD Peak Shift`，其他目录补 `Processed Data/MCD Peak Shift`。长源文件名截短并附哈希；同名但来源路径不同的文件使用独立目录。
+MCD 使用 `<source>_MCD/` 源文件目录，能量和宽度标识（如 `E1.65000eV_W5meV`）用于目录内的文件名。原生 MCD Peak Shift 使用 `<source>_PeakShift/`；文件名包含通道、峰定位能量、扫描方向、跟踪方法、光谱来源、结果类型及短身份哈希。峰位置按 eV 保留六位小数，局部拟合使用定位中心而非拟合模型中心。同一身份重复保存更新原 PNG、CSV 和元数据，不同中心、方法或结果类型分别保留；时间戳写入元数据，已有时间戳文件及历史条目保留。自选输出目录名为 `MCD Peak Shift` 时直接使用，为 `Processed Data` 时补 `MCD Peak Shift`，其他目录补 `Processed Data/MCD Peak Shift`。长源文件名截短并附哈希；同名但来源路径不同的文件使用独立目录。
 
 SHG 单文件分析使用有长度限制的名称 `single_<short-source>_515nm_<identity>`；比较分析使用 `compare_<short-reference>_vs_<short-sample>_515nm_<identity>`。`identity` 为八字符源哈希，重复导出追加数字后缀。
 
@@ -132,7 +132,7 @@ Power 包名称为 `<group>_PowerDep`、`<KK-group>_vs_<KKp-group>_IntensityComp
 
 元数据旁文件与 DAT 放在同一目录；仅读取数值数据时不需要 JSON。生成元数据时，共享核心包含 schema 与应用版本、工作流、数据集类型、创建时间、来源/溯源、处理参数、绘图设置、输出和输出清单。工作流字段进一步记录 DRR 背景、MCD 窗口、SHG 拟合或 Power 配对与对齐信息。
 
-MCD 更新同一来源及中心集合的结果；原生 Peak Shift 更新同一分析身份的结果，新 CSV 和元数据全部生成后再发布，发布失败会回滚。简单结果名使用 `_01` 等防冲突后缀；SHG 和 Power 分析使用防冲突包目录。关联 DAT、PNG 和 JSON 保持相同逻辑文件名主干或位于同一包中。
+MCD 更新同一来源及中心集合的结果；原生 Peak Shift 更新同一分析身份的结果，新 PNG、CSV 和元数据全部生成后再发布，发布失败会回滚。简单结果名使用 `_01` 等防冲突后缀；SHG 和 Power 分析使用防冲突包目录。关联 DAT、PNG 和 JSON 保持相同逻辑文件名主干或位于同一包中。
 
 DRR 文件名保留样品名、平均数量、背景标签和导数类型，例如 `sample_avg3_DR_R_PN_d2E.png`。原生界面按实际背景记录使用 `P`、`N`、`PN`、`PN-Match` 或 `BN`；`PN-Match` 表示组内采用不同 P+N 背景，无法确定类型的外部参考保留 `External`。不追加短 ID、版本号或 `W21_O2_Regrid` 等处理参数；`dE`、`d2E`、`dXdY` 仍区分导数类型。窗口、多项式阶数、网格、背景来源和逐文件分配完整保存在 metadata 中。同一简短名称下的不同处理结果使用数字后缀，完全相同的已保存分析可复用当前名称系列。旧长名文件仍可读取，新导出使用简短命名。
 
@@ -148,7 +148,7 @@ PL 可重新打开这些 DAT。支持相邻 `.metadata.json` 或 `<file>.plotmet
 
 ## PNG 尺寸与成对导出
 
-热图 PNG 默认 `8.0 × 6.2 in @ 150 DPI`（`1200 × 930 px`），不受窗口大小影响。原生 PL/DRR 工具栏中的 **PNG 1.0× / Wide PNG** 和宽度倍数位于 **Save PNG + DAT** 旁边。全新设置从 **PNG 1.0×** 开始；所选模式和倍数是共享导出偏好，在切换测量、分组、PL/DRR 页面及重启后保留。倍数默认 **2.00×**，范围 **1.00×–3.00×**。**1.50×** 为 `1800 × 930 px`，**2.00×** 为 `2400 × 930 px`。
+热图 PNG 默认 `8.0 × 6.2 in @ 150 DPI`（`1200 × 930 px`），不受窗口大小影响。原生 PL/DRR 工具栏中的 **PNG 1.0× / Wide PNG** 和宽度倍数位于 **Save PNG + DAT** 旁边。每次启动时默认使用 **PNG 1.0×**。手动选择 **Wide PNG** 后，切换测量、分组和 PL/DRR 页面时仍保持宽图模式。重启后只记住倍数。倍数默认 **2.00×**，范围 **1.00×–3.00×**。**1.50×** 为 `1800 × 930 px`，**2.00×** 为 `2400 × 930 px`。
 
 高度、字体大小、显示数据范围和 DAT 数值不变。宽图按标题和色条调整顶部空间，侧边距仅保留标签、刻度和色条所需空间；屏幕画布大小不变。选择 **PNG 1.0×** 可回到原始导出布局。
 
@@ -159,7 +159,7 @@ PL 可重新打开这些 DAT。支持相邻 `.metadata.json` 或 `<file>.plotmet
 
 仅显示 DRR 二阶能量导数（D2E）时，**Save PNG + DAT** 还会在后台保存 DRR 图。两个产品都使用显示中 D2E 的 X/Y 范围（包括工具栏缩放），各自保留自己的色阶。界面仍停留在 D2E，各 DAT 仍含完整数值网格。
 
-原宽 PNG 保持原文件名；宽图追加 `_2.0x.png` 等倍数后缀。1.50× 等其他倍数同样保留 1.0× 图。DRR 重复保存复用匹配图像并补齐缺失的所选宽度，不重复生成 DAT；PL 每次导出创建新的防冲突结果名主干和 DAT。旧 Widgets DRR 工具栏的单独 PNG 保存使用同一份冻结图像并遵循相同宽度规则。原生外壳提供 **Save PNG + DAT**，没有这个旧版仅保存 PNG 的工具栏操作。
+原宽 PNG 保持原文件名，宽图追加 `_2.0x.png` 等倍数后缀。1.50× 等其他倍数同样保留 1.0× 图。DRR 重复保存复用匹配图像并补齐缺失的所选宽度，不重复生成 DAT。PL 默认每次导出创建新的防冲突结果名主干和 DAT。开启自动报告后，当前载入的 PL 数据在重复上次相同保存时，会复用经核实的 PNG、DAT 和元数据。重新加载测量后此缓存失效。旧 Widgets DRR 工具栏的单独 PNG 保存使用同一份冻结图像并遵循相同宽度规则。原生外壳提供 **Save PNG + DAT**，没有这个旧版仅保存 PNG 的工具栏操作。
 
 原生外壳的共享 **PNG 1.0× / Wide PNG** 偏好用于 PL/DRR，不是原生 Compare/VP 或 Power 的共享导出设置。原生 MCD 有独立 **PNG width multiplier** 控件，默认 1×，范围 1–4×。旧 Widgets 外壳的工具栏宽度处理范围更广，包括主图 PNG、PNG + DAT 热图（含 Compare/VP 与 Power）以及 MCD Save Results，这是独立兼容路径。其工具栏 PNG 操作加宽当前图，但不改变屏幕绘图。PL 分别输出 Linear/Log 图；桌面端不再提供额外的合并并排 PL PNG。
 

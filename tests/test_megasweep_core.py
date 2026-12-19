@@ -105,15 +105,135 @@ class MegasweepCoreTests(unittest.TestCase):
 
         cut = {'energy': coords, 'axis_values': [0], 'spectra': values[None, :]}
         _, ax = a.plot_line_cut_spectrogram(cut)
-        expected = np.percentile(values[np.isfinite(values)], (0.5, 99.5))
-        np.testing.assert_allclose(ax.collections[0].get_clim(), expected)
+        # The old interpolated 0.5/99.5% limits still included half of each spike.
+        np.testing.assert_allclose(ax.collections[0].get_clim(), (1., 98.))
         self.assertEqual(a.resolve_color_limits([np.nan, np.inf]), (0.0, 1.0))
+        self.assertEqual(a.resolve_color_limits([np.nan, np.inf], spectral_slice=True), (0.0, 1.0))
         self.assertEqual(a.resolve_color_limits([np.nan], -2.0, 3.0), (-2.0, 3.0))
         self.assertEqual(a.resolve_color_limits([1e-12, 2e-12, np.nan]), (1e-12, 2e-12))
         self.assertEqual(a.resolve_color_limits(np.r_[np.zeros(99), 1.0]), (0.0, 1.0))
         low, high = a.resolve_color_limits([4.0, 4.0, np.nan])
         self.assertLess(low, 4.0)
         self.assertGreater(high, 4.0)
+
+    def test_spikes_do_not_set_auto_limits_for_maps_slices_or_movies(self):
+        from core.megasweep import megasweep_analysis as a, spectral_movie as movie
+
+        z = np.arange(24., dtype=float).reshape(4, 6)
+        z[1, 2], z[2, 3] = 1e7, -1e6
+        original = z.copy()
+        x, y = np.arange(6.), np.arange(4.)
+        fig, ax = a.plot_map(*np.meshgrid(x, y), z)
+        self.assertEqual(ax.collections[0].get_clim(), (0., 23.))
+        a.update_map_colors(fig, z, 'jet', -1e6, 1e7)
+        self.assertEqual(ax.collections[0].get_clim(), (-1e6, 1e7))
+        a.update_map_colors(fig, z, 'jet')
+        self.assertEqual(ax.collections[0].get_clim(), (0., 23.))
+        cut = dict(energy=x, axis_values=y, spectra=z, axis_label='Gate',
+                   cut_type='x', fixed_axis_label='Gate', c_value_used=0.)
+        _, ax = a.plot_line_cut_spectrogram(cut)
+        self.assertEqual(ax.collections[0].get_clim(), (0., 23.))
+        view = movie.resolve_sequence_view(lambda value: cut, [0.])
+        self.assertEqual(view['clim'], (0., 23.))
+        renderer = movie.MovieFrameRenderer()
+        self.addCleanup(renderer.close)
+        renderer.render(cut, dict(view, clim=None), movie.MovieOptions(width=420, height=288))
+        self.assertEqual(renderer.mesh.get_clim(), (0., 23.))
+        np.testing.assert_array_equal(z, original)
+
+    def test_spike_guard_is_scale_independent_and_preserves_broad_tails(self):
+        from core.megasweep.megasweep_analysis import resolve_color_limits
+
+        # More spiked cells than the ordinary two-percent cutoff can reject.
+        values = np.r_[np.arange(96), 1e6, 2e6, 3e6, 4e6, np.nan, np.inf]
+        for scale in (1., 1e-12):
+            low, high = resolve_color_limits(values * scale)
+            self.assertAlmostEqual(low / scale, 2.)
+            self.assertAlmostEqual(high / scale, 95.)
+        clean = np.arange(30.)
+        self.assertEqual(resolve_color_limits(clean), (0., 29.))
+        self.assertEqual(resolve_color_limits([[1., 2.], [3., 1e6]]), (1., 3.))
+        self.assertEqual(resolve_color_limits(np.r_[np.zeros(20), 1., 2., 1e6]), (0., 2.))
+        np.testing.assert_allclose(resolve_color_limits(clean, spectral_slice=True),
+                                   np.percentile(clean, (.5, 99.5)))
+        self.assertEqual(resolve_color_limits(np.r_[clean, np.full(10, 1000.)]), (0., 1000.))
+
+    def test_large_grid_limits_match_exact_ranks_even_with_biased_samples(self):
+        from unittest.mock import patch
+        from core.megasweep import megasweep_analysis as a
+
+        rng = np.random.default_rng(17)
+        clean = rng.uniform(-1., 1., 65536)
+        spikes = clean.copy()
+        spikes[1:120] = 1e6
+        spikes[-32:] = -1e6
+        skew = rng.lognormal(size=clean.size)
+        biased = spikes.copy()
+        biased[np.linspace(0, biased.size - 1, 4096, dtype=int)] = 1e5
+        plateau = np.zeros_like(clean)
+        plateau[:30] = np.arange(30.)
+        plateau[-1] = 1e6
+        for values in (clean, spikes, skew, biased, plateau):
+            values.flags.writeable = False
+            with patch.object(a, '_display_percentiles', np.percentile):
+                exact = a.display_extrema(values)
+            self.assertEqual(a.display_extrema(values), exact)
+            for levels, method in (((25, 75), 'nearest'), ((2, 98), 'nearest'), ((.5, 99.5), 'linear')):
+                np.testing.assert_array_equal(a._display_percentiles(values, levels, method=method),
+                                              np.percentile(values, levels, method=method))
+            for spectral in (False, True):
+                with patch.object(a, '_display_percentiles', np.percentile):
+                    expected = a.resolve_color_limits(values, spectral_slice=spectral)
+                self.assertEqual(a.resolve_color_limits(values, spectral_slice=spectral), expected)
+
+    def test_large_map_shortcut_verifies_spikes_outside_sample(self):
+        from core.megasweep import megasweep_analysis as a
+
+        values = np.linspace(-1., 1., 524288)
+        values[10] = 1e6
+        self.assertTrue(a._percentile_guard_redundant(values))
+        for spectral, levels, method in ((True, (.5, 99.5), 'linear'), (False, (2, 98), 'nearest')):
+            np.testing.assert_array_equal(a.resolve_color_limits(values, spectral_slice=spectral),
+                                          np.percentile(values, levels, method=method))
+        # The proposals see no spikes. More than 0.5% of the full data
+        # would still contaminate an unguarded spectral percentile.
+        sampled = np.linspace(0, values.size - 1, 2048, dtype=int)
+        spikes = np.arange(values.size) % 125 == 0
+        spikes[sampled] = False
+        values[spikes] = 1e6
+        self.assertFalse(a._percentile_guard_redundant(values))
+        self.assertGreater(np.percentile(values, 99.5), 1.)
+        self.assertEqual(a.resolve_color_limits(values, spectral_slice=True)[1], 1.)
+
+    def test_movie_extrema_only_run_for_shared_colors_or_rendered_frames(self):
+        from unittest.mock import patch
+        from core.megasweep import spectral_movie as movie
+
+        z = np.arange(24.).reshape(4, 6)
+        z[1, 2] = 1e7
+        z.flags.writeable = False
+        def cut(value):
+            return dict(energy=np.arange(6.), axis_values=np.arange(4.),
+                        spectra=z if value == 0 else np.full_like(z, np.nan),
+                        axis_label='Gate', cut_type='x', fixed_axis_label='Gate', c_value_used=value)
+        stats = {}
+        def view(mode):
+            return movie.resolve_sequence_view(cut, [0, 1], color_mode=mode,
+                                               colors=dict(min=-8, max=8), statistics=stats)
+        with patch.object(movie, 'display_extrema', wraps=movie.display_extrema) as extrema:
+            self.assertEqual(view('manual')['clim'], (-8., 8.))
+            per_frame = view('frame')
+            self.assertEqual(per_frame['values'], [0.])
+            self.assertEqual(per_frame['skipped'][0]['value'], 1.)
+            extrema.assert_not_called()
+            renderer = movie.MovieFrameRenderer()
+            self.addCleanup(renderer.close)
+            renderer.render(cut(0), per_frame, movie.MovieOptions(width=420, height=288, color_mode='frame'))
+            self.assertEqual(renderer.mesh.get_clim(), (0., 23.))
+            self.assertEqual(extrema.call_count, 1)
+            self.assertEqual(view('global')['clim'], (0., 23.))
+            self.assertEqual(view('global')['clim'], (0., 23.))
+            self.assertEqual(extrema.call_count, 2)
 
     def test_transport_and_transformed_topology(self):
         with TemporaryDirectory() as d:

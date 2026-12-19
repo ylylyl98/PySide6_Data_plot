@@ -48,9 +48,12 @@ class CompareColorAdapter:
                 for cube in b._derived.values():
                     values = np.asarray(cube.Z)
                     if group in ('left', 'right'):
-                        energy = np.asarray(cube.energy)
-                        mask = energy < b._values['splitX'] if group == 'left' else energy >= b._values['splitX']
-                        values = values[:, mask]
+                        from core.plotting import resolve_split_boundary
+                        try:
+                            cut, _ = resolve_split_boundary(cube.energy, b._values['splitX'])
+                        except ValueError:
+                            continue
+                        values = values[:, :cut] if group == 'left' else values[:, cut:]
                     parts.append(values[np.isfinite(values)])
                 parts = [part for part in parts if part.size]
                 values = np.concatenate(parts) if parts else np.array([])
@@ -93,11 +96,8 @@ class CompareColorAdapter:
         b = self.bridge
         if not self._keys(group) or not b._derived or b._busy:
             return
-        b._auto_color(group if group in ('left', 'right') else None)
-        if b._heatmap_renders:
+        if b._auto_color(group if group in ('left', 'right') else None, explicit=True):
             b._update_plot_colors()
-        else:
-            b._schedule_plot()
         b._publish()
 
 
@@ -141,8 +141,10 @@ class McdColorAdapter:
 
     def auto(self, group):
         b = self.bridge
-        if group != 'map' or not b._current() or b._values['fixColors']:
-            return
-        from core.processing import compute_auto_limits
-        bounds = compute_auto_limits(b._products.result.cube(b._values['map']))
-        self.apply_pair(group, bounds.vmin, bounds.vmax)
+        if group != 'map' or b._closed or b._exporting or not b._current() or (b._compact and b._values['panel'] != 'map'):
+            return False
+        if b._values['fixColors']:
+            raise ValueError('Color limits are fixed. Release Fix to apply Auto.')
+        cube = b._products.result.cube(b._values['map'])
+        bounds = b._visible_color_limits(cube)
+        return self.apply_pair(group, bounds.vmin, bounds.vmax)

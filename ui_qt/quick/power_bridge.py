@@ -29,6 +29,7 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
     logMessage = Signal(str)
     sourceDialogRequested = Signal(str, bool)
     operationCompleted = Signal(str, float)
+    exportCompleted = Signal(str, object)
     _completed = Signal(str, int, object, str, float)
 
     def __init__(self, *, settings: QSettings, parent=None):
@@ -262,12 +263,15 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
                 self._message("These unchanged sweeps and settings already have a saved combination. Open existing or create another.")
             else:
                 path = Path(payload["path"])
+                if payload["created"]:
+                    self.exportCompleted.emit(self._combination_root, [str(path), str(path.with_suffix(".combine.json"))])
                 self._message("Saved combined sweep: " + path.name if payload["created"] else "Opening existing combined sweep: " + path.name)
                 self._extra = tuple(dict.fromkeys([*self._extra, self._relative(path)]))
                 self._open_after_catalog = self._relative(path)
                 self._request_catalog()
         elif kind == "export":
             self._result_paths = payload
+            self.exportCompleted.emit(self._export_root, list(payload))
             self._message(f"Saved Power package with {len(payload)} files in {elapsed / 1000:.3f} s.")
             self._request_catalog()
         self.operationCompleted.emit(kind, elapsed)
@@ -539,6 +543,7 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
             return
         from ui_qt.quick.power_workflow import save_review
         folder, payload = self._folder, self._review
+        self._combination_root = folder
         compatible, filename = self._compatible, self._review_state.get("filename", "")
         self._start("save", lambda cancellation: save_review(folder, payload, compatible=compatible,
             filename=filename, disposition=disposition, cancellation=cancellation))
@@ -653,10 +658,21 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
                 if value >= self._values[other] if minimum else value <= self._values[other]:
                     self._message("Power minimum must be less than maximum.")
                     return
+            if (key in {"vmin", "vmax", "leftMin", "leftMax", "rightMin", "rightMax"}
+                    and self._values["colorLog"] and value <= 0):
+                self._message("Log color limits must be positive.")
+                return
         else:
             value = str(value)
         if old == value:
             return
+        if key in {"colorLog", "split", "mode"}:
+            options = {**self._values, key: value}
+            if options["colorLog"] and options["mode"] != "vp":
+                active = ("leftMin", "leftMax", "rightMin", "rightMax") if options["split"] else ("vmin", "vmax")
+                if any(self._fixed[limit] and options[limit] <= 0 for limit in active):
+                    self._message("Log color scale requires positive fixed limits. Edit or unfix the active limit first.")
+                    return
         if key == "mode":
             paired = "KKp" in self._raw_results
             if value == "single" and paired or value in {"intensity", "vp"} and not paired:
@@ -688,9 +704,12 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
         elif key in {"vmin", "vmax", "vpMin", "vpMax", "leftMin", "leftMax", "rightMin", "rightMax", "cmap"} and self._stage == "plot" and self._heatmap_renders:
             self._update_plot_colors()
         elif key not in {"historyFilter", "query", "showOlder"}:
-            if key == "split" and value:
-                self._auto_color("left")
-                self._auto_color("right")
+            if key in {"split", "colorLog"} and self._values["mode"] != "vp":
+                if self._values["split"]:
+                    self._auto_color("left")
+                    self._auto_color("right")
+                elif key == "colorLog" or (self._values["colorLog"] and self._values["vmin"] <= 0):
+                    self._auto_color()
             self._schedule_plot()
         self._publish()
 
@@ -745,9 +764,15 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
         elif action in {"auto-x", "auto-y", "auto-color", "auto-left", "auto-right"}:
             if action in {"auto-x", "auto-y"}:
                 self._auto_axes(action[-1])
+                self._schedule_plot()
             else:
-                self._auto_color(action[5:] if action in {"auto-left", "auto-right"} else None)
-            self._schedule_plot()
+                from ui_qt.quick.heatmap_style import channel_auto_sides
+                split = self._values["split"] and self._values["mode"] != "vp"
+                changed = False
+                for side in channel_auto_sides(action, split):
+                    changed |= self._auto_color(side, explicit=True)
+                if changed:
+                    self._update_plot_colors()
         elif action in {"previous-power", "next-power"} and self._products:
             import numpy as np
             cube = next(iter(self._products["cubes"].values()))
@@ -774,6 +799,7 @@ class PowerBridge(PowerAnalysisMixin, PowerPlotMixin, QObject):
         cube = next(iter(products["cubes"].values()))
         params, intensity = self._params(cube, vp=selection["mode"] == "vp"), self._params(cube, vp=False)
         peak_payload = self._analysis_export_payload() if self._analysis_enabled() else None
+        self._export_root = folder
         self._message("Saving a complete Power data, figure and analysis package…")
         self._start("export", lambda cancellation: export_package(folder, selection, results, products, params,
             intensity, signatures=signatures, log_power=values["powerLog"], peak_payload=peak_payload, cancellation=cancellation))

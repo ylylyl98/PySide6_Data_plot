@@ -66,6 +66,10 @@ GitHub 的源码 ZIP 与便携版应用安装包不同。
 | [Megasweep](docs/zh-CN/megasweep.md) | 双轴 PL／Reflection、标量输运、光谱切片与视频 | 二维图、线切、CSV／PNG 和 MP4 |
 | Peak Analysis | 在独立工作区检测、拟合和检查光谱分支 | 拟合、诊断及保存的分析结果 |
 | Slides | 查找已导出的 PNG 并编排 PowerPoint | 带有嵌入图片、可编辑布局和文字说明的幻灯片 |
+| Report | 首次选择实验目录时绑定报告目录，之后继续在分析页保存 | 按测量或日期浏览的离线 HTML、器件图、可编辑编排和单图历史 |
+
+Windows 上，关闭 DPTK 后仍可在后台更新已绑定的报告。换电脑查看时，将 HTML 和旁边的
+`.assets` 目录一起同步，再用浏览器打开。见[在分析页自动生成报告](docs/zh-CN/user-guide.md#在分析页自动生成报告)。
 
 不同工作流要求不同输入格式。处理新的文件类型前，请阅读[使用指南](docs/zh-CN/user-guide.md)
 和[数据说明](docs/zh-CN/data-and-exports.md)。

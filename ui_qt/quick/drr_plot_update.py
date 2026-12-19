@@ -1,5 +1,54 @@
-"""Update compatible DRR products without rebuilding axes and colorbars."""
+"""Lay out and update interactive DRR maps."""
 from __future__ import annotations
+
+import re
+
+
+def single_drr_title_position(axis, renderer):
+    """Fit the current source to the map on each draw, including resize and reuse."""
+    position = axis.get_position(original=True)
+    width = position.width * axis.figure.bbox.width
+    height = (1 - position.y1) * axis.figure.bbox.height - renderer.points_to_pixels(6)
+    title = axis.title
+    full = str(axis._dptk_heatmap_params.title).replace("\n", " ")
+
+    def fits(text):
+        title.set_text(text)
+        box = title.get_window_extent(renderer)
+        return box.width <= width and box.height <= height
+
+    title.set_fontsize(10)
+    if fits(full):
+        return position
+
+    # Keep gate formulas intact and prefer a break between filename fields.
+    parts = re.findall(r"\$[^$]*\$|.", full)
+    middle = len(parts) // 2
+    breaks = [i for i, part in enumerate(parts, 1) if part in ("_", " ", "~", "|")]
+    split = min(breaks, key=lambda i: abs(i - middle), default=middle)
+    for size in (9, 8):
+        title.set_fontsize(size)
+        if fits(full):
+            return position
+        for index in (split, middle):
+            if fits("".join(parts[:index]) + "\n" + "".join(parts[index:])):
+                return position
+
+    # On exceptionally narrow plots keep both the sample ID and run suffix.
+    separator = "…\n" if fits("…\n…") else "…"
+
+    def shortened(n):
+        return "".join(parts[:n]) + separator + "".join(parts[len(parts) - n:])
+
+    low, high = 0, middle
+    while low < high:
+        n = (low + high + 1) // 2
+        if fits(shortened(n)):
+            low = n
+        else:
+            high = n - 1
+    title.set_text(shortened(low) if low else "…")
+    return position
 
 
 def reuse_drr_plot(owner):
@@ -35,13 +84,12 @@ def reuse_drr_plot(owner):
         render, previous, _ = record
         cube = owner._drr_products.second if name == "second" else owner._cube
         params = owner._drr_display.heatmap_params(cube, name)
-        header = render.colorbar_host
         if (geometry(params) != geometry(axis._dptk_heatmap_params)
                 or cube.Z.shape != previous.Z.shape
                 or not np.array_equal(cube.energy, previous.energy)
                 or not np.array_equal(cube.gate, previous.gate)
                 or any(image.axes is not axis for image in render.images)
-                or header is None or not hasattr(header, "_dptk_header_title")):
+                or (len(names) > 1 and render.colorbar_host is None)):
             return False
         updates.append((axis, render, previous, cube, params, name))
     if all(previous is cube for _, _, previous, cube, _, _ in updates):
@@ -52,10 +100,8 @@ def reuse_drr_plot(owner):
     for index, (axis, render, previous, cube, params, name) in enumerate(updates):
         update_heatmap_colors(render, cube, params)
         axis._dptk_quick_render = (render, cube, name)
+        # Single-map titles follow these params. Paired product labels are fixed.
         axis._dptk_heatmap_params = params
-        title = ("ΔR/R" if name == "raw" else "Derivative") if len(names) > 1 else params.title
-        render.colorbar_host._dptk_header_title = title
-        axis.title.set_text(title)
         axis.set_xlim(params.xlim)
         axis.set_ylim(params.ylim)
         selected_gate, spectrum = nearest_gate_spectrum(cube, gate)

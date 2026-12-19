@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from core.drr_d2e_settings import DEFAULT_SIGMA_MEV, GAUSSIAN_RADIUS_SIGMAS, D2eSettings
+
 
 _MODE_LABELS = {"self-first": "DR/R Self First", "self-last": "DR/R Self",
                 "external": "DR/R External", "fitted": "DR/R Fitted", "imported": "DR/R Imported"}
@@ -28,6 +30,9 @@ class DrrRequest:
     restore_centers: bool = True
     experiment_folder: str = ""
     background_recipe: object = None
+    # Existing programmatic requests specify their own SG parameters.
+    d2e_mode: str = "sg"
+    gaussian_sigma_mev: float = DEFAULT_SIGMA_MEV
 
 
 @dataclass(frozen=True)
@@ -37,12 +42,14 @@ class DrrProducts:
     raw: object
     second: object | None
     raw_window: int
-    second_window: int
+    second_window: int | None
     second_error: str = ""
     input_signatures: tuple = ()
     history_candidates: object = None
     background_references: tuple = ()
     raw_snapshot: object = None
+    d2e: D2eSettings | None = None
+    certified_bn: bool = False
 
 
 def background_context(request):
@@ -91,39 +98,54 @@ def _input_signatures(request):
 def _validate_managed_settings(request):
     """A managed reference cannot bypass its SG certificate via the file picker."""
     if request.background_mode != "external":
-        return
+        return False
     from core.drr_bn_store import DrrBnStore, is_bn_calibration_source
     folder = request.experiment_folder or str(Path(request.files[0]).parent)
     recipe = request.background_recipe
     names = tuple(dict.fromkeys((*request.backgrounds,
         *(name for assignment in recipe.assignments for name in assignment.baseline_source_files)))) if recipe else request.backgrounds
+    calibration = recipe.draft.calibration if recipe is not None and recipe.draft is not None else None
+    certified = bool(calibration and not calibration["original"])
     for name in names:
         if not is_bn_calibration_source(folder, name):
             continue
+        certified = True
         version = DrrBnStore(folder).version_for_csv(name)
         if (not version.fresh or not version.eligible or version.validation_status not in ("accepted", "single_pair")
                 or version.source_identity.get("y_axis") != request.y_axis
                 or (version.settings.get("derivative_window"), version.settings.get("derivative_polyorder"))
                     != (request.window, request.polyorder)):
             raise ValueError("The managed BN reference needs current joint DR/R + D2E validation or single-measurement calibration checks at these SG settings.")
+    return certified
 
 
-def process_drr(source, request: DrrRequest, *, input_signatures=(), background_references=(), raw_snapshot=None) -> DrrProducts:
+def process_drr(source, request: DrrRequest, *, input_signatures=(), background_references=(),
+                raw_snapshot=None, certified_bn=None) -> DrrProducts:
     from core.processing import apply_sg_derivative_energy
+    if certified_bn is None:
+        certified_bn = _validate_managed_settings(request)
     raw, raw_window = apply_sg_derivative_energy(
         source, derivative=request.raw_derivative,
         window_length=request.window, polyorder=request.polyorder)
     # A valid raw map remains usable when it has too few samples for a
     # derivative. The unavailable derivative is reported and cannot export.
-    second, second_window, error = None, request.window, ""
+    second, second_window, error, d2e = None, request.window, "", None
     try:
-        second, second_window = apply_sg_derivative_energy(
-            source, derivative=request.second_derivative,
-            window_length=request.window, polyorder=request.polyorder)
+        if request.second_derivative == 2:
+            from core.drr_d2e import energy_second
+            second, d2e = energy_second(source, mode=request.d2e_mode, window=request.window,
+                                        polyorder=request.polyorder, certified_bn=certified_bn,
+                                        sigma_mev=request.gaussian_sigma_mev)
+            second_window = d2e.window
+        else:
+            second, second_window = apply_sg_derivative_energy(
+                source, derivative=request.second_derivative,
+                window_length=request.window, polyorder=request.polyorder)
     except ValueError as exc:
         error = str(exc)
     return DrrProducts(request, source, raw, second, raw_window, second_window, error, input_signatures,
-        background_references=tuple(background_references), raw_snapshot=raw_snapshot)
+        background_references=tuple(background_references), raw_snapshot=raw_snapshot,
+        d2e=d2e, certified_bn=certified_bn)
 
 
 def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
@@ -137,6 +159,7 @@ def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
         request = replace(request, background_mode="imported", backgrounds=(), background_recipe=None)
     signatures = _input_signatures(request)
     verified_signatures = None
+    certified_bn = False
     references, raw_snapshot = (), None
     if suffixes & {".dat", ".xlsx"}:
         if len(paths) != 1:
@@ -150,7 +173,7 @@ def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
             source = load_drr_map_cube(str(path.parent), path.name, y_axis=request.y_axis)
     elif suffixes == {".csv"}:
         folder = str(paths[0].parent)
-        _validate_managed_settings(request)
+        certified_bn = _validate_managed_settings(request)
         if request.background_recipe is not None:
             from ui_qt.quick.drr_background_workflow import load_with_recipe
             loaded = load_with_recipe(background_context(request), request.background_recipe,
@@ -177,7 +200,8 @@ def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
     candidates = find_candidates(request.experiment_folder or str(paths[0].parent), request.files,
         restore_files=request.restore_files, restore_centers=request.restore_centers)
     return replace(process_drr(source, request, input_signatures=signatures,
-        background_references=references, raw_snapshot=raw_snapshot), history_candidates=candidates)
+        background_references=references, raw_snapshot=raw_snapshot, certified_bn=certified_bn),
+        history_candidates=candidates)
 
 
 def _export_mode_label(request):
@@ -283,9 +307,11 @@ def export_drr(products: DrrProducts, *, folder, raw_params, second_params, view
             raise ValueError(products.second_error or "The derivative is not available.")
         derivative = request.raw_derivative if name == "raw" else request.second_derivative
         used_window = products.raw_window if name == "raw" else products.second_window
+        d2e = products.d2e if name == "second" else None
+        order = d2e.polyorder if d2e else request.polyorder
+        grid = d2e.grid if d2e else "More correct (regrid)"
         base = build_drr_export_base(request.files[0], len(request.files), filename_mode,
-            derivative if isinstance(derivative, int) else None, used_window,
-            request.polyorder, "More correct (regrid)")
+            derivative if isinstance(derivative, int) else None, used_window, order, grid)
         if isinstance(derivative, tuple):
             from core.drr_mixed_derivative import effective_window
             used_y = effective_window(derivative[1], len(cube.gate), request.polyorder)
@@ -295,9 +321,18 @@ def export_drr(products: DrrProducts, *, folder, raw_params, second_params, view
                 "self-last": "Self (last frame)", "external": "External", "fitted": "Fitted (sample)", "imported": "Imported map"}[request.background_mode],
             baseline_which=request.background_frame, average_count=len(request.files),
             y_axis=request.y_axis, derivative_order=2 if isinstance(derivative, tuple) else derivative,
-            sg_window=used_window, sg_polyorder=request.polyorder,
-            savgol_window=used_window, savgol_polyorder=request.polyorder,
-            derivative_grid="More correct (regrid)")
+            derivative_grid=grid)
+        if d2e and d2e.method == "gaussian":
+            processing.update(gaussian_sigma_mev=d2e.sigma_mev, gaussian_sigma_points=d2e.sigma_points,
+                              gaussian_truncate=GAUSSIAN_RADIUS_SIGMAS)
+        else:
+            processing.update(sg_window=used_window, sg_polyorder=order,
+                              savgol_window=used_window, savgol_polyorder=order)
+            if d2e:
+                processing.update(d2e_window_mev=d2e.span_mev)
+        if d2e:
+            processing.update(d2e_mode=request.d2e_mode, d2e_method=d2e.method,
+                              d2e_reason=d2e.reason, d2e_version=2)
         processing.update(background_metadata)
         if isinstance(derivative, tuple):
             processing.update(derivative_axes="XY", derivative_order_x=1, derivative_order_y=1,

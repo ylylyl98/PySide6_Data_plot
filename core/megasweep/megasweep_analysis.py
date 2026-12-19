@@ -75,20 +75,127 @@ def resolve_dataset_output_dir(base_dir: str, csv_path: str) -> str:
     return os.path.join(resolved_base, folder_name)
 
 
+def _percentile_guard_redundant(finite):
+    """Prove that even the 0.5% slice limits already exclude every possible spike."""
+    n = finite.size
+    # The extra full-grid counts only pay off on large maps.
+    if n < 524288:
+        return False
+    sample = finite[np.linspace(0, n - 1, 2048, dtype=int)]
+    lo, a, b, hi = np.percentile(sample, (.5, 32, 68, 99.5), method='nearest', overwrite_input=True)
+    # A skewed spectrum often needs a full check. Reject that case cheaply.
+    span = 12 * (b - a)
+    if a >= b or lo < a - span or hi > b + span:
+        return False
+    # Verify Q1 <= a < b <= Q3 on the entire input. The resulting fences
+    # are inside the actual fences used by display_extrema.
+    if (np.count_nonzero(finite <= a) <= round(.25 * (n - 1))
+            or np.count_nonzero(finite >= b) < n - round(.75 * (n - 1))):
+        return False
+    # Leave both interpolation neighbours inside the fences. Map limits
+    # at 2/98% are further inside, and Q1 < Q3 excludes a flat result.
+    allowance = (n - 1) // 200
+    return (np.count_nonzero(finite < a - span) < allowance
+            and np.count_nonzero(finite > b + span) < allowance)
+
+
+def _display_percentiles(finite, levels, *, method):
+    """Select exact ranks from narrow ranges on large maps and movie slices.
+
+    The sample only suggests search intervals. Count the full data below
+    and inside each interval to prove it contains the required ranks. A
+    biased sample or a miss falls back to NumPy on the full data.
+    """
+    n = finite.size
+    if n >= 32768 and finite.ndim == 1:
+        sample = finite[np.linspace(0, n - 1, 4096, dtype=int)]
+        margin = 2 if levels[0] == 25 else 1
+        brackets = np.clip(np.asarray(levels)[:, None] + [-margin, margin], 0, 100)
+        bounds = np.percentile(sample, brackets, method='nearest', overwrite_input=True)
+        result = []
+        for level, (lower, upper) in zip(levels, bounds):
+            rank = (level / 100) * (n - 1)
+            index = round(rank) if method == 'nearest' else int(rank)
+            below = finite < lower
+            first = index - np.count_nonzero(below)
+            last = first + int(method == 'linear')
+            if first < 0:
+                break
+            inside = ~below & (finite <= upper)
+            if last >= np.count_nonzero(inside):
+                break
+            if lower == upper:
+                result.append(lower)
+                continue
+            candidates = finite[inside]
+            candidates.partition((first, last))
+            if first == last:
+                result.append(candidates[first])
+            else:
+                # Match NumPy's interpolation between adjacent order statistics.
+                result.append(np.quantile(candidates[first:last + 1], rank - index))
+        else:
+            return result
+    return np.percentile(finite, levels, method=method)
+
+
+def display_extrema(finite):
+    """Bound automatic colors without changing any measured samples.
+
+    A percentile can interpolate towards a cosmic-ray spike, particularly
+    on small maps. Only exclude sparse tails separated by a large gap from
+    the central distribution. Use relative distances even for pA signals.
+    """
+    minimum, maximum = finite.min(), finite.max()
+    low, high = float(minimum), float(maximum)
+    if finite.size < 4 or low == high:
+        return low, high
+    q1, q3 = _display_percentiles(finite, (25, 75), method='nearest')
+    spread = q3 - q1
+    if spread == 0:
+        # On a broad plateau, estimate the scale from off-plateau values.
+        # A sparse binary map alone gives no evidence of a separated spike.
+        deviations = np.abs(finite[finite != q1] - q1)
+        if deviations.size < 2:
+            return low, high
+        spread = np.percentile(deviations, 50, method='lower')
+    max_tail = max(1, finite.size // 10)
+    if low < q1 - 12 * spread:
+        tail = finite < q1 - 12 * spread
+        if np.count_nonzero(tail) <= max_tail:
+            edge = np.min(finite, where=~tail, initial=maximum)
+            if edge - finite[tail].max() > 4 * max(spread, q1 - edge):
+                low = float(edge)
+    if high > q3 + 12 * spread:
+        tail = finite > q3 + 12 * spread
+        if np.count_nonzero(tail) <= max_tail:
+            edge = np.max(finite, where=~tail, initial=minimum)
+            if finite[tail].min() - edge > 4 * max(spread, edge - q3):
+                high = float(edge)
+    return low, high
+
+
 def resolve_color_limits(values, vmin=None, vmax=None, *, spectral_slice=False):
     """Return the color limits used by both the live view and exported plots."""
     if vmin is None or vmax is None:
         array = np.asarray(values, dtype=float)
-        finite = array[np.isfinite(array)]
-        low, high = (float(finite.min()), float(finite.max())) if finite.size else (0.0, 1.0)
-        lower, upper = low, high
-        if spectral_slice and high > low:
-            lower, upper = np.percentile(finite, (0.5, 99.5))
-        elif finite.size >= 50 and high > low:
-            # At 50 samples each tail can exclude at least one whole cell.
-            lower, upper = np.percentile(finite, (2, 98), method='nearest')
-        if low <= lower < upper <= high:
-            low, high = lower, upper
+        valid = np.isfinite(array)
+        all_valid = valid.all()
+        finite = array.ravel() if all_valid else array[valid]
+        levels, method = ((.5, 99.5), 'linear') if spectral_slice else ((2, 98), 'nearest')
+        if not finite.size:
+            low, high = 0.0, 1.0
+        elif _percentile_guard_redundant(finite):
+            # Reuse only a private Boolean-indexed copy for partitioning.
+            low, high = np.percentile(finite, levels, method=method, overwrite_input=not all_valid)
+        else:
+            low, high = display_extrema(finite)
+            # At 50 samples each 2% tail can exclude at least one whole cell.
+            if (spectral_slice or finite.size >= 50) and high > low:
+                lower, upper = _display_percentiles(finite, levels, method=method)
+                lower, upper = max(low, lower), min(high, upper)
+                if lower < upper:
+                    low, high = lower, upper
         vmin = low if vmin is None else vmin
         vmax = high if vmax is None else vmax
     v0, v1 = float(vmin), float(vmax)

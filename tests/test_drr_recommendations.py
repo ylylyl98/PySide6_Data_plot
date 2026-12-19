@@ -140,6 +140,15 @@ def _isolated():
             self.assertIsNone(self.state._split_scale('second'))
             self.assertFalse(self.state._memory.borrowed)
 
+        def test_new_preview_band_recovers_dormant_out_of_range_raw_scale(self):
+            self.distinct_bands()
+            self.state._numbers.update({'raw.middle_vmin': 5., 'raw.middle_vmax': 6.})
+            self.assertEqual(len(self.state.apply_preview_regions()), 2)
+            limits = self.state._split_scale('raw')
+            self.assertLess(limits.middle_vmin, 0.)
+            self.assertTrue(self.state.invoke('auto.raw.middle'))
+            self.assertEqual(self.state._split_scale('raw'), limits)
+
         def test_preview_regions_preserve_existing_single_and_split_layouts(self):
             self.distinct_bands()
             memory = self.state._memory
@@ -247,6 +256,39 @@ def _isolated():
             restored.sync_cube(self.raw, self.second)
             self.assertTrue(restored.restore_candidates(find_candidates(self.tmp.name, ['a_720nmc.csv']), folder=self.tmp.name, files=['a_720nmc.csv']))
             self.assertEqual(expected, (restored.snapshot['numbers']['raw.left_vmin']['value'], restored.snapshot['numbers']['raw.left_vmax']['value']))
+
+        def test_auto_uses_saved_zoom_and_rejects_hidden_or_fixed_regions(self):
+            self.assertTrue(self.state.setChoice('regionCount', 1))
+            self.state._memory.viewport = dict(xlim=(1.25, 1.75), ylim=(-.5, .5))
+            right = (self.value('raw.right_vmin'), self.value('raw.right_vmax'))
+            self.assertFalse(self.state.invoke('auto.raw.right'))
+            self.assertIn('visible', self.state.error)
+            self.assertEqual(right, (self.value('raw.right_vmin'), self.value('raw.right_vmax')))
+            self.assertTrue(self.state.invoke('auto.raw.left'))
+            expected = np.percentile(self.raw.Z[5:16, 15:46], [.01, 99.99])
+            np.testing.assert_allclose([self.value('raw.left_vmin'), self.value('raw.left_vmax')],
+                                       np.round(expected, 6))
+            for bound in ('vmin', 'vmax'):
+                self.assertTrue(self.state.setFlag('fix.raw.left_' + bound, True))
+            self.assertFalse(self.state.invoke('auto.raw.left'))
+            self.assertIn('fixed', self.state.error)
+            self.assertTrue(self.state.setFlag('fix.raw.left_vmin', False))
+            self.assertTrue(self.state.invoke('auto.raw.left'))
+            self.assertFalse(self.state.error)
+
+        def test_tiny_positive_range_survives_auto_recommendation_and_restore(self):
+            z = np.linspace(1e-7, 2e-7, self.raw.Z.size).reshape(self.raw.Z.shape)
+            tiny = replace(self.raw, Z=z)
+            self.state.sync_cube(tiny)
+            self.assertTrue(self.state.setFlag('log', True), self.state.error)
+            for command, percentiles in (('auto.raw', (.01, 99.99)), ('recommend.overall.raw', (1, 99))):
+                self.assertTrue(self.state.invoke(command), self.state.error)
+                expected = np.percentile(z, percentiles)
+                np.testing.assert_allclose([self.value('raw.vmin'), self.value('raw.vmax')], expected)
+            saved = self.state.capture_state(['tiny.csv'])
+            self.assertTrue(self.state.restore_candidates({'exact': saved}, folder=self.tmp.name, files=['tiny.csv']))
+            params = self.state.heatmap_params(tiny)
+            np.testing.assert_allclose([params.vmin, params.vmax], expected)
 
         def test_empty_region_reports_error_without_changes(self):
             self.raw.Z[:, :] = np.nan

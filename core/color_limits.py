@@ -1,6 +1,7 @@
 """Pure, frozen ROI color statistics shared by display and export workers."""
 from dataclasses import dataclass
 import numpy as np
+from core.display_recommendations import select_grid
 from core.plotting import resolve_split_boundary
 
 
@@ -28,7 +29,7 @@ def calculate_bounds(cubes, request):
         ymask = (y >= min(request.ylim)) & (y <= max(request.ylim))
         z = np.asarray(cube.Z)
         if not request.fallback_full or (np.any(mask) and np.any(ymask)):
-            z = z[np.ix_(ymask, mask)]
+            z = select_grid(z, ymask, mask)
         values = z[np.isfinite(z)]
         if request.log:
             positive = values[values > 0]
@@ -39,7 +40,10 @@ def calculate_bounds(cubes, request):
             chunks.append(values)
     if not chunks:
         return None
-    lo, hi = map(float, np.nanpercentile(np.concatenate(chunks), [.01, 99.99]))
+    # Boolean indexing owns the finite samples, so partitioning this buffer
+    # cannot reorder any values in the source cube or selected grid view.
+    sample = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
+    lo, hi = map(float, np.nanpercentile(sample, [.01, 99.99], overwrite_input=True))
     if request.zero and not request.log:
         hi = max(abs(lo), abs(hi), 1e-12)
         return -hi, hi

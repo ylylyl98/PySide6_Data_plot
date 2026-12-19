@@ -46,6 +46,7 @@ class ShgBridge(QObject):
     logMessage = Signal(str)
     sourceDialogRequested = Signal(str, bool)
     operationCompleted = Signal(str, float)
+    exportCompleted = Signal(str, object)
     _completed = Signal(int, str, object, str, float)
 
     def __init__(self, *, settings: QSettings, parent=None):
@@ -264,6 +265,7 @@ class ShgBridge(QObject):
             self._schedule_plot()
         else:
             self._result_paths = [str(path) for path in payload.values()]
+            self.exportCompleted.emit(self._export_root, list(self._result_paths))
             self._message(f"SHG export completed: {len(payload)} files in {elapsed / 1000:.3f} s.")
             self._refresh_catalog(force=True)
         self.operationCompleted.emit(kind, elapsed)
@@ -483,61 +485,81 @@ class ShgBridge(QObject):
         self._cancellation = cancellation = LoadCancellation()
         products = self._products
         include_csv, include_cleaned = self._values["exportCsv"], self._values["exportCleaned"]
+        self._export_root = products.request.folder
         normalized = products.request.mode == "compare" and self._values["comparisonView"] == "normalized"
         self._busy, self._operation = True, "export"
         self._message("Saving SHG plots, workbook and settings…")
         self._start(self._sequence, "export", lambda: export_shg(products, cancellation,
             include_csv=include_csv, include_cleaned=include_cleaned, normalized=normalized))
 
+    def _saved_settings(self, payload):
+        if not isinstance(payload, dict) or str(payload.get("workflow", "")).casefold() != "shg":
+            raise ValueError("Select an SHG export settings JSON.")
+        settings = payload.get("processing_settings", payload.get("settings"))
+        if not isinstance(settings, dict):
+            raise ValueError("The SHG JSON has no processing settings.")
+        translated = {
+            "autoCenter": settings.get("automatic_center", False),
+            "peakCenter": settings["peak_center_nm"],
+            "halfRange": .5 * (float(settings["gate_max_nm"]) - float(settings["gate_min_nm"])),
+            "sidebandGap": float(settings["gate_min_nm"]) - float(settings["left_max_nm"]),
+            "sidebandWidth": float(settings["left_max_nm"]) - float(settings["left_min_nm"]),
+        }
+        mapping = dict(background_method="backgroundMethod", sigma_clip="sigmaClip", remove_cosmic_rays="cosmicEnabled",
+            cosmic_threshold_mad="cosmicThreshold", cosmic_window_points="cosmicWindow", cosmic_max_width_points="cosmicMaxWidth",
+            angle_scale="angleScale", angle_offset_deg="angleOffset", include_failed_rows="includeFailed")
+        translated.update({target: settings[source] for source, target in mapping.items() if source in settings})
+        translated["angleWrap"] = str(int(settings["angle_wrap_deg"])) if settings.get("angle_wrap_deg") else "none"
+        twist = payload.get("twist_fit") or {}
+        fits = payload.get("angular_fits") or {}
+        if not isinstance(twist, dict) or not isinstance(fits, dict):
+            raise ValueError("The SHG JSON has invalid fitting results.")
+        fit = payload.get("angular_fit") or twist.get("reference_fit") or next(
+            (item for item in fits.values() if isinstance(item, dict) and item), {})
+        if not isinstance(fit, dict):
+            raise ValueError("The SHG JSON has invalid fitting results.")
+        fit_settings = payload.get("fit_settings", fit.get("settings", {}))
+        if not isinstance(fit_settings, dict):
+            raise ValueError("The SHG JSON has invalid fitting settings.")
+        fit_map = dict(enabled="fitEnabled", angle_min_deg="fitMin", angle_max_deg="fitMax",
+            use_uncertainty_weights="fitWeights", include_excluded_rows="fitIncludeExcluded", phase_branch="phaseBranch")
+        translated["fitEnabled"] = bool(fit)
+        translated.update({target: fit_settings[source] for source, target in fit_map.items() if fit_settings.get(source) is not None})
+        if "phase_branch" in twist:
+            translated["phaseBranch"] = twist["phase_branch"]
+        context = dict(self._values, **translated)
+        context["cosmicWindow"] = self._normalize("cosmicWindow", context["cosmicWindow"])
+        translated = {key: self._normalize(key, value, values=context) for key, value in translated.items()}
+        if translated.get("fitMin", self._values["fitMin"]) > translated.get("fitMax", self._values["fitMax"]):
+            raise ValueError("The saved SHG fit angle range is invalid.")
+        return translated
+
     def _import_settings(self, name):
         import json
         try:
             payload = json.loads(Path(name).read_text(encoding="utf-8"))
-            if not isinstance(payload, dict) or str(payload.get("workflow", "")).casefold() != "shg":
-                raise ValueError("Select an SHG export settings JSON.")
-            settings = payload.get("processing_settings", payload.get("settings"))
-            if not isinstance(settings, dict):
-                raise ValueError("The SHG JSON has no processing settings.")
-            translated = {
-                "autoCenter": settings.get("automatic_center", False),
-                "peakCenter": settings["peak_center_nm"],
-                "halfRange": .5 * (float(settings["gate_max_nm"]) - float(settings["gate_min_nm"])),
-                "sidebandGap": float(settings["gate_min_nm"]) - float(settings["left_max_nm"]),
-                "sidebandWidth": float(settings["left_max_nm"]) - float(settings["left_min_nm"]),
-            }
-            mapping = dict(background_method="backgroundMethod", sigma_clip="sigmaClip", remove_cosmic_rays="cosmicEnabled",
-                cosmic_threshold_mad="cosmicThreshold", cosmic_window_points="cosmicWindow", cosmic_max_width_points="cosmicMaxWidth",
-                angle_scale="angleScale", angle_offset_deg="angleOffset", include_failed_rows="includeFailed")
-            translated.update({target: settings[source] for source, target in mapping.items() if source in settings})
-            translated["angleWrap"] = str(int(settings["angle_wrap_deg"])) if settings.get("angle_wrap_deg") else "none"
-            twist = payload.get("twist_fit") or {}
-            fits = payload.get("angular_fits") or {}
-            if not isinstance(twist, dict) or not isinstance(fits, dict):
-                raise ValueError("The SHG JSON has invalid fitting results.")
-            fit = payload.get("angular_fit") or twist.get("reference_fit") or next(
-                (item for item in fits.values() if isinstance(item, dict) and item), {})
-            if not isinstance(fit, dict):
-                raise ValueError("The SHG JSON has invalid fitting results.")
-            fit_settings = payload.get("fit_settings", fit.get("settings", {}))
-            if not isinstance(fit_settings, dict):
-                raise ValueError("The SHG JSON has invalid fitting settings.")
-            fit_map = dict(enabled="fitEnabled", angle_min_deg="fitMin", angle_max_deg="fitMax",
-                use_uncertainty_weights="fitWeights", include_excluded_rows="fitIncludeExcluded", phase_branch="phaseBranch")
-            translated["fitEnabled"] = bool(fit)
-            translated.update({target: fit_settings[source] for source, target in fit_map.items() if fit_settings.get(source) is not None})
-            if "phase_branch" in twist:
-                translated["phaseBranch"] = twist["phase_branch"]
-            context = dict(self._values, **translated)
-            context["cosmicWindow"] = self._normalize("cosmicWindow", context["cosmicWindow"])
-            translated = {key: self._normalize(key, value, values=context) for key, value in translated.items()}
-            if translated.get("fitMin", self._values["fitMin"]) > translated.get("fitMax", self._values["fitMax"]):
-                raise ValueError("The saved SHG fit angle range is invalid.")
-            self._values.update(translated)
+            self._values.update(self._saved_settings(payload))
             self._values["cosmicMaxWidth"] = min(self._values["cosmicMaxWidth"], self._values["cosmicWindow"] - 1)
             self._queue_load(immediately=True)
             self.logMessage.emit("Loaded SHG processing and fitting settings from " + str(name))
         except (OSError, ValueError, TypeError, KeyError) as error:
             self._message("Could not load SHG settings: " + str(error), error=True)
+
+    def open_report_figure(self, root, sources, payload, display):
+        if self._closed or self._export_locked():
+            raise ValueError("Wait for the SHG export to finish.")
+        try:
+            values = dict(self._saved_settings(payload), **display)
+        except (TypeError, KeyError, AttributeError, OverflowError) as error:
+            raise ValueError("The original SHG processing settings are incomplete.") from error
+        self._invalidate(clear=True)
+        if self._source_picker is not None:
+            self._source_picker.invoke("cancel")
+        self._folder, self._sources, self._catalog = str(root), dict(sources), []
+        self._values.update(values)
+        self._values["cosmicMaxWidth"] = min(self._values["cosmicMaxWidth"], self._values["cosmicWindow"] - 1)
+        self._refresh_catalog()
+        self._queue_load(immediately=True)
 
     def _schedule_plot(self):
         if not self._closed and self._current() and not self._plot_timer.isActive():
