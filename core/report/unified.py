@@ -4,24 +4,23 @@ from __future__ import annotations
 from base64 import b64encode
 from hashlib import sha256
 from functools import lru_cache
-from io import BytesIO
 import json
 import os
 import re
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 import logging
 from pathlib import Path
 
 from .check_update import ARCHIVE_LIMIT, DIGEST, open_regular
 from .render import _INDEX, _payload
-from .template_update import PACKAGE_VERSION
+from .template_store import MEMBERS, MIN_VERSION, cached_templates, runtime_files
 
 _LOG = logging.getLogger(__name__)
 _ROOT = Path(__file__).resolve().parents[2] / "assets" / "report-templates"
+PACKAGE_VERSION = MIN_VERSION
 VERSION = f"nas-v{PACKAGE_VERSION}+local.1"
 # The NAS runtime is supplied by the operator through local configuration.
-_RUNTIME = ("index.html", "app.js", "app.css", "offline.js")
-_LIMIT = 4 * 1024 * 1024
+_RUNTIME = MEMBERS
 
 
 def _configured_package():
@@ -43,16 +42,7 @@ def _verified_package(path, expected_digest):
         data = stream.read(size + 1)
     if len(data) != size or sha256(data).hexdigest() != expected_digest:
         raise ValueError("Template archive digest mismatch")
-    scripts = {}
-    with ZipFile(BytesIO(data)) as archive:
-        for name in _RUNTIME:
-            zip_name = f"offline/{name}"
-            member, = [entry for entry in archive.infolist() if entry.filename == zip_name]
-            if not 0 < member.file_size <= _LIMIT:
-                raise ValueError("Invalid template runtime size")
-            content = archive.read(member).decode("utf-8")
-            scripts[name] = content.replace("\r\n", "\n")
-    return scripts
+    return runtime_files(data)
 
 
 def _resource(name):
@@ -65,7 +55,9 @@ def _resource(name):
 
 
 def wants_migration(current):
-    return current != VERSION and _configured_package() is not None
+    # Only the first explicit v17 opt-in migrates an unchanged classic page.
+    # Signed updates take effect on a regular render or an explicit refresh.
+    return current is None and _configured_package() is not None
 
 
 def _replace(text, old, new):
@@ -80,14 +72,17 @@ def _function(js, start, end, replacement):
     return _replace(js, old, replacement + "\n")
 
 
-def _scripts():
+def _scripts(resources=None):
     # Don't start a second app in the short-lived, opaque polling frame.
     reader = _replace(_INDEX, "report:unchanged", """nas:unchanged ? null : JSON.parse(document.getElementById('nas-data').textContent),
             report:unchanged""")
     # The NAS ZIP downloader contains site-only path rules and is never
     # needed for an image-only local document. Verify it without embedding it.
-    _resource("offline.js")
-    js = _resource("app.js")
+    def resource(name):
+        return resources[name] if resources is not None else _resource(name)
+
+    resource("offline.js")
+    js = resource("app.js")
     # Use only this report's title/note/translation pairs. The site dictionary
     # contains prose and source paths for unrelated measurements.
     js = _function(js, "const narrativeTranslations = new Map([", "function narrative(text)",
@@ -141,14 +136,17 @@ async function getDoc(path,key){
                       js, _resource("local.js"), _resource("filters.js"), start, "})();"))
 
 
-def document(model, index, device):
+def document(model, index, device, resources=None, version=VERSION):
     """One offline HTML entry, two inert JSON blocks, one data-independent script."""
     payload = _payload(model)
     nas = json.dumps(dict(index=index, device=device), ensure_ascii=False,
                      separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
-    html = _resource("index.html")
-    style = _resource("app.css") + "\n" + _resource("local.css") + "\n" + _resource("filters.css")
-    script = _scripts()
+    html = resources["index.html"] if resources is not None else _resource("index.html")
+    site_style = resources["app.css"] if resources is not None else _resource("app.css")
+    style = site_style + "\n" + _resource("local.css") + "\n" + _resource("filters.css")
+    script = _scripts(resources)
+    if "</script" in script.lower() or "</style" in style.lower():
+        raise ValueError("Invalid inline template boundary")
     digest = b64encode(sha256(script.encode()).digest()).decode()
     policy = ("default-src 'none'; base-uri 'none'; form-action 'none'; "
               f"script-src 'sha256-{digest}'; style-src 'unsafe-inline'; img-src file: 'self'; frame-src file:;")
@@ -160,18 +158,36 @@ def document(model, index, device):
     html = _replace(html, '<script defer src="offline.js"></script><script defer src="app.js"></script>', "")
     html = _replace(html, "LAB DATA / LOCAL NAS", "DPTK / OFFLINE")
     html = _replace(html, '<button id="review">', '<button hidden id="review">')
-    ident = int(sha256((VERSION + payload + nas).encode()).hexdigest()[:24], 16)
+    ident = int(sha256((version + payload + nas).encode()).hexdigest()[:24], 16)
     html = _replace(html, "<body>", f'<body data-revision="{int(model["revision"])}" '
-                    f'data-content="{ident}" data-template="{VERSION}">')
+                    f'data-content="{ident}" data-template="{version}">')
     return _replace(html, "</body>", f'<script type="application/json" id="model">{payload}</script>'
                     f'<script type="application/json" id="nas-data">{nas}</script>'
                     f'<script>{script}</script></body>')
 
 
+def validate_runtime(resources):
+    """Check the offline shell and every hook required by the local adapter."""
+    if resources.keys() != set(MEMBERS) or not all(resources.values()):
+        raise ValueError("Incomplete offline runtime")
+    document(dict(revision=1, figures=[], assets="Example.assets"), {}, {}, resources)
+
+
+def _templates():
+    for release, resources in cached_templates():
+        yield f"nas-v{release.version}+local.1", resources
+    if _configured_package() is not None:
+        yield VERSION, None
+
+
 def render_local(report, model):
     """A missing/incompatible template must not block collection or sharing."""
-    if _configured_package() is None:
-        return None
+    from itertools import chain
+
+    templates = iter(_templates())
+    first = next(templates, None)
+    if first is None:
+        return None, None
     from .public import public_report
     from .unified_data import local_documents
 
@@ -186,7 +202,11 @@ def render_local(report, model):
             if original.get("token"):
                 row["token"] = original["token"]
         live = dict(public, assets=model["assets"], port=model.get("port"))
-        return document(live, index, device)
+        for version, resources in chain((first,), templates):
+            try:
+                return document(live, index, device, resources, version), version
+            except (OSError, BadZipFile, ValueError, TypeError, KeyError, IndexError, RuntimeError):
+                _LOG.warning("Local NAS template is incompatible. Trying the previous viewer.")
     except (OSError, BadZipFile, ValueError, TypeError, KeyError, IndexError, OverflowError, RuntimeError) as error:
         _LOG.warning("Local NAS template unavailable (%s). Using the built-in viewer.", type(error).__name__)
-        return None
+    return None, None

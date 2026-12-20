@@ -125,7 +125,9 @@ class UnifiedTests(unittest.TestCase):
             unified, "_resource", side_effect=ValueError("bad template")
         ):
             with self.assertLogs(unified.__name__):
-                r.publish()
+                page, version = unified.render_local(r, r._page_model())
+                self.assertIsNone(page)
+                self.assertIsNone(version)
                 self.assertEqual((r.html.read_bytes(), r.catalog.read_bytes()), original)
                 r.data["status"] = "finished"
                 r.publish()

@@ -34,12 +34,17 @@ def open_regular(path):
         yield stream, actual.st_size
 
 
-def _manifest(directory):
-    with open_regular(directory / "latest.json") as (stream, _):
-        data = stream.read(16385)
+def _unique_object(values):
+    result = dict(values)
+    if len(result) != len(values):
+        raise ValueError("Duplicate manifest fields")
+    return result
+
+
+def parse_manifest(data):
     if len(data) > 16384:
         raise ValueError("Oversized handoff manifest")
-    record = json.loads(data.decode("utf-8"))
+    record = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
     if not isinstance(record, dict) or type(record.get("schema")) is not int or record["schema"] != 1:
         raise ValueError("Unsupported handoff schema")
     versions = record.get("package_version"), record.get("website_version")
@@ -59,6 +64,11 @@ def _manifest(directory):
                    or not line.isprintable() for line in changes)):
         raise ValueError("Invalid change summary")
     return record
+
+
+def _manifest(directory):
+    with open_regular(directory / "latest.json") as (stream, _):
+        return parse_manifest(stream.read(16385))
 
 
 def check_update(folder, current_version):

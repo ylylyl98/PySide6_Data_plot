@@ -542,8 +542,7 @@ class Report:
             model["map"] = self._embedded(model["map"])
         model.update(assets=self.assets.name, standalone=standalone, previews=previews)
         if not standalone:
-            page = unified.render_local(self, model)
-            self._rendered_template = unified.VERSION if page is not None else None
+            page, self._rendered_template = unified.render_local(self, model)
             if page is not None:
                 return page.encode("utf-8")
         return render_html(model).encode("utf-8")

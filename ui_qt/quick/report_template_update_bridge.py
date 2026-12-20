@@ -1,10 +1,10 @@
-"""Qt Quick lifecycle for the NAS report template's read-only checker."""
+"""Qt Quick lifecycle for signed NAS report template updates."""
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 from core.report.template_update import (
-    CheckResult, PACKAGE_VERSION, UNCONFIRMED, check_template_update, handoff_directories,
+    CheckResult, PACKAGE_VERSION, UNCONFIRMED, handoff_directories, sync_templates,
 )
 
 
@@ -12,7 +12,7 @@ class ReportTemplateUpdateBridge(QObject):
     changed = Signal()
     _completed = Signal(object)
 
-    def __init__(self, *, settings, check=check_template_update, parent=None):
+    def __init__(self, *, settings, check=sync_templates, parent=None):
         super().__init__(parent)
         self._directories = handoff_directories(settings.value("reports/handoff_directory", "", type=str))
         self._check = check
@@ -22,17 +22,21 @@ class ReportTemplateUpdateBridge(QObject):
         self._startup = QTimer(self)
         self._startup.setSingleShot(True)
         self._startup.timeout.connect(self._begin)
+        self._periodic = QTimer(self)
+        self._periodic.setInterval(30 * 60 * 1000)
+        self._periodic.timeout.connect(self._begin)
         self._completed.connect(self._finish)
 
     @Property("QVariantMap", notify=changed)
     def snapshot(self):
         return dict(open=self._open, status=self._result.status, localVersion=PACKAGE_VERSION,
                     packageVersion=self._result.package_version, websiteVersion=self._result.website_version,
-                    changes=list(self._result.changes))
+                    uiVersion=self._result.ui_version, changes=list(self._result.changes))
 
     def schedule_automatic(self, delay_ms=1500):
         if not self._automatic_scheduled and not self._closed:
             self._automatic_scheduled = True
+            self._periodic.start()
             if not self._busy:
                 self._startup.start(delay_ms)
 
@@ -82,4 +86,5 @@ class ReportTemplateUpdateBridge(QObject):
     def close(self):
         self._closed = True
         self._startup.stop()
+        self._periodic.stop()
         self._executor.shutdown(wait=False, cancel_futures=True)

@@ -647,10 +647,35 @@ ZIP can set `DPTK_REPORT_TEMPLATE_ZIP` to its absolute path on local storage and
 `DPTK_REPORT_TEMPLATE_SHA256` to its SHA-256 obtained separately from a trusted
 source. New renders use the built-in viewer if the package is unavailable or
 incompatible. Already rendered reports remain usable offline.
-Set `DPTK_REPORT_HANDOFF_DIR` to check a site handoff at startup. **Help → Check NAS Report
-Template for Updates…** checks on demand. DPTK displays available updates without installing them.
+To enable signed template updates, obtain the publisher's SPKI DER public key
+and verify its SHA-256 fingerprint through a separate trusted channel. In the
+DPTK source environment, enroll once with:
 
-Opening an existing file leaves it intact. Use **Refresh layout** to migrate it on demand.
+```text
+python -m core.report.template_store --enroll PUBLIC_KEY.der SHA256_FINGERPRINT HANDOFF_DIRECTORY
+```
+
+Use an absolute handoff directory. DPTK pins the publisher locally. The
+publisher signs the original UTF-8 `latest.json` bytes using RSA-3072 PKCS#1 v1.5
+with SHA-256 and places the raw detached signature in
+`DPTK-NAS-UI-v<N>.json.sig` alongside the versioned ZIP. Obtain the expected
+fingerprint independently of that directory.
+
+DPTK checks shortly after startup and every 30 minutes while open. **Help →
+Check NAS Report Template for Updates…** also checks on demand. The helper
+verifies the signature, ZIP and offline compatibility before activating the
+local cache. Network timeouts and rejected packages leave the last usable
+template available. Installed templates are used on the next report render.
+The updater leaves existing HTML files alone.
+
+Run `python -m core.report.template_store --rollback` to use the previous
+cached template and pause installs. The reviewed v17 package or built-in
+viewer remains available if there is no previous usable cache entry. Run
+`python -m core.report.template_store --resume` to permit checks again.
+The recorded highest accepted version still applies.
+
+Opening an existing file leaves it intact. Use **Refresh layout** to render it
+with the active template on demand.
 A template change alone preserves the report revision. **Settings → Open NAS report** opens
 the website for cross-device search and downloads. Local viewing works offline. The single-file
 share and optional NAS static page retain their existing layouts.

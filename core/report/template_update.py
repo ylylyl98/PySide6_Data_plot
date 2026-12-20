@@ -1,4 +1,4 @@
-"""Read-only version checks for the locally installed NAS report template."""
+"""Run report template checks and installs outside the UI process."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 from core.report.check_update import valid_version
+from core.report.template_store import MIN_VERSION
 
 
-PACKAGE_VERSION = 17
+PACKAGE_VERSION = MIN_VERSION
 CHECK_TIMEOUT_SECONDS = 10
 UNCONFIRMED = "unconfirmed"
 
@@ -23,6 +25,7 @@ class CheckResult:
     package_version: int | None = None
     website_version: int | None = None
     changes: tuple[str, ...] = ()
+    ui_version: str | None = None
 
 
 def handoff_directories(configured_directory=""):
@@ -96,3 +99,43 @@ def check_template_update(directories, current_version=PACKAGE_VERSION):
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         pass
     return CheckResult(UNCONFIRMED)
+
+
+def sync_templates(_directories=()):
+    """Use a killable helper so disconnected network shares cannot stall DPTK."""
+    from .template_store import store_path
+
+    try:
+        if not (store_path() / "trust.json").is_file():
+            return CheckResult("not_enrolled")
+        with TemporaryDirectory(prefix="dptk-template-") as folder:
+            output = Path(folder) / "result.json"
+            if getattr(sys, "frozen", False):
+                args = [sys.executable]
+            else:
+                entry = Path(__file__).resolve().parents[2] / "run_qt.py"
+                args = [sys.executable, "-s", "-B", str(entry)]
+            env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME")}
+            subprocess.run(
+                [*args, "--update-report-template", str(output)], env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=40, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            value = json.loads(output.read_text(encoding="utf-8"))
+            status = value["status"]
+            if status not in ("up_to_date", "installed", "paused", "rollback_rejected", "not_enrolled",
+                              "unavailable", "rejected", "unconfirmed"):
+                return CheckResult(UNCONFIRMED)
+            return CheckResult(status, value.get("package_version"), value.get("website_version"),
+                               tuple(value.get("changes", ())), value.get("ui_version"))
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return CheckResult(UNCONFIRMED)
+
+
+def worker(output):
+    from .project import encode, write
+    from .template_probe import probe
+    from .template_store import store_path, sync
+
+    write(Path(output), encode(sync(store_path(), probe=probe)), create=True)
+    return 0

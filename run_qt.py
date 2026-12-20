@@ -8,6 +8,9 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ["--watch-report-background"]:
         from core.report.__main__ import main as report_main
         raise SystemExit(report_main(["--watch", *sys.argv[2:]]))
+    if sys.argv[1:2] == ["--update-report-template"] and len(sys.argv) == 3:
+        from core.report.template_update import worker
+        raise SystemExit(worker(sys.argv[2]))
     from windows_source import protect_source_code
     protect_source_code()
     # Take the lifetime guard before importing application code. Child analysis

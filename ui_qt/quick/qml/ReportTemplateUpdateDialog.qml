@@ -36,14 +36,28 @@ Basic.Popup {
             text: {
                 switch (dialog.state.status) {
                 case "checking": return qsTr("Checking for a NAS report template update…")
-                case "up_to_date": return qsTr("No package newer than the supported version v%1 was found.").arg(dialog.state.localVersion)
+                case "up_to_date": return qsTr("The verified local template is current.")
+                case "installed": return qsTr("The verified template will be used when a report is rendered.")
+                case "not_enrolled": return qsTr("Automatic updates require a locally pinned publisher key.")
+                case "paused": return qsTr("Automatic template updates are paused.")
+                case "rejected":
+                case "rollback_rejected": return qsTr("The handoff was rejected. The last usable template remains available.")
                 case "update_available": return qsTr("Package v%1 is available (this build supports v%2, website v%3).")
                         .arg(dialog.state.packageVersion).arg(dialog.state.localVersion).arg(dialog.state.websiteVersion)
-                default: return qsTr("The template handoff could not be checked.")
+                default: return qsTr("The template handoff could not be checked. Offline viewing remains available.")
                 }
             }
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
+            color: dialog.colors.text
+        }
+        Basic.Label {
+            Layout.fillWidth: true
+            visible: !!dialog.state.packageVersion && dialog.state.status !== "update_available"
+            text: dialog.state.uiVersion
+                  ? qsTr("Interface %1 (offline package #%2)").arg(dialog.state.uiVersion).arg(dialog.state.packageVersion)
+                  : qsTr("Offline package #%1 (website release %2)").arg(dialog.state.packageVersion).arg(dialog.state.websiteVersion)
+            textFormat: Text.PlainText
             color: dialog.colors.text
         }
         Basic.ScrollView {
