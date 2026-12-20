@@ -8,7 +8,7 @@ from PIL import Image
 from core.report.catalog import collect
 
 
-STEM = "YZ301_pan1_9T_3.6KREF_700nmc_0.4sx10_RotIn30deg_TG−1BG=0_PIXIS"
+STEM = "YZ98001_pan1_9T_3.6KREF_700nmc_0.4sx10_RotIn30deg_TG−1BG=0_PIXIS"
 
 
 def source(number=None, *, stem=STEM, folder="Initial Data/REF", revision="1"):
@@ -80,6 +80,33 @@ class AverageKeyTests(unittest.TestCase):
         self.assertEqual(partial["average_limits"], [[1., 2.], None])
         pl = self.entry(members, workflow="PL", limits=((1.4, 1.8), [2, -1]))
         self.assertNotIn("average_limits", pl)
+
+    def test_restarted_repeats_are_distinct_members_of_one_sequence(self):
+        first = [source(i) for i in range(1, 7)]
+        second = [source(stem=STEM + f"_rep{i:02d}_001") for i in range(1, 7)]
+        third = [source(stem=STEM + f"_rep{i:02d}_002") for i in range(1, 7)]
+        six = self.entry(first, count=6)
+        twelve = self.entry((first + second)[::-1], count=12)
+        eighteen = self.entry(first + second + third, count=18)
+        self.assertTrue(six["average_key"])
+        self.assertEqual(six["average_key"], twelve["average_key"])
+        self.assertEqual(six["average_key"], eighteen["average_key"])
+        self.assertEqual(twelve["average_count"], 12)
+        self.assertEqual(len(set(twelve["average_members"])), 12)
+        self.assertLess(set(six["average_members"]), set(twelve["average_members"]))
+        self.assertLess(set(twelve["average_members"]), set(eighteen["average_members"]))
+        for group in (second, first + third, first + second[1:], first + second + [second[0]],
+                      first + second[:2] + second[3:], first[:-1] + second,
+                      first + [source(stem=STEM + "_rep01_000")], [source(), *first]):
+            with self.subTest(names=[s["filename"] for s in group]):
+                self.assertEqual(self.entry(group)["average_key"], "")
+
+    def test_numbered_drr_single_is_a_baseline_not_a_repeat(self):
+        single = self.entry([source(stem=STEM + "_002")], count=1)
+        self.assertTrue(single["average_base"])
+        self.assertEqual(single["average_key"], self.entry([source(1), source(2)])["average_key"])
+        self.assertNotEqual(single["average_members"], self.entry([source()])["average_members"])
+        self.assertFalse(self.entry([source(stem=STEM + "_001"), source(stem=STEM + "_002")])["average_key"])
 
     def test_distinct_measurements_products_and_widths_remain_separate(self):
         base = self.entry([source()])

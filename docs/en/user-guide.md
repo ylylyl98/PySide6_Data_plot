@@ -88,7 +88,7 @@ spectrum and the draggable heatmap/spectrum divider remain separate controls.
 
 Choose the experiment folder and then the sources for the desired workflow. PL and DRR have separate selections and a source/history catalog; recent folders and local file drops are supported. Dialogs start from the requesting workflow's folder and do not reuse stale filenames from a previous open/save request.
 
-The PL/DRR measurement picker groups acquisitions, shows **Unprocessed / Partial / Processed** badges for groups and files, and retains chosen files while filtering or browsing. Search accepts space-separated keywords in any order, including history and full filenames, for example `YZ365 760`. DRR group summaries show sample/position, conditions, file count and status; differing conditions appear first. Full filenames wrap, with tooltips and Copy filename for original paths.
+The PL/DRR measurement picker groups acquisitions, shows **Unprocessed / Partial / Processed** badges for groups and files, and retains chosen files while filtering or browsing. Search accepts space-separated keywords in any order, including history and full filenames, for example `YZ98000 760`. DRR group summaries show sample/position, conditions, file count and status; differing conditions appear first. Full filenames wrap, with tooltips and Copy filename for original paths.
 
 Click or double-click an available filename to add it; its checkbox toggles it. In the chosen-file list, double-click, press **Delete**, or use **Remove** to remove a file. **Clear all** removes all chosen entries, including hidden or out-of-view files. **Selection actions** contains optional group/repeat additions. **Close**, the title-bar close button and **Escape** leave the loaded measurement unchanged.
 
@@ -497,6 +497,23 @@ standalone workbooks in their export folders. Use **Report → Import results** 
 import existing results in the experiment's `Processed Data` tree. Custom output
 folders contribute the explicit artifacts returned on save.
 
+For DRR, one average can span several rounds. For example, `rep01` through
+`rep06` followed by `rep01_001` through `rep06_001` makes `avg12`. The report
+checks the recorded CSVs for gaps and duplicate numbers, regardless of file
+order. It shows the highest verified count first. An unsuffixed single scan
+takes priority over a numbered one such as `_002` when both match the same
+window. Ambiguous numbered scans and different background types stay separate.
+Changing only the colors or title of a view on the same DAT adds a history
+version. The earlier image and its **Full X** preview stay together.
+
+When a higher-count DRR card covers all the same products and widths, expand
+**Other results** below the section to see related scans with fewer repeats.
+Their histories and original DAT links stay separate. The Y range must match.
+Each X endpoint may differ by up to 10 meV or 10% of the narrower span,
+whichever is smaller. A manual placement or a note keeps a card in view.
+Cards identify the background, including N, BN and Self. A date filter that
+excludes the higher-count card shows the matching earlier scans directly.
+
 Results of the same PL or DRR measurement share one card. PL shows Log and can
 switch to Linear. DRR shows D2E and can switch to DR/R. The card and enlarged
 view start at 1× when available. If you exported a wide PNG, you can choose
@@ -529,7 +546,11 @@ On Windows, opening **DPTK Source** starts a separate report updater when at lea
 one linked report has automatic updates enabled. The updater comes with DPTK and
 runs after you close the app. Open DPTK once after signing in or restarting
 Windows. Use **File → Keep reports updated after closing DPTK** to turn it off.
-DPTK remembers your choice.
+DPTK remembers your choice. While enabled, the app monitors its background
+helper. The helper restarts the update worker after an unexpected exit, even
+after the app closes. If the helper itself stops while DPTK is closed, reopen
+DPTK. **Report data last synced** shows when the displayed data was last
+published. **File checked** only confirms the browser checked the local HTML.
 
 Startup imports existing matching exports. The background updater imports changes
 made outside DPTK after the exports stabilize, typically within 20–40 seconds.
@@ -539,27 +560,36 @@ the DPTK Python environment active. The command runs independently of Qt.
 
 **Optional NAS publishing.** On one Windows PC with access to the linked
 report, choose a dedicated directory on the share. Its last folder name must
-match the device ID. To publish YZ301 and enable future updates, run
-`python -m core.report --nas-link YZ301 "Z:\_dptk_reports\YZ301"` from the source
+match the device ID. To publish Demo and enable future updates, run
+`python -m core.report --nas-link Demo "<report-share>/Demo"` from the source
 checkout. Keep automatic report updates and the Windows background updater
 enabled. The destination is saved on this PC only. If the first copy fails,
 the enrollment remains active and the updater retries.
 
 Save a plot once in DPTK. After the local report settles, the updater checks
 the published files and copies missing images in the background. Open
-**Report → Settings → Open NAS report** to read `index.html` from the share.
-The status shows the last revision published to the share. Reload an open
-page to display it. The share and Dropbox use the same cards, order and range
-controls. Cards default to 1×. Enlarge a plot to select an existing 2× view.
-The NAS website requires one initial deployment of the read-only viewer on
-the server. It can then use `report.json` and the same `images` folder to
-display the report and match the selected version to processed files by
-SHA-256 digest. DPTK publishes visible figures and
+**Report → Settings → Open NAS report** to view the device page on the website.
+With `nas.site_url` configured, DPTK appends the encoded device name to the
+HTTP(S) address, such as `https://reports.example.org/reports/#Demo`.
+Leave the fragment out of the setting. A binding without a website setting
+opens the linked static page.
+The website reads `report.json` and `images/` and can match a selected version to
+processed files by SHA-256 digest. The status line shows the published revision.
+
+**Also publish index.html to NAS** is on by default for each local binding.
+After verifying the website, turn it off to leave existing static pages untouched.
+Local HTML and standalone snapshots remain available. Static page failures or
+unrelated pages on the share do not prevent publication of the images and JSON.
+
+DPTK uses device and run identities in acquisition metadata to report `running`
+or `finished`. Failed, cancelled and uncertain runs omit `status`. Status changes
+advance the revision even without a new plot. `synced_utc` keeps the time of
+the last data import. DPTK publishes visible figures and
 their history, captions, notes and the device map. DAT files and local editor
 links stay out of this copy.
 
-Use `python -m core.report --nas-sync YZ301` for an immediate retry or
-`python -m core.report --nas-unlink YZ301` to stop publishing. Unlinking or
+Use `python -m core.report --nas-sync Demo` for an immediate retry or
+`python -m core.report --nas-unlink Demo` to stop publishing. Unlinking or
 hiding a figure leaves previously copied files on the share. Changing the
 experiment or report folder requires enrolling the new binding separately.
 
@@ -603,6 +633,28 @@ recorded only in that copy need saving again.
 If a power cut or crash interrupts an update, the same PC finishes the page on
 its next update. Other PCs wait until the page has synced.
 
+**Open HTML** opens the local viewer for one device. With a configured NAS
+template, start in **Overview** and
+select a spot and experiment in the measurement map. Use **View all plots** and
+**Choose plots to compare** to inspect several plots together. Open **Local figure search**
+to browse by date or filter by spot, position, angle, scan and product. This separate
+index leaves the shared NAS measurement map and polarization groups unchanged.
+Earlier processing versions stay available. Each figure can have multiple versions
+and each version can have both a focused and a full-range preview. Batch times require
+verified acquisition records. A current average requires all recorded inputs in one batch.
+The public build includes the built-in viewer. Sites with a reviewed v17 template
+ZIP can set `DPTK_REPORT_TEMPLATE_ZIP` to its absolute path on local storage and
+`DPTK_REPORT_TEMPLATE_SHA256` to its SHA-256 obtained separately from a trusted
+source. New renders use the built-in viewer if the package is unavailable or
+incompatible. Already rendered reports remain usable offline.
+Set `DPTK_REPORT_HANDOFF_DIR` to check a site handoff at startup. **Help → Check NAS Report
+Template for Updates…** checks on demand. DPTK displays available updates without installing them.
+
+Opening an existing file leaves it intact. Use **Refresh layout** to migrate it on demand.
+A template change alone preserves the report revision. **Settings → Open NAS report** opens
+the website for cross-device search and downloads. Local viewing works offline. The single-file
+share and optional NAS static page retain their existing layouts.
+
 For viewing only, sync the HTML and its complete sibling `.assets` directory
 and open the local HTML in a browser. No DPTK installation or local folder
 mapping is needed. **Export single HTML**
@@ -613,7 +665,7 @@ results and source filenames. Review them before sharing.
 ### Open a plot from a linked local HTML report
 
 Start DPTK, then open the local HTML file in your browser. Click a plot to enlarge it.
-Double-click a linked plot or choose **Open in DPTK** in the enlarged view.
+Double-click a linked plot or choose **Open latest in DPTK** in the enlarged view.
 Allow local connections only for a trusted report. Viewing works with DPTK closed.
 
 Compare, Power, MCD, MCD Peak Shift, SHG and Megasweep reopen the original analysis

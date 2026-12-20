@@ -1,0 +1,187 @@
+# DPTK 报告与 NAS 网站交接
+
+NAS 网站以 `report.json` 和同目录的 `images/` 为输入。DPTK 继续生成本地交互报告和单文件分享版。共享目录中的静态 HTML 可选。配置本机 NAS 模板后，本地报告可以使用与网站一致的展示规则。
+
+## 当前报告从哪里生成
+
+本地交互版由 [unified.py](../../core/report/unified.py) 集成 从本机配置加载的 NAS 离线资源。[unified_data.py](../../core/report/unified_data.py) 根据公开模型生成器件目录与章节。局部适配脚本和样式位于 [report-templates](../../assets/report-templates/)。脚本内容独立于数据，模板在生成时内嵌，浏览器从同级资源目录读取图片。
+
+单文件版、NAS 静态页和回退模板源码在 [core/report/render.py](../../core/report/render.py)。`_BODY`、`_STYLE` 和 `_COMMON` 分别提供页面结构、样式和共用浏览逻辑。`_document()` 组装内联 HTML、CSS、JavaScript 和 `<script type="application/json" id="model">`。`_LIVE`、`_SNAPSHOT`、`_RELATIVE` 与 `_READ_ONLY` 提供各模式所需的图像加载和交互。
+
+| 产物 | 正常入口和运行方式 |
+| --- | --- |
+| 本地 `<器件> Report.html` | DPTK 关联、导入、保存分析结果或后台更新时，`Report.publish()` 调用 `Report.render()`。可在 Report 中打开。手动刷新编排可点 **Refresh layout**，源码环境也可运行 `python -m core.report "<报告目录>"`。浏览器通过同级 `<器件> Report.assets/images/` 加载图像，通过本地文件轮询读取新版。只有已在本机绑定且本地 DPTK 服务可用的图才支持打开分析界面。同步整个本地报告目录时保留 `layout.json` 和 `.assets`。 |
+| 单文件 `<器件> Report - Share <短标识>.html` | Report 的 **Export shareable HTML snapshot** 调用 `Report.snapshot()`，继而调用 `Report.render(standalone=True)`。结构图和各版本原图内嵌为 PNG data URL，可用的完整 X 轴预览去重后内嵌。收到单个文件即可离线浏览、筛选、放大和切换历史。 |
+| NAS 的 `report.json`、`images/` 和可选 `index.html` | 本机登记的专用目录才会发布。源码环境用 `python -m core.report --nas-link <器件> "<发布目录>"` 登记并首次发布，`--nas-sync <器件>` 复核运行状态后重试已保存报告，不重新导入图片，已登记的报告也可由后台更新。`core/report/nas.py` 调用 `public_report()` 建立公开投影，校验所引用的 PNG，再原子发布 `report.json`。静态 HTML 开启时，随后用 `render_html(model, relative_images=True)` 生成 `index.html`。 |
+
+在 Report 的 **Settings** 可用 **Also publish index.html to NAS** 切换静态页面，默认开启。偏好只写本机设置，断网时也能修改。关闭时跳过静态页读写，已有页面可停留在旧修订。本地交互 HTML 和单文件导出照常保留。**Open NAS report** 打开配置的 HTTP(S) 网站报告入口，用 URL 片段 `#<经 URL 编码的器件标识>` 定位器件，可经本机 NAS 绑定的 `site_url` 指定入口，静态页面开关与网站入口独立。
+
+图片校验和发布前复核通过后，先提交 JSON，再独立尝试发布可选页面。发布结果中的 `html_status` 可为 `updated`、`unchanged`、`disabled`、`skipped` 或 `failed`。符号链接、其他页面或核对后被外部修改的页面会跳过，渲染或 I/O 错误记录为失败，已提交的 JSON 继续可用。NAS 发布仍要求本地报告的 HTML、目录和编排文件齐备并一致。同一报告的更旧索引和同版本内容冲突会被拒绝，重试相同版本可以补传缺图。取消 NAS 关联或隐藏图后，先前复制的 PNG 仍在共享目录，网站只应展示当前 JSON 中引用的资源。
+
+当前还有供 NAS 网站构建时使用的 `nas_viewer_template()`。它生成无数据的只读模板，含一个 `__DPTK_MODEL_JSON__` 占位符。网站可在部署时随可信发布打包该产物，由服务端验证模型后以标准 JSON 序列化，将字面量 `<` 转义为 `\u003c`，并恰好替换一次占位符。静态发布页通过 `_page_data()` 再挑选字段，嵌入的数据可能少于 `report.json`，例如省去了版本的 `dat_sha256`。模板并不会自行请求 `report.json`。
+
+## `report.json` 的 schema 1
+
+字段来自 [core/report/public.py](../../core/report/public.py) 的 `public_report()`。除注明“可省略”的字段外，发布投影会输出下列键。允许为空的字符串用 `""`，可空数字用 `null`，空列表和对象分别用 `[]` 和 `{}`。下文的数字均为有限 JSON 数字。
+
+### 顶层
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `format` | 字符串常量 `dptk-report` | 文件格式标识。 |
+| `schema` | 整数常量 `1` | 数据结构版本。 |
+| `report_id` | 字符串 | 报告身份，发布时为 32 位小写十六进制。用它区分同名报告。 |
+| `device` | 字符串 | 已关联的器件或样品标识。发布前校验样品身份与本地链接匹配。 |
+| `title`、`description` | 字符串 | 报告标题和说明。 |
+| `revision` | 整数 | DPTK 保存的报告修订号，同一报告的有效新发布使用更大的值，可跳号。公共投影的数值回退为 `0`。 |
+| `synced_utc` | 字符串，可省略 | DPTK 最近写入导入数据的 UTC ISO 8601 时间。浏览器刷新、纯编排修改和重复无变化扫描没有新的数据导入时间。 |
+| `map` | 字符串 | 器件结构图的相对 PNG 引用，无结构图时为 `""`。 |
+| `sections` | 对象数组 | 有可见图引用的编排章节。 |
+| `points` | 对象数组 | 已配置的器件结构测点。 |
+| `zh` | 字符串到字符串的对象 | 公开的原文到中文译文映射，只保留页面用到且通过文本筛选的键值。 |
+| `figures` | 对象数组 | 可见图及各图的版本数组。 |
+| `status` | 字符串，可省略 | 最近一次可识别的采集状态，值为 `running` 或 `finished`。省略表示未知。 |
+
+### `sections[]` 和 `points[]`
+
+DPTK 优先使用人工章节，并保留同系列和图卡原有的章节继承规则。仍未归章的栅压扫描按测点、磁场和扫描轴分章。测点优先使用 `position`，缺失时使用 `point`。例如 `p1n1`、`9 T`、`TG+BG` 生成「p1n1 · 9 T 栅压扫描」。其他支持的轴 `TG`、`BG`、`TG-BG` 在章名中保留轴名。信息不足时不自动补章。测点名称不能用来推断材料层序。
+
+本地 HTML 与公开 JSON 使用同一份章节归属。首次为旧报告补章时，下一次正常发布将修订号增加一次，保留原有图卡标识、时间及人工编排。单纯重复导出不会再次增加修订号。
+
+| 路径 | 类型 | 含义 |
+| --- | --- | --- |
+| `sections[].title` | 字符串 | 章节显示名称。保留既有人工章节的标题引用。 |
+| `sections[].note`、`caption`、`details` | 字符串，可省略 | 章节备注、图注和详细说明。 |
+| `sections[].anchor` | 字符串，可省略 | 自定义章节锚点。当前浏览页只使用合法且不重复的锚点。 |
+| `points[].name` | 字符串 | 测点名。 |
+| `points[].x`、`y` | 数字或 `null` | 相对结构图左上角的位置，正常录入为 `0–1`，向右、向下为正。公开投影将缺失或无效数值置为 `null`。 |
+| `points[].layers` | 字符串数组 | 从上到下的材料层名称。 |
+
+### `figures[]`
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `id` | 字符串 | 图条目的 ID，在同一报告内选择图和历史时使用。作为不透明值处理。 |
+| `device` | 字符串 | 与顶层 `device` 相同。已有只读模板兼容早期仅在顶层给出的器件名。 |
+| `workflow` | 字符串 | 工作流显示名，例如 `PL`、`DRR`、`Compare`、`Power`、`MCD`、`MCD Peak Shift`、`SHG`、`Megasweep`。读取端按开放字符串处理。 |
+| `product`、`kind`、`width` | 字符串、字符串、数字 | `product` 是原图产品标签，可有 ` · 2×` 之类的宽度后缀。`kind` 为去掉该后缀的标签，例如 `Linear`、`Log`、`DR/R`、`d²(DR/R)/dE²`。`width` 为该后缀解析出的宽度倍数，默认 `1`。 |
+| `point`、`position` | 字符串 | `point` 是解析并可由编排覆盖的测点名，`position` 是导出中的位置标签。 |
+| `temperature`、`field`、`angle`、`scan` | 字符串 | 温度、磁场、旋转角、扫描轴或扫描类型的显示标签。保留原显示单位。 |
+| `date` | 字符串 | 图的测量日期标签，正常为 `YYYY-MM-DD`，可能来自回退来源。 |
+| `date_source` | 字符串，可省略 | `acquisition` 来自采集元数据，`filename` 来自文件名，`modified_utc` 来自源文件修改时间，`created_utc` 来自导出元数据创建时间，`png_mtime` 或 `csv_mtime` 来自相应文件修改时间。 |
+| `title`、`note`、`section` | 字符串 | 图题、备注和章节引用。自动栅压章使用稳定的 `sections[].anchor`，人工章节保留原有标题或锚点。未指定章节时可为空。 |
+| `source` | 字符串 | 经筛选的来源文件基本名，可能为空。 |
+| `priority` | 数字或 `null` | 编排 `order` 的零基序号，无显式顺序时为 `null`。同节固定电压系列可能共享该组最小序号。页面先按较小序号排，空值排在有序号之后，再按测量条件等排序。 |
+| `average_count` | 数字 | 当前图所代表的平均次数，缺失或无效时为 `0`。历史版本可各有计数。 |
+| `card` | 字符串，可省略 | 同一次测量的多个产品或宽图共用的图卡 ID。图卡键取 `card || id`，每个产品仍保留其 `id` 和自己的版本列表。 |
+| `earlier_for` | 字符串，可省略 | 较早 DRR 图所属卡片可折叠到的目标图卡键，目标可能用 `card`，也可能直接用 `id`。当前结果集里目标不存在时，让较早图独立显示。 |
+| `drr_background` | 字符串，可省略 | DRR 背景模式，公开值为 `BN`、`N`、`P`、`P+N`、`First`、`Last` 或 `Fitted`。 |
+| `gate` | 数字，可省略 | 从合成栅压扫掠文件名解析的固定电压，单位 V，绝对值小于 `1e9`。 |
+| `versions` | 对象数组 | 图的保存版本，按发布源给出的顺序使用，最后一项为默认显示版本。不要按时间重新排序。 |
+
+### `figures[].versions[]`
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `src` | 字符串 | 当前版本所保存视图的 PNG 引用。 |
+| `full_src` | 字符串，可省略 | 同版本的完整 X 轴 PNG 引用。缺失时直接显示 `src`。 |
+| `when` | 字符串 | 版本保存或导出时间，通常为 UTC ISO 8601。经筛选后可能为空。 |
+| `average_count` | 数字，可省略 | 此版本的平均次数，字段存在但数值无效时为 `0`。 |
+| `source` | 字符串，可省略 | 此版本的来源文件基本名，经筛选后可能为空。 |
+| `dat_sha256` | 字符串，可省略 | 这一版本对应的 DAT 内容 SHA-256，64 位小写十六进制。只用于按确切版本匹配 NAS 已有的处理数据。 |
+
+所有公开 PNG 引用使用 `images/[a-f0-9]{64}.png`，相对于 `report.json` 所在目录。文件名的摘要绑定 PNG 内容。`dat_sha256` 绑定数值源，只能使用所选版本给出的值。DPTK 优先保留显式版本绑定。只有普通 DRR 的同源编辑历史，或旧报告最后一版的 PNG 与当前导出摘要确切匹配时，才从图记录继承 DAT 摘要。摘要缺失时仍可看图，并将对应数值数据视为不可匹配。
+
+公开投影只包含白名单元数据、可见图及其历史、被使用的章节、配置测点、公开翻译和图片引用。`source` 的目录部分被去除，检测到路径、URL 或标记模式的文本会被清空或筛掉。可见文本和基本文件名仍可能包含实验信息，网站应按普通文本渲染，并以当前索引中的引用决定资产可见性。私有内容包括原始 DAT 和 CSV、原始数据路径、完整导出和处理元数据、测点别名、隐藏图编排、内部导出及平均分组、本地配置和端口、编辑令牌及其种子、目录或布局文件摘要。网站配套功能不要读取 `catalog.json`、`layout.json` 或本机设置来补齐公开索引。
+
+### 最小示例
+
+```json
+{
+  "format": "dptk-report",
+  "schema": 1,
+  "report_id": "0123456789abcdef0123456789abcdef",
+  "device": "DEMO",
+  "title": "DEMO Report",
+  "description": "",
+  "revision": 1,
+  "map": "",
+  "sections": [],
+  "points": [],
+  "zh": {},
+  "figures": []
+}
+```
+
+## 采集状态
+
+- [measurement.py](../../core/report/measurement.py) 只检查实验根目录及 `Initial Data`、`Initial Data/REF`、`Initial Data/PL` 下的 `*.experiment.metadata.json` 运行级元数据，匹配该报告器件，以 `experiment_id` 和 `run_id` 对同一器件的副本去重，再按带时区的 `started_utc` 选唯一的最近一轮。元数据的路径和运行标识留在采集端。
+- 明确标为 `running` 且无 `completed_utc` 才发布 `running`。只有 `status=completed`、`completed_utc` 有效且不早于 `started_utc`，才发布 `finished`。存在 `result.status` 时，值须与顶层一致。失败、取消、冲突、最近一轮不唯一、另有未结束运行或无法判断时省略。文件修改时间、分析结果导入、DPTK 后台状态和 NAS 复制进度都无法确认采集状态。若采集程序异常退出并留下唯一一份仍标成 `running` 的元数据，DPTK 无从确认进程是否还在运行。需要采集端写入可靠终态，不使用超时猜测。
+- 状态单独变化也会推进报告 `revision`，包括从已知状态变为省略。`synced_utc` 仍记录数据导入时间。`render._page_data()` 也传递有效状态，现有 HTML 页面交互和显示保持原样。兼容早期 schema 1 时，将缺失或未知的状态值视为未知。
+
+### 新增字段所在位置
+
+公开 JSON 本次只增加可选的顶层 `status`。以下字段不属于网站数据契约。
+
+| 文件 | 字段路径 | 类型和取值 |
+| --- | --- | --- |
+| 本机 `report-links.json` | `reports.<report_id>.nas.publish_html` | 可选布尔值，缺省或 `true` 启用，`false` 停用。 |
+| 本机 `report-links.json` | `reports.<report_id>.nas.site_url` | 可选 HTTP(S) 入口字符串，无用户信息或片段。缺省使用应用内置入口。 |
+| 本机 `report-background-status.json` | `reports.<report_id>.nas.html_status` | 尚未发布时为空串，之后取 `updated`、`unchanged`、`disabled`、`skipped` 或 `failed`。 |
+| 本地报告 `catalog.json` | `status` | 可选，取值与同一修订公开的 `status` 相同。 |
+| 本地报告 `catalog.json` | `public_text_version` | 内部整数标记，当前为 `1`，旧报告可能没有。公开过滤规则变化时用于一次性迁移。 |
+
+只清理发布副本中的可识别路径、网址和常见凭据文本，保留本机原始编排。多行说明和翻译去除实验相对路径行后仍可保留其余说明。自动筛选不能识别任意形式的敏感内容，公开之前仍需审阅备注。旧版已经发布的文件不会因本地升级而被删除。
+
+## 模板依赖、离线和回退
+
+当前查看器在浏览器运行内联 JavaScript 和 CSS，无 CDN 或外部前端框架。桌面交互所需的同级 `.assets` 和回环服务仅用于本地交互报告。NAS 只读查看器只需要经过验证的模型和相对 PNG 路径，网站部署产物可以不携带 DPTK 或 Python。现有脚本的 CSP 哈希绑定可执行脚本，注入 JSON 时应保持脚本字节不变。如嵌入同源页面，只读查看器可发送 `dptk-select` 事件，包含 `device`、`revision`、图 `id`、零基 `version` 和 `range`（`focus` 或 `full`）。匹配数值数据时，再从对应修订、图及版本的 JSON 查找 `dat_sha256`。
+
+### 源码版的本地模板
+
+测量地图直接复用 NAS 的 atlas.js、conditions.js 和 browse.js。按测点和类型进入实验条件与图卡。DRR 与 D2E 共用入口，在图卡中切换。偏振对照按中心波长区分，同条件下优先显示已完成且平均次数较多的结果。可从详细信息查看原组和其他记录。章节导航、锚点、历史版本及公开 JSON 不因地图升级而改变。
+
+v17 沿用共享模板的重画图归并和中心波长规则。同组内标题、图注、条件一致且只有一项精确关联数据时，纯图片重画图可作为该项的附加视图。DPTK 离线投影不提供 NAS 文件索引，不会为了归并而构造数据关联。DRR、D2E 和 REF 优先采用实测光谱窗口。仅从符合规则的裸波长推断时显示“按文件名”。波长后带功率的激发线以及 PL、VP 的裸波长不用于该推断。
+
+本地适配支持 v17。由站点维护者提供已审核的离线 ZIP。在本机环境中设置
+DPTK_REPORT_TEMPLATE_ZIP 和 DPTK_REPORT_TEMPLATE_SHA256，分别指向本机 ZIP 的绝对路径
+和从可信渠道独立取得的 SHA-256。DPTK 校验 ZIP，再从中读取四个离线运行资源。NAS 交接目录只用于版本检查。
+首次生成及报告有更新时，若模板缺失、校验失败或不兼容，DPTK 使用内置查看器。
+
+仅更换模板时，DPTK 原子重建本地 HTML。`report_id`、`revision`、`synced_utc` 和公开 JSON 均不变。自动更新启用时启动检查可迁移旧页面。手动可用 **Refresh layout**。新模板缺失、校验失败或不兼容时，无内容变化的自动检查保留已有完整页面。需要写入新内容时使用内置经典模板。缺失采集记录仅省略单项信息。原有的冲突检测和外部修改保护继续生效。
+
+以下字段只用于本地，不扩展 `report.json`。网页数据在两个不可执行的 JSON 节点中。`model` 保留原有回编信息。`nas-data` 不包含端口、回编令牌、实验路径或原始数据。
+
+| 位置 | 含义及值 |
+| --- | --- |
+| 私有 `catalog.json` 顶层 `gate_sections_version` | 可选整数。省略表示未启用，`1` 保留原有标题引用，`2` 为自动章启用锚点。 |
+| 私有 `catalog.json` 顶层 `card_aliases` | 可选对象。编辑测点时若图卡成员完全相同，保存新算出的标识到既有标识的对应关系，保留已有链接。 |
+| 私有 `catalog.json` 顶层 `html_template` | 可选字符串。当前为 `nas-v17+local.1`。经典模板省略。 |
+| 本地 HTML 的 `body[data-template]` | 统一模板版本，同上。 |
+| `nas-data.index` 和 `nas-data.device` | NAS 交接包的 INDEX 和 DEVICE 对象。本地只含当前器件。按单个图号、版本和图像分别计数。 |
+| `nas-data.device.sections[].items[].acquisition` | 可选对象。仅由相同器件、实验、运行、文件事件及唯一 CSV 基名确认，歧义或来源不明时省略。当前平均图还需核实全部输入的名称与原成员摘要，且所有采集均已完成并属于同一批次。未证实的历史平均图不继承最新批次。 |
+| `acquisition.start`、`acquisition.end` | ISO 8601 UTC 字符串。开始时间必需，结束时间可选。若日志中有唯一且有效的批次开始时间，`start` 供统一模板显示该时间，其他情况保留已验证的文件开始时间。 |
+| `nas-data.device.sections[].items[].measurementStartUtc` | 可选 UTC 字符串。显示批次时间时保留该 CSV 或已证实的整组平均输入中的最早采集时间。 |
+| `acquisition.batch`、`acquisition.status` | 不透明批次字符串及文件状态 `running`、`completed`、`failed`、`cancelled`。顶层报告状态仍仅用 `running` 或 `finished`，无法确定则省略。 |
+
+### 共享模板与版本提示
+
+测量地图的行列、测点结构、条件筛选与偏振排列沿用 NAS 的 `app.js` 和 `app.css`。用清单中 `runtime_sources_in_order` 指示的顺序以换行符合并源文件，结果须与四份离线资源一致。组名取自报告章节。原始文件名保持不变，中心波长、单次积分、累计、RotIn、RotOut 和显式通道由共享模板识别。没有证据时保留角度。DPTK 的本地图卡检索只筛选独立索引。它不修改测量地图、章节、历史或偏振配对。
+
+Qt Quick 启动后在后台只读检查交接目录。手动入口为 **Help → Check NAS Report Template for Updates…**。交接目录优先取设置 `reports/handoff_directory`，其次为环境变量 `DPTK_REPORT_HANDOFF_DIR`。未配置时跳过启动检查。仅执行源码树中的 `check_update.py`。版本检查的总时限为 10 秒。发现新版时核对字节数及 SHA-256，只显示版本和变更摘要。超时、离线、清单或包校验失败均保留本地模板。
+
+### 可选的后续独立更新机制
+
+这一部分是下一阶段设计。源码版当前直接读取随源码提供的模板，目前只提示版本，不自动安装。
+
+1. NAS 项目维护同一份展示源码，按版本打包为自包含的 HTML、CSS、JS。发布清单记录模板版本、支持的报告 schema、可用运行模式和文件 SHA-256。用受信任的发行包或签名清单验证来源，模板版本独立于数据 `revision`。
+2. 站点可以单独提供验证过的离线模板。每个版本在本机应用数据目录的 `templates/<版本>/` 独立存放。只接受来自可信发布流程的包，禁止从实验目录、报告 JSON 或共享目录直接执行模板脚本。离线打开报告时无需获取清单或联系 NAS。
+3. 在 `render_html()` 与 `_document()` 之间增加模板加载入口，按当前运行模式选择兼容版本。DPTK 继续负责组装数据和注入图片解析方式。本地交互版使用同级资源并按需接入本机编辑服务，单文件版内嵌图片，网站和 NAS 静态版使用相对路径。仅本地交互版允许传递编辑令牌及本机端口。
+4. 在独立暂存目录校验完整性、schema、模式和唯一数据占位符。用包含中文、特殊字符、历史图、完整范围、缺失状态和离线图片的样例验证渲染。数据只进入非可执行的 JSON 节点，转义字面量 `<`，按最终脚本内容生成 CSP 哈希。验证通过后原子切换本机当前版本指针，保留上一版。
+5. 离线加载依次尝试当前已验证版、上一可用版、安装包内置版。生成的 HTML 包含所需脚本与样式，旧报告保持独立可读。新页面先在同目录写临时文件并验证，失败时保留上一次成功的 HTML 和图片。模板故障不应改动报告数据或触发报告版本递增。
+
+- **网络中断。** DPTK 本地报告可用时照常打开，也可提前导出单文件离线查看。NAS 可继续展示其最后一次成功验证的 JSON 和关联图片。新图传输失败后保留旧索引，恢复连接后重试已登记的发布。未引用的旧图留存是正常现象。
+- **模板升级失败。** 保留上一版已验证模板和当前数据。只有新模板验证及样例渲染都成功才原子切换。新模板不兼容或发现运行问题时切回已验证模板，当前 JSON 发布继续进行。
+- **数据异常或不支持的 schema。** NAS 保留最后一次通过验证的报告快照及图片并标记陈旧。只读页可独立回退到与该数据修订配套的旧页面。恢复生产者时依照报告身份和递增修订规则重新发布，避免覆盖当前 NAS 索引为旧修订。可选静态页的修订可能滞后，网站以经过验证的 JSON 为准。
+
+代码核对点见 [test_report_public.py](../../tests/test_report_public.py)、[test_report_nas.py](../../tests/test_report_nas.py) 和 [test_report_render.py](../../tests/test_report_render.py)。接入前核对采集侧对器件和运行 ID 的填写方式、网站入口对器件 URL 片段的处理，以及已部署查看器的版本和同源嵌入方式。

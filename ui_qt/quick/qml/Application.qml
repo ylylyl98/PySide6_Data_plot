@@ -282,6 +282,11 @@ Controls.ApplicationWindow {
     }
 
     Loader { id: updateLoader; anchors.fill: parent }
+    ReportTemplateUpdateDialog {
+        parent: Controls.Overlay.overlay
+        colors: window.colors
+        checker: window.appBridge.reportTemplateUpdateBridge || null
+    }
     Loader { id: catalogLoader; anchors.fill: parent }
 
     Controls.Action {
@@ -490,6 +495,11 @@ Controls.ApplicationWindow {
         Controls.Menu {
             title: qsTr("&Help")
             Controls.MenuItem { text: qsTr("Check for Updates…"); onTriggered: window.invoke("check-updates") }
+            Controls.MenuItem {
+                objectName: "app_check_report_template_update"
+                text: qsTr("Check NAS Report Template for Updates…")
+                onTriggered: window.invoke("check-report-template-update")
+            }
             Controls.MenuItem {
                 text: qsTr("Check for Updates Automatically")
                 checkable: true

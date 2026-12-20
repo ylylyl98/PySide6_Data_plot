@@ -12,8 +12,10 @@ import re
 def _page_data(model: dict, *, live=False) -> dict:
     """Never include local paths, private app metadata or live credentials in a snapshot."""
     data = {k: model[k] for k in (
-        "report_id", "revision", "title", "device", "description", "map"
+        "report_id", "revision", "title", "device", "description", "map", "synced_utc"
     ) if k in model}
+    if model.get("status") in ("running", "finished"):
+        data["status"] = model["status"]
     data["points"] = [
         {k: point[k] for k in ("name", "x", "y", "layers") if k in point}
         for point in model.get("points", [])
@@ -37,7 +39,7 @@ def _page_data(model: dict, *, live=False) -> dict:
         public = {k: fig[k] for k in (
             "id", "device", "point", "position", "temperature", "field", "angle", "scan",
             "workflow", "product", "date", "date_source", "title", "source", "note", "section", "priority",
-            "average_count", "card"
+            "average_count", "card", "earlier_for", "drr_background"
         ) if k in fig}
         gate = fig.get("gate")
         if type(gate) in (int, float) and abs(gate) < 1e9:
@@ -143,7 +145,7 @@ _BODY = """
   <header id="device">
     <div class="intro">
       <div><div id="eyebrow"></div><h1></h1><p id="description"></p></div>
-      <aside><div id="hint">Click a plot to enlarge it.</div><div id="live"></div></aside>
+      <aside><div id="hint">Click a plot to enlarge it.</div><div id="synced"></div><div id="live"></div></aside>
     </div>
     <div id="structure"></div>
   </header>
@@ -190,6 +192,7 @@ p{margin-top:8px;white-space:pre-wrap}
 #description,.meta,aside,details,#empty{color:var(--muted)}
 aside{font-size:14px;text-align:right;max-width:420px;flex:none}
 #live button{margin-left:14px}
+#synced:not(:empty){margin-top:6px;font-weight:bold;color:var(--ink)}
 #notice{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);max-width:94vw;padding:12px 16px;
     background:var(--ink);color:white;z-index:3;font-size:15px;border-radius:6px;box-shadow:0 4px 18px #10264433}
 #structure{display:grid;grid-template-columns:minmax(0,65fr) minmax(0,35fr);gap:clamp(20px,3vw,52px);align-items:center}
@@ -212,6 +215,10 @@ article{min-width:0;max-width:1200px;width:100%;justify-self:center;container-ty
 .pair article:only-child{grid-column:1/-1;max-width:930px}
 h3{font-size:clamp(17px,1.5vw,21px);line-height:1.3}
 .meta{font-size:15px;margin-top:4px}
+.background{display:inline-block;padding:1px 7px;border-radius:4px;font-weight:bold;font-size:14px;color:#075d64;background:#e5f4f2;margin-right:8px}
+.earlier{border-top:1px solid var(--line);margin-top:18px;padding-top:10px}
+.earlier summary{font-weight:bold;font-size:15px}
+.earlier .pair{font-size:17px;color:var(--ink)}
 .plot{aspect-ratio:1200/930;object-fit:contain}
 .history{margin-top:5px;gap:5px 14px;padding:5px 10px;background:#f3f7f9;font-size:14px;border-radius:6px;flex-wrap:wrap}
 .history label{display:flex;align-items:center;gap:7px;margin-left:auto;color:var(--muted)}
@@ -278,7 +285,12 @@ body:has(dialog[open]){overflow:hidden}
 
 _COMMON = r"""
 const $ = selector => document.querySelector(selector);
-let model = JSON.parse($('#model').textContent);
+function resolveSectionTitles(data) {
+    const names = new Map((data.sections || []).filter(s => s.anchor).map(s => [s.anchor, s.title]));
+    for (const f of data.figures) if (names.has(f.section)) f.section = names.get(f.section);
+    return data;
+}
+let model = resolveSectionTitles(JSON.parse($('#model').textContent));
 $('#model').remove();
 const results = $('#results'), modal = $('dialog'), view = $('#view');
 const cards = new Map(), selected = new Map(), filters = new Map(), choice = new Map();
@@ -331,6 +343,19 @@ function cardsIn(items) {
     return [...found.values()];
 }
 const average = n => n && tr('avg'+n,'平均 '+n+' 次');
+function background(f) {
+    const name = f.drr_background;
+    if (name==='First') return tr('Self · first frame','Self · 首帧');
+    if (name==='Last') return tr('Self · last frame','Self · 末帧');
+    if (name==='Fitted') return tr('Fitted background','拟合背景');
+    return name ? tr(name+' background',name+' 背景') : '';
+}
+function syncLabel() {
+    const sync = new Date(model.synced_utc);
+    const value = model.synced_utc && Number.isFinite(sync.getTime())
+        ? sync.toLocaleString(tr('en','zh-CN'),{dateStyle:'medium', timeStyle:'medium'}) : '';
+    $('#synced').textContent = value ? tr('Report data last synced ','报告数据上次同步于 ')+value : '';
+}
 const sourceDates = {
     acquisition:'采集日期',filename:'从文件名提取',modified_utc:'源文件修改日期',
     created_utc:'导出日期',png_mtime:'图片修改日期'
@@ -350,6 +375,7 @@ language.onclick = () => {
     $('#filters').scrollTop = filterY;
 };
 function labels() {
+    syncLabel();
     document.documentElement.lang = tr('en','zh-CN');
     language.lang = tr('zh-CN','en');
     language.textContent = tr('中文','English');
@@ -495,7 +521,8 @@ function jump(name,position) {
         filters.clear();
         render();
     }
-    cards.get(keyOf(match)).scrollIntoView();
+    const card = cards.get(match.earlier_for || keyOf(match));
+    (card?.isConnected ? card : cards.get(keyOf(match))).scrollIntoView();
 }
 function mapView() {
     const wrap = el('div','map');
@@ -684,8 +711,10 @@ function display(f, force=false) {
         historyBar(bar,f,index);
     };
     if (card?.figure?.id===f.id) {
-        card.querySelector('.meta').textContent = join([f.position || f.point,f.temperature,f.field,f.angle,
-                                                        tag('scan',f.scan),average(count),f.date]);
+        const meta = card.querySelector('.meta');
+        meta.textContent = join([f.position || f.point,f.temperature,f.field,f.angle,
+                                 tag('scan',f.scan),average(count),f.date]);
+        if (background(f)) meta.prepend(el('span','background',background(f)));
         card.querySelector('details p').textContent = [
             join([f.device,f.point && pointName(f.point),f.position,tag('workflow',f.workflow),tag('product',f.product)]),
             join([f.date, chinese && Object.hasOwn(sourceDates,f.date_source) ? sourceDates[f.date_source] : f.date_source]),
@@ -698,7 +727,7 @@ function display(f, force=false) {
     if (showing===f.id) {
         if (openPlot) openPlot.hidden = !linked(f);
         view.querySelector('img').alt = figureTitle(f);
-        if (!openPlot || notice?.target!==$('#caption')) $('#caption').textContent = figureTitle(f);
+        if (!openPlot || notice?.target!==$('#caption')) $('#caption').textContent = join([figureTitle(f),background(f)]);
         if (card) switcher($('#controls .views'),card,f,true,available);
         else $('#controls .views').replaceChildren();
         paint(view.querySelector('img'),$('#controls .history'));
@@ -759,11 +788,9 @@ function render(previous) {
     filterControls();
     labels();
     const visible = model.figures.filter(f => [...filters].every(([key,v]) => f[key]===v));
-    const shown = cardsIn(visible).length, merged = shown<visible.length;
-    $('#eyebrow').textContent = join([model.device, tr((filters.size ? visible.length+' of ' : '')+model.figures.length+' plots'
-        +(merged ? ' on '+shown+' cards' : ''),
-        (filters.size ? visible.length+' / ' : '')+model.figures.length+' 张图'+(merged ? '，'+shown+' 张图卡' : ''))]);
-    const expanded = new Set([...results.querySelectorAll('section > details[open]')].map(d => d.parentNode.groupTitle));
+    const expanded = new Set([...results.querySelectorAll('section > details[open]:not(.earlier)')].map(d => d.parentNode.groupTitle));
+    const unfolded = new Set([...results.querySelectorAll('.earlier[open] article')].map(a => keyOf(a.figure)));
+    let shown = 0, folded = 0;
     const next = document.createDocumentFragment();
     for (const group of sectionGroups(visible)) {
         const section = el('section'), head = el('div','head'), grid = el('div','pair');
@@ -776,8 +803,27 @@ function render(previous) {
         head.append(el('h2','',byDate?group.title:custom(group.title)),top);
         section.append(head);
         if (group.note) section.append(el('p','',custom(group.note)));
-        for (const members of cardsIn(group.items)) grid.append(plot(members));
+        const grouped = cardsIn(group.items), available = new Set(group.items.map(keyOf));
+        const earlier = [];
+        for (const members of grouped) {
+            // A date or product filter can remove the higher-count counterpart.
+            // Always show the remaining match directly in that case.
+            if (members[0].earlier_for && available.has(members[0].earlier_for)) {
+                earlier.push(members);
+            } else {
+                grid.append(plot(members));
+                shown++;
+            }
+        }
         section.append(grid);
+        if (earlier.length) {
+            folded += earlier.length;
+            const details = el('details','earlier'), oldGrid = el('div','pair');
+            details.open = earlier.some(members => unfolded.has(keyOf(members[0])));
+            for (const members of earlier) oldGrid.append(plot(members));
+            details.append(el('summary','',tr('Other results ('+earlier.length+')','其他结果（'+earlier.length+' 张图卡）')),oldGrid);
+            section.append(details);
+        }
         if (group.caption) section.append(el('p','note',custom(group.caption)));
         if (group.details) {
             const details = el('details');
@@ -787,6 +833,11 @@ function render(previous) {
         }
         next.append(section);
     }
+    const merged = shown<visible.length;
+    $('#eyebrow').textContent = join([model.device, tr((filters.size ? visible.length+' of ' : '')+model.figures.length+' plots'
+        +(merged ? ' on '+shown+' cards' : '')+(folded ? ' + '+folded+' other results' : ''),
+        (filters.size ? visible.length+' / ' : '')+model.figures.length+' 张图'+(merged ? '，'+shown+' 张图卡' : '')
+        +(folded ? '，另有 '+folded+' 张其他结果' : ''))]);
     if (!visible.length) {
         const empty = el('p','',filters.size?tr('No plots match these filters. ','没有符合筛选条件的图片。'):
                          tr('No plots have been added.','尚未添加图片。'));
@@ -871,7 +922,7 @@ openPlot.hidden = true;
 openPlot.id = 'openPlot';
 $('#zoom').before(openPlot);
 const status = el('span');
-const autoStatus = ['Auto-update on','自动更新已开启'];
+const autoStatus = ['Checking this file every 10 s','每 10 秒检查本地报告'];
 let noticeTimer, notice, stateText = autoStatus;
 status.setAttribute('role','status');
 const checkNow = button('',check);
@@ -915,7 +966,10 @@ async function openLatest(f) {
     noticeTimer = setTimeout(() => {
         $('#notice').hidden = true;
         notice = null;
-        if (message===$('#caption') && showing===f.id) message.textContent=figureTitle(current(f.id) || f);
+        if (message===$('#caption') && showing===f.id) {
+            const item = current(f.id) || f;
+            message.textContent=join([figureTitle(item),background(item)]);
+        }
     },4500);
 }
 function addRefresh(bar,f) {
@@ -936,7 +990,8 @@ function finish(text) {
     status.textContent = tr(...text);
 }
 function settle() {
-    finish(autoStatus);
+    const now = new Date();
+    finish(['File checked '+now.toLocaleTimeString('en'), '已检查本地报告 '+now.toLocaleTimeString('zh-CN')]);
     if (failedFull.size) {
         const retry = [...failedFull.keys()];
         failedFull.clear();
@@ -999,13 +1054,15 @@ window.addEventListener('message',event => {
             choice.delete(from);
         }
     }
-    model = next;
+    model = resolveSectionTitles(next);
+    syncLabel();
     if (before.zh===next.zh && before.title===next.title && before.description===next.description && before.map===next.map
         && before.device===next.device && JSON.stringify(before.points)===JSON.stringify(next.points)
         && JSON.stringify(before.sections)===JSON.stringify(next.sections)
         && before.figures.length===next.figures.length && next.figures.every((f,i) => {
             const prior = before.figures[i];
             return prior===f || (prior.id===f.id && prior.priority===f.priority && prior.card===f.card
+                && prior.earlier_for===f.earlier_for
                 && Object.keys(fields).every(k => f[k]===prior[k]));
         })) {
         for (const card of cards.values()) {

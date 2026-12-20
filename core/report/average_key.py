@@ -8,7 +8,7 @@ from math import isfinite
 from pathlib import Path, PurePosixPath
 import re
 
-from core.measurement_names import REP_ONLY_SUFFIX_RE
+from core.measurement_names import REP_ONLY_SUFFIX_RE, REP_SUB_SUFFIX_RE, RUN_SUFFIX_RE
 
 
 def _digest(value):
@@ -62,6 +62,21 @@ def _limits(value):
     return None
 
 
+def _continuous_rounds(rounds, count):
+    """An unsuffixed first round, then _001, _002, ... with rep numbers restarting at 1."""
+    if (sorted(rounds) != list(range(len(rounds)))
+            or sum(map(len, rounds.values())) != count):
+        return False
+    size = len(rounds[0])
+    for run, numbers in rounds.items():
+        # Only the latest round may still be growing.
+        if len(numbers) > size or (run < len(rounds) - 1 and len(numbers) != size):
+            return False
+        if sorted(numbers) != list(range(1, len(numbers) + 1)):
+            return False
+    return True
+
+
 def average_fields(root, record, payload, sources, conditions, product):
     """Identify compatible series, leaving the version/merge decision to the report."""
     figure = (payload.get("figures") or {}).get(record.png_path.name, {})
@@ -77,25 +92,34 @@ def average_fields(root, record, payload, sources, conditions, product):
             or (declared is None and not tokens and count == 1)):
         return result
 
-    bases, repeats, members = set(), [], []
+    bases, rounds, members = set(), {}, []
+    numbered = None
     for source in sources:
         path = _relative(root, source)
         if path is None:
             return result
         stem = path.stem
-        match = REP_ONLY_SUFFIX_RE.search(stem)
-        if match:
-            repeats.append(int(match["rep"]))
+        if match := REP_ONLY_SUFFIX_RE.search(stem):
+            rounds.setdefault(0, []).append(int(match["rep"]))
             stem = stem[:match.start()]
-        # A bare run number, a nested repeat or an already averaged input
-        # cannot establish the identity of a baseline acquisition.
+        elif record.workflow == "drr" and (match := REP_SUB_SUFFIX_RE.search(stem)):
+            if len(match["sub"]) != 3 or len(match["rep"]) > 3 or int(match["sub"]) == 0:
+                return result
+            rounds.setdefault(int(match["sub"]), []).append(int(match["rep"]))
+            stem = stem[:match.start()]
+        elif record.workflow == "drr" and count == 1 and (match := RUN_SUFFIX_RE.search(stem)):
+            if len(match["run"]) != 3 or int(match["run"]) == 0:
+                return result
+            numbered = int(match["run"])
+            stem = stem[:match.start()]
+        # Never strip a second suffix or treat an averaged file as a raw scan.
         if not stem or re.search(r"(?i)(?:^|_)(?:rep\d+|avg\d+)(?:_|$)|_\d{3,}$", stem):
             return result
         bases.add((path.parent / stem).as_posix())
         revision = source.get("sha256") or source.get("modified_utc") or ""
         members.append(_digest((path.as_posix(), revision)))
-    baseline = count == 1 and not repeats
-    if len(bases) != 1 or (not baseline and sorted(repeats) != list(range(1, count + 1))):
+    baseline = count == 1 and not rounds
+    if len(bases) != 1 or (not baseline and not _continuous_rounds(rounds, count)):
         return result
 
     # Changing the measured BN reference within the same background type is
@@ -106,6 +130,8 @@ def average_fields(root, record, payload, sources, conditions, product):
     key = _digest((record.workflow, bases.pop(), conditions, product, background, float(width)))
     result.update(average_key=key, average_count=count,
                   average_members=sorted(members), average_base=baseline)
+    if numbered is not None:
+        result["average_run"] = numbered
     if record.workflow == "drr":
         limits = [_limits(record.plot.get(axis)) for axis in ("xlim", "ylim")]
         if any(limits):

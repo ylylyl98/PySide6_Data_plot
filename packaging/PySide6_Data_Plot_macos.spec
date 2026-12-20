@@ -53,6 +53,11 @@ fluent_datas = [
     for source, destination in _fluent_runtime_assets
 ]
 
+report_template_datas = [
+    (str(project_root / "assets" / "report-templates" / name), "assets/report-templates")
+    for name in ("local.js", "local.css", "filters.js", "filters.css")
+]
+
 analysis = Analysis(
     [str(project_root / "run_qt.py")],
     pathex=[str(project_root)],
@@ -63,6 +68,7 @@ analysis = Analysis(
         *ffmpeg_datas,
         *quick_qml_datas,
         *core_source_datas,
+        *report_template_datas,
         *fluent_datas,
     ],
     hiddenimports=[

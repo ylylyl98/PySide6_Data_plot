@@ -12,6 +12,7 @@ import stat
 from threading import Event, Thread
 import time
 
+from .measurement import inventory
 from .project import encode, read_json, write
 
 
@@ -21,6 +22,8 @@ STATUS_NAME = "report-background-status.json"
 _POLL_SECONDS = 20
 _RETRY_SECONDS = 60
 _MAX_RETRY_SECONDS = 900
+_WORKER_RETRY_SECONDS = 5
+_MAX_WORKER_RETRY_SECONDS = 60
 
 
 def _active(marker, session):
@@ -82,42 +85,50 @@ class _State:
     output: Path
     seen: bytes | None = None
     completed: bytes | None = None
+    seen_metadata: tuple | None = None
+    completed_metadata: tuple | None = None
     retry_at: float = 0
     delay: int = 0
     error: str = ""
     last_scan_utc: str = ""
     last_success_utc: str = ""
 
-    def check(self, signature, library, rid, alive, isolated):
+    def check(self, signature, metadata, library, rid, alive, isolated):
+        # Independently debounce the two inputs. A continuously changing export
+        # directory cannot delay a run ending, even when no new plot is saved.
+        import_data = bool(signature and signature == self.seen and signature != self.completed)
+        check_run = metadata == self.seen_metadata and metadata != self.completed_metadata
+        self.seen, self.seen_metadata = signature, metadata
         if not signature:
-            self.seen = self.completed = None
-            if self.error:
+            self.completed = None
+        if not import_data and not check_run:
+            if not signature and not metadata and self.error:
                 self.error = ""
                 self.delay = self.retry_at = 0
                 self.last_scan_utc = _utc()
-            return
-        if signature != self.seen:
-            self.seen = signature
-            return
-        if signature == self.completed:
             return
         if (not _plain_directory(self.output) or self.output == self.root
                 or any(self.output.is_relative_to(self.root / d) for d in ("Initial Data", "Processed Data"))):
             raise FileNotFoundError("Report unavailable")
         if not alive():
             return
-        if isolated:
-            # Scientific and plotting libraries are needed only during import.
-            # Release all of their memory when the short-lived worker finishes.
-            from multiprocessing import get_context
-            worker = get_context("spawn").Process(target=_publish, args=(library, rid))
-            worker.start()
-            worker.join()
-            if worker.exitcode:
-                raise RuntimeError("Could not update the report")
+        if import_data:
+            try:
+                _import_exports(library, rid, isolated)
+            except Exception:
+                # An unreadable export must not mask a valid end of acquisition.
+                if check_run and (metadata or self.completed_metadata) and alive():
+                    library.run("measurement", rid, {})
+                    self.completed_metadata = metadata
+                raise
+            self.completed = signature
         else:
-            _publish(library, rid)
-        self.completed = signature
+            # On restart, an empty inventory can mean the last run was removed.
+            # Never initialize a new report in an incomplete synced directory.
+            if not metadata and self.completed_metadata is None and not (self.output / "layout.json").is_file():
+                return
+            library.run("measurement", rid, {})
+        self.completed_metadata = metadata
         self.delay = self.retry_at = 0
         self.error = ""
         self.last_scan_utc = self.last_success_utc = _utc()
@@ -159,6 +170,18 @@ def _bindings(reports, previous):
 
 def _publish(library, rid):
     library.run("startup", rid, {})
+
+
+def _import_exports(library, rid, isolated):
+    if not isolated:
+        return _publish(library, rid)
+    # Release scientific and plotting libraries with the short-lived worker.
+    from multiprocessing import get_context
+    worker = get_context("spawn").Process(target=_publish, args=(library, rid))
+    worker.start()
+    worker.join()
+    if worker.exitcode:
+        raise RuntimeError("Could not update the report")
 
 
 @dataclass(frozen=True)
@@ -218,6 +241,7 @@ class _NasState:
     last_attempt_utc: str = ""
     last_success_utc: str = ""
     revision: int | None = None
+    html_status: str = ""
     error: str = ""
 
     def failed(self, exc, now):
@@ -269,6 +293,7 @@ class _NasPublisher:
         published = sync_report(self.config_path, rid, alive=authorized)
         if isinstance(published, dict):
             state.revision = published.get("revision")
+            state.html_status = published.get("html_status", "")
         return True
 
     def poll(self):
@@ -313,7 +338,7 @@ class _NasPublisher:
         for rid, state in self.states.items():
             reports.setdefault(rid, {})["nas"] = dict(
                 last_attempt_utc=state.last_attempt_utc, last_success_utc=state.last_success_utc,
-                revision=state.revision,
+                revision=state.revision, html_status=state.html_status,
                 error=state.error, pending=bool(state.seen and state.seen != state.completed),
                 running=self.attempts.get(rid, (None,))[0] is state,
             )
@@ -343,6 +368,44 @@ def watch(config_path: Path, session: str, *, isolated=False) -> int:
         nas.stopped.set()
 
 
+def _watch_worker(config_path, session):
+    raise SystemExit(watch(config_path, session, isolated=True))
+
+
+def supervise(config_path: Path, session: str) -> int:
+    """Keep the detached watcher recoverable after the DPTK window closes."""
+    from multiprocessing import get_context
+
+    if not isinstance(session, str) or not re.fullmatch("[a-f0-9]{32}", session):
+        return 0
+    config_path = Path(config_path)
+    marker = config_path.with_name(MARKER_NAME)
+    context = get_context("spawn")
+    delay = _WORKER_RETRY_SECONDS
+    while _active(marker, session):
+        started = time.monotonic()
+        worker = context.Process(target=_watch_worker, args=(config_path, session))
+        try:
+            try:
+                worker.start()
+            except (OSError, RuntimeError):
+                pass
+            else:
+                worker.join()
+                if worker.exitcode == 0:
+                    return 0
+        finally:
+            worker.close()
+        if time.monotonic() - started >= _MAX_WORKER_RETRY_SECONDS:
+            delay = _WORKER_RETRY_SECONDS
+        for _ in range(delay):
+            if not _active(marker, session):
+                return 0
+            time.sleep(1)
+        delay = min(2 * delay, _MAX_WORKER_RETRY_SECONDS)
+    return 0
+
+
 def _watch(library, config_path, alive, nas, isolated):
     bindings = {}
     config_stamp = None
@@ -370,7 +433,6 @@ def _watch(library, config_path, alive, nas, isolated):
 
         signatures = {}
         if config_stamp is not None:
-            nas.poll()
             for rid, state in bindings.items():
                 if not alive():
                     return 0
@@ -378,12 +440,13 @@ def _watch(library, config_path, alive, nas, isolated):
                     continue
                 try:
                     if state.root not in signatures:
-                        signatures[state.root] = _signature(state.root, alive)
-                    state.check(signatures[state.root], library, rid, alive, isolated)
+                        signatures[state.root] = _signature(state.root, alive), inventory(state.root)
+                    state.check(*signatures[state.root], library, rid, alive, isolated)
                 except Exception as exc:
                     # One offline folder or conflicting sync must not stop the
                     # other reports, nor force a large import on every poll.
                     state.failed(exc)
+            nas.poll()
             status = {rid: dict(last_scan_utc=s.last_scan_utc, last_success_utc=s.last_success_utc,
                                 error=s.error) for rid, s in bindings.items() if s.last_scan_utc}
             nas.status(status)

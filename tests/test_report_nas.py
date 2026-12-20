@@ -25,11 +25,11 @@ class NasTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.config = self.base / "config.json"
-        self.target = self.base / "NAS" / "YZ301"
+        self.target = self.base / "NAS" / "YZ98001"
         self.index = self.target / "report.json"
         self.root = self.base / "experiment"
         self.root.mkdir()
-        self.report = Report(self.base / "Dropbox", "YZ301")
+        self.report = Report(self.base / "Dropbox", "YZ98001")
         self.rid = self.report.id
         self.focus, self.full, self.hidden = [self.report.store(png(c)) for c in ("red", "blue", "gray")]
         self.report.data["map"] = self.report.store(png("green"))
@@ -40,7 +40,7 @@ class NasTests(unittest.TestCase):
         self.report.data["figures"] = [row, dict(row, id="hidden", versions=[dict(src=self.hidden, when="3")])]
         self.report.layout["figures"]["hidden"] = dict(hidden=True, note="private note")
         self.report.publish()
-        self.binding = dict(root=str(self.root), output=str(self.report.folder), device="YZ301", title="Test", auto=True)
+        self.binding = dict(root=str(self.root), output=str(self.report.folder), device="YZ98001", title="Test", auto=True)
         self.config.write_bytes(encode(dict(port=43120, figures={}, reports={self.rid: self.binding})))
 
     def sync(self, **kwargs):
@@ -73,6 +73,49 @@ class NasTests(unittest.TestCase):
         result = self.sync()
         self.assertEqual(result["copied"], 1)
         self.assertFalse(result["updated"])
+
+    def test_optional_html_survives_relink_and_preserves_old_page(self):
+        self.enroll()
+        self.assertEqual(self.sync()["html_status"], "updated")
+        page = self.target / "index.html"
+        old = page.read_bytes()
+        nas.set_publish_html(self.config, self.rid, False)
+        self.enroll()
+        self.report.figure("visible")["versions"].append(dict(src=self.full, when="3"))
+        self.report.publish()
+        with patch.object(nas, "_publish_html") as publish:
+            result = self.sync()
+            publish.assert_not_called()
+        self.assertEqual(result["html_status"], "disabled")
+        self.assertTrue(result["updated"])
+        self.assertEqual(page.read_bytes(), old)
+        nas.set_publish_html(self.config, self.rid, True)
+        self.assertEqual(self.sync()["html_status"], "updated")
+        self.assertNotEqual(page.read_bytes(), old)
+
+    def test_foreign_page_does_not_block_json(self):
+        self.enroll()
+        self.target.mkdir(parents=True)
+        page = self.target / "index.html"
+        page.write_bytes(b"foreign")
+        self.assertEqual(self.sync()["html_status"], "skipped")
+        self.assertEqual(page.read_bytes(), b"foreign")
+        self.assertEqual(read_json(self.index)["report_id"], self.rid)
+
+    def test_html_errors_do_not_fail_json(self):
+        self.enroll()
+        page = self.target / "index.html"
+        with patch.object(nas, "render_html", side_effect=RuntimeError("render failed")):
+            self.assertEqual(self.sync()["html_status"], "failed")
+        committed = self.index.read_bytes()
+        page.mkdir()
+        self.assertEqual(self.sync()["html_status"], "failed")
+        page.rmdir()
+        with patch.object(nas, "write", side_effect=PermissionError()) as writer:
+            self.assertEqual(self.sync()["html_status"], "failed")
+            self.assertEqual(writer.call_args.args[0], page)
+        self.assertEqual(self.index.read_bytes(), committed)
+        self.assertEqual(self.sync()["html_status"], "updated")
 
     def test_new_image_then_index_and_failed_transfer_leaves_prior_page(self):
         self.enroll()
@@ -125,7 +168,7 @@ class NasTests(unittest.TestCase):
             self.assertEqual(self.index.read_bytes(), data)
 
     def test_cancel_unlink_and_local_path_validation(self):
-        for path in (self.target.parent / "YZ302", self.report.folder / "YZ301", self.root / "YZ301"):
+        for path in (self.target.parent / "YZ98006", self.report.folder / "YZ98001", self.root / "YZ98001"):
             with self.assertRaises(ValueError):
                 nas.configure(self.config, self.rid, path)
         self.enroll()
@@ -153,14 +196,14 @@ class NasTests(unittest.TestCase):
 
     def test_cli_and_relink_preserve_local_enrollment_only_for_same_source(self):
         with patch("core.report.__main__.configuration_path", return_value=self.config), patch("builtins.print"):
-            self.assertEqual(main(["--nas-link", "YZ301", str(self.target)]), 0)
+            self.assertEqual(main(["--nas-link", "YZ98001", str(self.target)]), 0)
             self.assertTrue(self.index.is_file())
             lib = ReportLibrary(self.config)
             lib.run("save", self.rid, dict(self.binding, title="Changed", nas={"directory": "not trusted"}))
             self.assertEqual(lib.reports()[self.rid]["nas"]["directory"], str(self.target))
-            self.assertEqual(main(["--nas-sync", "YZ301"]), 0)
+            self.assertEqual(main(["--nas-sync", "YZ98001"]), 0)
             self.assertEqual(read_json(self.index)["title"], "Changed")
-            self.assertEqual(main(["--nas-unlink", "YZ301"]), 0)
+            self.assertEqual(main(["--nas-unlink", "YZ98001"]), 0)
             self.assertNotIn("nas", lib.reports()[self.rid])
             self.assertTrue(self.index.is_file())
 

@@ -31,7 +31,7 @@ class ReportBackgroundTests(unittest.TestCase):
 
     def add_report(self, *, auto):
         report = dict(auto=auto, root=str(self.folder / "Experiment"), output=str(self.folder / "Report"),
-                      device="YZ001", title="Test report")
+                      device="YZ98002", title="Test report")
         self.config.write_text(json.dumps(dict(port=31246, figures={}, reports={"one": report})), encoding="utf-8")
 
     def service(self, **kwargs):
@@ -63,6 +63,60 @@ class ReportBackgroundTests(unittest.TestCase):
         self.assertTrue(self.service().start())
         self.assertNotEqual(self.marker.read_text(), old)
         self.assertEqual(self.launch.call_count, 2)
+
+    def test_unexpected_exit_rotates_session_and_backs_off_repeated_failures(self):
+        self.add_report(auto=True)
+        first, second, third, fourth = [Mock() for _ in range(4)]
+        self.launch.side_effect = [first, second, third, fourth]
+        with patch.object(report_background, "monotonic", return_value=0) as clock:
+            service = self.service()
+            self.assertTrue(service.start())
+            sessions = [self.marker.read_text()]
+            for process, now in ((first, 5), (second, 10)):
+                process.poll.return_value = 1
+                clock.return_value = now
+                service._check_process()
+                sessions.append(self.marker.read_text())
+            third.poll.return_value = 1
+            clock.return_value = 15
+            service._check_process()
+            self.assertEqual(self.launch.call_count, 3)
+            clock.return_value = 20
+            service._check_process()
+            sessions.append(self.marker.read_text())
+            self.assertEqual(self.launch.call_count, 4)
+            self.assertEqual(len(set(sessions)), 4)
+
+    def test_recovery_honors_new_session_opt_out_and_window_close(self):
+        self.add_report(auto=True)
+        service = self.service()
+        self.assertTrue(service.start())
+        self.launch.return_value.poll.return_value = 1
+        self.marker.write_text("b" * 32 + "\n", encoding="utf-8")
+        service._check_process()
+        self.assertFalse(service.start())
+        self.assertEqual(self.marker.read_text().strip(), "b" * 32)
+        self.launch.assert_called_once()
+
+        current = self.service()
+        self.assertTrue(current.start())
+        marker = self.marker.read_text()
+        self.disabled.touch()
+        current._check_process()
+        self.assertEqual(self.launch.call_count, 2)
+        self.disabled.unlink()
+        current.close()
+        current._check_process()
+        self.assertEqual(self.marker.read_text(), marker)
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_clean_exit_is_not_restarted(self):
+        self.add_report(auto=True)
+        service = self.service()
+        self.assertTrue(service.start())
+        self.launch.return_value.poll.return_value = 0
+        service._check_process()
+        self.launch.assert_called_once()
 
     def test_opt_out_disables_even_after_restart_and_relink(self):
         self.add_report(auto=True)

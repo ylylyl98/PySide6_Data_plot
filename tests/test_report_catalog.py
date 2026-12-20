@@ -12,7 +12,7 @@ from PIL import Image
 from core.report.catalog import collect
 
 
-SOURCE = "YZ354_pan1_9T_1.67KREF_730nmc_0p1sx20_RotIn49deg_TG−1BG=0_PIXIS.csv"
+SOURCE = "YZ98003_pan1_9T_1.67KREF_730nmc_0p1sx20_RotIn49deg_TG−1BG=0_PIXIS.csv"
 
 
 class ReportCatalogTests(unittest.TestCase):
@@ -35,7 +35,7 @@ class ReportCatalogTests(unittest.TestCase):
         self.payload = dict(operation="DR/R", created_utc="2026-11-01",
                             processing=dict(derivative_order=2),
                             outputs=[self.dat.name, self.png.name], figures={self.png.name: self.figure},
-                            sources=[dict(role="background", filename="YZ999_p1_6T_400K.csv",
+                            sources=[dict(role="background", filename="YZ98007_p1_6T_400K.csv",
                                           modified_utc="2025-03-14"), self.source])
 
     def write_metadata(self):
@@ -62,7 +62,7 @@ class ReportCatalogTests(unittest.TestCase):
         self.assertEqual([entry], collect(self.root))
         self.assertEqual(entry["workflow"], "DRR")
         self.assertEqual(entry["source"], SOURCE)
-        self.assertEqual((entry["device"], entry["position"]), ("YZ354", "pan1"))
+        self.assertEqual((entry["device"], entry["position"]), ("YZ98003", "pan1"))
         self.assertEqual((entry["field"], entry["temperature"], entry["angle"]),
                          ("9 T", "1.67 K", "In 49°"))
         self.assertEqual(entry["scan"], "TG+BG")
@@ -92,6 +92,18 @@ class ReportCatalogTests(unittest.TestCase):
         self.assertEqual((item["date"], item["date_source"]), ("2026-12-01", "created_utc"))
         self.assertFalse(item["source"] or item["field"])
 
+    def test_report_background_comes_from_processing_not_the_plot_title(self):
+        self.plot["title"] = "BN reference"
+        for mode, kind, expected in (("external", "n", "N"), ("external", "bn", "BN"),
+                                     ("external", "pn", "P+N"), ("self-first", "self", "First"),
+                                     ("self-last", "self", "Last"), ("external", "custom", None)):
+            with self.subTest(mode=mode, kind=kind):
+                self.payload["processing"].update(background_mode=mode, background_kind=kind)
+                self.figure["png_background"] = "private reference.csv"
+                self.write_metadata()
+                entry, = collect(self.root)
+                self.assertEqual(entry.get("drr_background"), expected)
+
     def test_processing_axis_and_relative_measurement_identity(self):
         self.payload["processing"]["y_axis_label"] = "BG (V)"
         self.plot["y_axis_log"] = True
@@ -111,10 +123,10 @@ class ReportCatalogTests(unittest.TestCase):
         self.payload["sources"].append(other)
         self.write_metadata()
         item, = collect(self.root)
-        self.assertEqual((item["device"], item["position"], item["field"]), ("YZ354", "", ""))
+        self.assertEqual((item["device"], item["position"], item["field"]), ("YZ98003", "", ""))
         self.assertEqual(item["temperature"], "1.67 K")
         self.assertFalse(item["mixed_device"])
-        other["filename"] = SOURCE.replace("YZ354", "YZ387")
+        other["filename"] = SOURCE.replace("YZ98003", "YZ98004")
         self.write_metadata()
         item, = collect(self.root)
         self.assertEqual(item["device"], "")
@@ -128,16 +140,16 @@ class ReportCatalogTests(unittest.TestCase):
     def test_pl_numbered_angle_and_device_prefix(self):
         self.payload["operation"] = "PL"
         self.figure["role"] = "linear"
-        self.source["name"] = "YZD344_pen3_6KPL_690nm1508.355uW_880nmc_1sx1_Rot220p5deg_Stage0_TG-0.8BG=0.csv"
+        self.source["name"] = "YZD98005_pen3_6KPL_690nm1508.355uW_880nmc_1sx1_Rot220p5deg_Stage0_TG-0.8BG=0.csv"
         self.write_metadata()
         item, = collect(self.root)
-        self.assertEqual((item["device"], item["position"], item["angle"]), ("YZD344", "pen3", "Out 20.5°"))
+        self.assertEqual((item["device"], item["position"], item["angle"]), ("YZD98005", "pen3", "Out 20.5°"))
 
     def test_generic_sample_prefix_does_not_make_a_condition_into_a_device(self):
         from core.report.catalog import _conditions
         for name in ("sample_4K.csv", "sample_3.6K.csv", "sample_9T.csv", "sample_PL_KK.csv"):
             self.assertEqual(_conditions(name, "cmp")["device"], "")
-        self.assertEqual(_conditions("sample_3.6K_YZ301.csv", "pl")["device"], "YZ301")
+        self.assertEqual(_conditions("sample_3.6K_YZ98001.csv", "pl")["device"], "YZ98001")
         self.assertEqual(_conditions("device_A84_3.6K.csv", "pl")["device"], "A84")
 
     def test_reject_incomplete_pending_or_unlinked_outputs(self):
@@ -200,7 +212,7 @@ class ReportCatalogTests(unittest.TestCase):
 
     def test_workflows_use_their_own_export_metadata(self):
         sample = dict(filename=SOURCE, path="C:/private/data/" + SOURCE)
-        background = dict(role="background", filename="YZ999_p1_6T_400K.csv")
+        background = dict(role="background", filename="YZ98007_p1_6T_400K.csv")
         cases = [
             ("cmp", "Compare", "channel", "channel.metadata.json",
              dict(operation="Compare/KK", sources=[dict(sample, role="source")])),
@@ -227,7 +239,7 @@ class ReportCatalogTests(unittest.TestCase):
                 entry, = collect(self.root, [png], workflow=key)
                 self.assertEqual(entry["editable"], key != "mcd_peak_shift")
                 self.assertEqual(entry["source"], SOURCE)
-                self.assertEqual(entry["device"], "YZ354")
+                self.assertEqual(entry["device"], "YZ98003")
                 self.assertNotIn("private", json.dumps(entry))
                 self.assertEqual(entry["metadata"], meta.relative_to(self.root).as_posix())
                 self.assertEqual([entry], collect(self.root, [png]))
@@ -250,7 +262,7 @@ class ReportCatalogTests(unittest.TestCase):
         item, = collect(self.root, [png], workflow="megasweep")
         self.assertEqual(item["local_png"], str(png))
         self.assertEqual((item["png"], item["metadata"], item["source"]), ("product.png", "", ""))
-        report = Report(self.root / "Reports", "YZ354")
+        report = Report(self.root / "Reports", "YZ98003")
         report.ingest(self.root, [item])
         self.assertNotIn("private", json.dumps(report.data))
         png.write_bytes(b"invalid")

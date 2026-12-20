@@ -34,7 +34,7 @@ def exercise(temp):
 
     app = QGuiApplication([])
     register_plot_surface()
-    root, output = temp / "YZ301", temp / "D301 test"
+    root, output = temp / "YZ98001", temp / "Demo report"
     root.mkdir()
     output.mkdir()
     config = configuration_path()
@@ -70,8 +70,8 @@ def exercise(temp):
     b.acceptFolder("pl", "source-folder", url)
     assert len(prompts) == 1
     assert b.snapshot["workflow"] == "pl" and b.snapshot["reportLinked"]
-    assert (output / "YZ301 Report.html").is_file()
-    source = root / "YZ301_pa_3.6KPL_660nmc_TGonly.csv"
+    assert (output / "YZ98001 Report.html").is_file()
+    source = root / "YZ98001_pa_3.6KPL_660nmc_TGonly.csv"
     waves, gates = np.linspace(630., 690., 41), np.linspace(-2., 2., 9)
     signal = 130 + 15*gates[:, None] + 4*np.linspace(-1., 1., 41)[None, :]**2
     np.savetxt(source, np.column_stack((np.zeros(9), gates, np.zeros(9), signal)),
@@ -94,20 +94,20 @@ def exercise(temp):
     assert b._pl_display.setNumber("axis.xmin", "1.86")
     b.invoke("export")
     wait(lambda: not b._busy)
-    content = json.loads((output / "YZ301 Report.assets/catalog.json").read_bytes())
+    content = json.loads((output / "YZ98001 Report.assets/catalog.json").read_bytes())
     assert sorted(len(f["versions"]) for f in content["figures"]) == [1, 2], b._status
     assert len(list((root / "Processed Data/PL").glob("*.dat"))) == 1
 
     for key, folder in (("cmp", "Compare"), ("power", "Power Dependence"), ("mcd", "MCD"),
                         ("mcd_peak_shift", "MCD Peak Shift"), ("shg", "SHG"), ("megasweep", "Megasweep")):
         b.selectWorkflow(key)
-        image = root / "Processed Data" / folder / "YZ301_pa.png"
+        image = root / "Processed Data" / folder / "YZ98001_pa.png"
         image.parent.mkdir(exist_ok=True, parents=True)
         if key == "mcd_peak_shift":
             image = image.with_suffix(".csv")
             image.write_text("B_T,E_peak_eV\n1,1.620\n")
             image.with_suffix(".metadata.json").write_text(json.dumps(dict(
-                workflow=folder, output=image.name, source_descriptor=dict(filename="YZ301_pa.csv"))))
+                workflow=folder, output=image.name, source_descriptor=dict(filename="YZ98001_pa.csv"))))
         else:
             Image.new("RGB", (12, 10), "navy").save(image)
         count = len(report.snapshot["figures"])
@@ -120,7 +120,7 @@ def exercise(temp):
     # HTML link listener and back to that exact selection on the same page.
     b.selectWorkflow("mcd_peak_shift")
     peak = b.workflowBridge
-    source = root / "mcd" / "YZ301_pa.csv"
+    source = root / "mcd" / "YZ98001_pa.csv"
     source.parent.mkdir(exist_ok=True)
     import csv
     energy = np.linspace(1.6, 1.8, 151)
@@ -144,7 +144,7 @@ def exercise(temp):
     png = Path(peak._result_paths[2])
     binding = json.loads(config.read_bytes())["figures"]
     token = next(k for k,v in binding.items() if v["png"] == str(png))
-    page = (output / "YZ301 Report.html").read_text(encoding="utf-8")
+    page = (output / "YZ98001 Report.html").read_text(encoding="utf-8")
     assert token in page and "tablePreview" not in page
     peak.setParameter("peakDisplay", "Delta E")
     b.selectWorkflow("pl")
@@ -171,7 +171,7 @@ def exercise(temp):
     from core.report.nas import configure
     from core.report.watch import STATUS_NAME
     rid = report.snapshot["reportId"]
-    target = temp / "NAS" / "YZ301"
+    target = temp / "NAS" / "YZ98001"
     assert not report.snapshot["nasLinked"]
     configure(config, rid, target)
     config.with_name(STATUS_NAME).write_text(json.dumps({"reports": {rid: {"nas": {
@@ -181,7 +181,18 @@ def exercise(temp):
     wait(lambda: "revision 9" in window.findChild(QObject, "report_nas_status").property("text"))
     with patch("ui_qt.quick.report_bridge.QDesktopServices.openUrl", return_value=True) as opened:
         report.act("open-nas", {})
-        opened.assert_called_once_with(QUrl.fromLocalFile(str(target.resolve() / "index.html")))
+        opened.assert_called_once_with(QUrl.fromLocalFile(str(target / "index.html")))
+    from ui_qt.quick.report_bridge import nas_report_url
+    custom = nas_report_url({"site_url": "https://example.org/reports/"}, "A #测%")
+    assert bytes(custom.toEncoded()) == b"https://example.org/reports/#A%20%23%E6%B5%8B%25"
+    toggle = window.findChild(QObject, "report_nas_html")
+    assert toggle.property("checked")
+    with patch("ui_qt.quick.report_background.ReportBackground.start") as start:
+        report.act("nas-html", {"enabled": False})
+        wait(lambda: not report.snapshot["busy"])
+        start.assert_called_once()
+    assert not report.snapshot["nasHtml"] and not toggle.property("checked")
+    assert not report.library.reports()[rid]["nas"]["publish_html"]
     configure(config, rid, None)
     b.selectWorkflow("pl")
     wait(lambda: window.findChild(QObject, "app_open_report").property("text") == "Open report")

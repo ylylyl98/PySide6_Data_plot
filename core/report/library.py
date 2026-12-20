@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import time
 
+from core.report.measurement import measurement_status
 from core.report.project import JOURNAL_NAME, Report, device_name, encode, write
 
 
@@ -103,8 +104,34 @@ def publish_edit(path, item, view, staged, validate, *, drr=None):
             attach_edit(report, report.figure(item["figure_id"]), *drr)
             validate()
         report.journal = journal_path(path)
+        report.experiment_root = _registered_root(path, report)
         report.publish()
     return preview
+
+
+def _registered_root(path, report):
+    if path.is_file():
+        info = read_configuration(path).get("reports", {}).get(report.id)
+        if info and info["device"] == report.device and Path(info["output"]) == report.folder:
+            return Path(info["root"])
+    return None
+
+
+def _update_public_fields(report, root, info):
+    """Keep acquisition state and any public text migration in one local revision."""
+    migrate = False
+    if info.get("nas") and "public_text_version" not in report.data:
+        from .public import needs_text_migration
+        migrate = needs_text_migration(report)
+        if migrate:
+            report.data["public_text_version"] = 1
+    status = measurement_status(root, report.data.get("sample_id", report.device))
+    previous = report.data.get("status")
+    if status is None:
+        report.data.pop("status", None)
+    else:
+        report.data["status"] = status
+    return migrate or previous != status or report.needs_gate_sections()
 
 
 class ReportLibrary:
@@ -121,7 +148,7 @@ class ReportLibrary:
         rid = report.id
         links = cfg["figures"]
         if full:
-            # Preserve legacy links, including those for the original YZ301 report.
+            # Preserve legacy links, including reports with a custom local filename.
             cfg["figures"] = links = {k: v for k, v in links.items() if v.get("report_id") != rid
                                       or v.get("supplemental")}
         else:
@@ -159,7 +186,8 @@ class ReportLibrary:
         report.data.setdefault("port", cfg["port"])
 
     def run(self, action, rid, payload, *, paths=None):
-        from core.report.catalog import collect
+        if action in {"save", "link", "import", "auto", "startup"}:
+            from core.report.catalog import collect
 
         with locked(self.path):
             cfg = self.config()
@@ -218,14 +246,20 @@ class ReportLibrary:
                     raise ValueError("Report missing or changed. Check the synced folder before continuing.")
 
             report.journal = journal_path(self.path)
+            report.experiment_root = root
             message = ""
+            manual = action == "measurement" and payload.get("manual")
+            if manual and not info.get("nas"):
+                raise ValueError("This report is not enrolled for NAS publishing.")
+            if action in {"measurement", "startup", "auto"} and not info["auto"] and not manual:
+                return report, info, ""
+            if action in {"save", "link", "import", "auto", "startup", "measurement"} and not root.is_dir():
+                raise ValueError("Experiment folder unavailable. Reconnect to the local data.")
+            if action == "measurement" or (action == "startup" and not (root / "Processed Data").is_dir()):
+                if _update_public_fields(report, root, info) or report._pending() or action == "startup":
+                    report.publish()
+                return report, info, "" if action == "measurement" else "Waiting for the processed data directory."
             if action in {"save", "link", "import", "auto", "startup"}:
-                if not root.is_dir():
-                    raise ValueError("Experiment folder unavailable. Reconnect to the local data.")
-                if action in {"auto", "startup"} and not info["auto"]:
-                    return report, info, ""
-                if action == "startup" and not (root / "Processed Data").is_dir():
-                    return report, info, "Waiting for the processed data directory."
                 if entries is None:
                     entries = collect(root, paths, workflow=payload.get("workflow", ""))
                 # A shared experiment root must never route unidentified exports
@@ -240,11 +274,13 @@ class ReportLibrary:
                 devices.add(info["sample_id"].casefold())
                 if len(devices) > 1:
                     entries = [f for f in entries if f["device"]]
-                accepted = report.ingest(root, entries, editing=payload.get("editing") if action == "auto" else None)
                 rejected = sum(bool(f.get("mixed_device")) or bool(f["device"]) and
                                f["device"].casefold() != info["sample_id"].casefold() for f in entries)
                 if action in {"auto", "startup"} and rejected == len(entries):
+                    if _update_public_fields(report, root, info) or report._pending() or action == "startup":
+                        report.publish()
                     return report, info, "No matching figures in this export."
+                accepted = report.ingest(root, entries, editing=payload.get("editing") if action == "auto" else None)
                 self._register(cfg, report, info, accepted, full=paths is None)
                 if rejected:
                     message = f"Skipped {rejected} figures from other devices."
@@ -268,6 +304,8 @@ class ReportLibrary:
                 # Viewing never publishes. Still tell the user why updates have stopped.
                 message = report.conflict_message()
             if action not in {"standalone", "select"}:
+                if action in {"save", "link", "import", "auto", "startup", "refresh"} and root.is_dir():
+                    _update_public_fields(report, root, info)
                 report.publish(force=action == "refresh", edit_layout=action == "figure")
                 if encode(cfg) != original:
                     write(self.path, encode(cfg))

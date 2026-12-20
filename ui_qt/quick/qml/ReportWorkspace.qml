@@ -315,6 +315,16 @@ Rectangle {
                             }
                         }
                     }
+                    Basic.CheckBox {
+                        objectName: "report_nas_html"
+                        visible: !!page.reportState.ready && !!page.reportState.nasLinked
+                        text: "Also publish index.html to NAS"
+                        checked: !!page.reportState.nasHtml
+                        onToggled: page.act("nas-html", {enabled: checked})
+                        palette.windowText: page.colors.text
+                        palette.text: page.colors.text
+                        palette.dark: page.colors.border
+                    }
                     Rectangle {
                         id: linkPanel
                         objectName: "report_link_drop_panel"

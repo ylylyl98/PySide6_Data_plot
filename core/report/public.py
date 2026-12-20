@@ -61,13 +61,17 @@ def _versions(row, versions):
     return versions
 
 
-def public_report(report) -> dict:
+def _projection(report) -> dict:
     """Return detached JSON values. No image reads, token creation or writes."""
     model = report._page_model()
     used = {row["section"] for row in model["figures"] if row["section"]}
-    model["sections"] = [s for s in model["sections"] if s["title"] in used]
+    model["sections"] = [s for s in model["sections"] if s["title"] in used or s.get("anchor") in used]
     data = _page_data(model)
     result = {k: _text(data.get(k)) for k in ("report_id", "device", "title", "description")}
+    if "status" in data:
+        result["status"] = data["status"]
+    if data.get("synced_utc"):
+        result["synced_utc"] = _text(data["synced_utc"])
     result.update(format="dptk-report", schema=1, revision=_number(data["revision"], 0),
                   map=_image(data["map"]) if data["map"] else "", figures=[])
     result["sections"] = [{k: _text(v) for k, v in s.items()} for s in data["sections"]]
@@ -93,7 +97,61 @@ def public_report(report) -> dict:
                       source=_name(item.get("source")), versions=_versions(row, item["versions"]))
         if card := _text(item.get("card")):
             figure["card"] = card
+        if earlier := _text(item.get("earlier_for")):
+            figure["earlier_for"] = earlier
+        if item.get("drr_background") in ("BN", "N", "P", "P+N", "First", "Last", "Fitted"):
+            figure["drr_background"] = item["drr_background"]
         if "gate" in item:
             figure["gate"] = item["gate"]
         result["figures"].append(figure)
     return result
+
+
+# Keep scientific labels such as DR/R, P+N and d²(DR/R)/dE² intact.
+_PRIVATE_LINE = re.compile(
+    r"(?i)(?:\b(?:Initial Data|Processed Data|Users|AppData|Documents)/"
+    r"|(?:^|[\s=(])(?:[\w. -]+/)+[^/\n]*\.(?:png|csv|dat|json|xlsx|txt|html?)\b"
+    r"|[=(]/[^\s]+|\bwww\.|\b(?:[\w-]+\.)+(?:com|org|net|edu|gov|cn|io|dev|local)\b"
+    r"|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+|/)"
+    r"|(?:\b(?:api[_ -]?key|access[_ -]?key|password|passwd|secret|token|authorization)|密钥|密码)\s*[:=：]"
+    r"|\bbearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|AKIA)[\w-]{10,})"
+)
+
+
+def _redact(value):
+    if isinstance(value, str):
+        if not _PRIVATE_LINE.search(value):
+            return value
+        return "\n".join(line for line in value.splitlines() if not _PRIVATE_LINE.search(line)).strip()
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    if isinstance(value, dict):
+        # Protocol identifiers and content-addressed paths are not free text.
+        fixed = {"map", "src", "full_src", "report_id", "device", "id", "card", "earlier_for"}
+        return {k: v if k in fixed else _redact(v) for k, v in value.items()}
+    return value
+
+
+def _clean_public_text(model):
+    # Translation keys are exact copies of the original prose. Redact both
+    # directions identically. Drop ambiguous keys after removing private lines.
+    translations = model["zh"]
+    safe = _redact({k: v for k, v in model.items() if k != "zh"})
+    zh = {}
+    for key, value in translations.items():
+        source, target = _redact(key), _redact(value)
+        if source and target:
+            zh[source] = target if zh.get(source, target) == target else ""
+    safe["zh"] = {k: v for k, v in zh.items() if v}
+    return safe
+
+
+def public_report(report) -> dict:
+    """Return a detached public model. Keep the local layout and source notes intact."""
+    return _clean_public_text(_projection(report))
+
+
+def needs_text_migration(report):
+    """A previously visible path must be removed under a *new* revision."""
+    old = _projection(report)
+    return _clean_public_text(old) != old

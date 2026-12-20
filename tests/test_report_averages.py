@@ -37,7 +37,7 @@ class ReportAverageTests(unittest.TestCase):
         Image.new("RGB", (20, 16), (day, count, ord(group))).save(png)
         dat.write_bytes(name.encode())
         meta.write_text("{}")
-        return dict(id=sha256(name.encode()).hexdigest()[:24], device="YZ301", position="pan1",
+        return dict(id=sha256(name.encode()).hexdigest()[:24], device="YZ98001", position="pan1",
                     product="Linear", workflow="DRR", source=f"{name}.csv", title=name,
                     png=png.relative_to(self.root).as_posix(), png_sha256=sha256(png.read_bytes()).hexdigest(),
                     dat=dat.relative_to(self.root).as_posix(), dat_sha256=sha256(dat.read_bytes()).hexdigest(),
@@ -49,7 +49,7 @@ class ReportAverageTests(unittest.TestCase):
     def ingest(self, entries, *, action="link", report=None, lib=None, root=None):
         lib = lib or self.lib
         root = root or self.root
-        payload = dict(root=str(root), output=str(self.output), device="YZ301") if action == "link" else {}
+        payload = dict(root=str(root), output=str(self.output), device="YZ98001") if action == "link" else {}
         paths = [root / e["png"] for e in entries] if action == "auto" else None
         with patch("core.report.catalog.collect", return_value=entries):
             saved, _, _ = lib.run(action, report.id if report else "", payload, paths=paths)
@@ -232,6 +232,105 @@ class ReportAverageTests(unittest.TestCase):
         report = self.ingest([other, self.base], action="startup", report=report)
         self.assertEqual({f["id"] for f in report.data["figures"]}, {self.base["id"], other["id"]})
         self.assertEqual(len(self.lib.config()["figures"]), 2)
+
+    def single(self, run, limits=None):
+        entry = self.export(1, day=run + 1)
+        entry.update(average_members=[f"single{run}"], drr_view_key=f"view{run}",
+                     average_limits=limits or [[1.77, 1.96], [-13, 20]])
+        if run:
+            entry["average_run"] = run
+        return entry
+
+    def test_numbered_single_requires_a_unique_matching_window(self):
+        first = self.single(1, [[1.76, 1.95], [-13, 20]])
+        second = self.single(2)
+        high = dict(self.high, average_limits=second["average_limits"])
+        report = self.ingest([first, second])
+        report = self.ingest([high], report=report, action="auto")
+        self.assertEqual([v["average_count"] for v in report.figure(second["id"])["versions"]], [1, 8])
+        self.assertEqual(report.figure(first["id"])["average_count"], 1)
+
+    def test_other_results_only_fold_matching_views_without_changing_history(self):
+        from core.report.averages import mark_earlier_results
+        from core.report.project import _cards
+
+        def pair(view, lo, count=1, background="N", **changes):
+            return [dict(self.base, id=view+kind, product=kind, view_group=view,
+                         average_key=kind+background, average_count=count, average_base=count == 1,
+                         average_limits=[[lo, lo+.19], [-13, 20]], drr_background=background,
+                         **changes) for kind in ("DR/R", "D2E")]
+
+        old = pair("old", 1.76)
+        newest = pair("new", 1.77, 12)
+        extra = pair("extra", 1.77)
+        self_bg = pair("self", 1.77, 12, "Last")
+        detail = pair("detail", 1.74)
+        gate = pair("gate", 1.77)
+        for item in gate:
+            item["average_limits"][1] = [-12, 20]
+        arranged = pair("manual", 1.77)
+        layout = dict(order=[arranged[0]["id"]], figures={})
+        rows = old + newest + extra + self_bg + detail + gate + arranged
+        _cards(rows, {})
+        mark_earlier_results(rows, layout)
+        self.assertEqual([r["id"] for r in rows if r.get("earlier_for")], [r["id"] for r in old+extra])
+        self.assertEqual({r["earlier_for"] for r in old+extra}, {newest[0]["card"]})
+
+        for alternative in (pair("alternative", 1.77, 12), newest[:1]):
+            current = pair("first", 1.77)
+            rows = current + alternative + (newest if len(alternative) > 1 else [])
+            for row in rows:
+                row.pop("card", None)
+            _cards(rows, {})
+            mark_earlier_results(rows, layout)
+            self.assertFalse(any("earlier_for" in r for r in current))
+
+    def test_sync_time_tracks_data_publication_not_browser_or_layout_refresh(self):
+        report = self.ingest([self.base])
+        stamp = report.data["synced_utc"]
+        self.assertIn(stamp, report.html.read_text(encoding="utf-8"))
+        report.data["synced_utc"] = "2025-01-01T00:00:00+00:00"
+        report.publish(force=True)
+        report = self.ingest([self.base], report=report, action="startup")
+        self.assertEqual(report.data["synced_utc"], "2025-01-01T00:00:00+00:00")
+        report = self.ingest([self.high], report=report, action="auto")
+        self.assertNotEqual(report.data["synced_utc"], "2025-01-01T00:00:00+00:00")
+
+    def test_two_matching_numbered_singles_are_independent(self):
+        first, second = self.single(1), self.single(2)
+        high = dict(self.high, average_limits=first["average_limits"])
+        report = self.ingest([first, high, second])
+        self.assertEqual(len(report.data["figures"]), 3)
+        self.assertEqual(report.figure(high["id"])["average_count"], 8)
+
+    def test_rescan_prefers_original_single_after_numbered_fallback(self):
+        first, original = self.single(1), self.single(0)
+        high = dict(self.high, average_limits=first["average_limits"])
+        report = self.ingest([first, high])
+        self.assert_history(report, first, high)
+        report = self.ingest([original], action="auto", report=report)
+        self.assertEqual(len(report.data["figures"]), 2)
+        entries = [first, original, high]
+        report = self.ingest(entries, action="startup", report=report)
+        self.assertEqual(report.figure(first["id"])["average_count"], 1)
+        self.assertEqual([v["export_id"] for v in report.figure(original["id"])["versions"]],
+                         [original["id"], high["id"]])
+        before = report.catalog.read_bytes()
+        self.ingest(entries[::-1], action="import", report=report)
+        self.assertEqual(before, report.catalog.read_bytes())
+
+    def test_verified_legacy_baseline_does_not_swallow_a_late_numbered_single(self):
+        original, later = self.single(0), self.single(1)
+        high = dict(self.high, average_limits=original["average_limits"])
+        report = self.ingest([original, high])
+        version = report.figure(original["id"])["versions"][0]
+        for key in ("average_base", "drr_view_key"):
+            version.pop(key, None)
+        report.publish()
+        report = self.ingest([original, high], action="import", report=report)
+        report = self.ingest([later], action="auto", report=report)
+        self.assertEqual(report.figure(later["id"])["average_count"], 1)
+        self.assertEqual(len(report.figure(original["id"])["versions"]), 2)
 
     def test_different_repeat_sets_and_ambiguous_baseline_stay_separate(self):
         second = self.export(8, group="b")

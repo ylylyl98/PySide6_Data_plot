@@ -56,6 +56,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
     backgroundFileDialogRequested = Signal(str, bool)
     backgroundSaveDialogRequested = Signal(str, str)
     updateBridgeChanged = Signal()
+    reportTemplateUpdateBridgeChanged = Signal()
     sourceCatalogRequested = Signal()
     pptActivateRequested = Signal()
     pptBindingRequested = Signal()
@@ -110,6 +111,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         self._report_bridge = None
         self._drr_analysis_launcher = None
         self._update_bridge = None
+        self._report_template_update_bridge = None
         self._slides_controls_restore = None
         self._workflow_bridges = {}
         self._child_export_paths = {}
@@ -371,9 +373,21 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self.updateBridgeChanged.emit()
         return self._update_bridge
 
+    @Property(QObject, notify=reportTemplateUpdateBridgeChanged)
+    def reportTemplateUpdateBridge(self):
+        return self._report_template_update_bridge
+
+    def _ensure_report_template_update_bridge(self):
+        if self._report_template_update_bridge is None:
+            from ui_qt.quick.report_template_update_bridge import ReportTemplateUpdateBridge
+            self._report_template_update_bridge = ReportTemplateUpdateBridge(settings=self.settings, parent=self)
+            self.reportTemplateUpdateBridgeChanged.emit()
+        return self._report_template_update_bridge
+
     @Slot()
     def startServices(self):
         self._ensure_update_bridge().scheduleAutomaticCheck()
+        self._ensure_report_template_update_bridge().schedule_automatic()
         self._ppt_start()
         self._deckcraft_start()
         from ui_qt.quick.report_links import ReportLinks, configuration_path
@@ -2067,6 +2081,9 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self._sync_maintenance_context()
             self._ensure_maintenance().invoke("move")
             return
+        if action == "check-report-template-update":
+            self._ensure_report_template_update_bridge().check()
+            return
         if action in {"check-updates", "show-update", "about"}:
             self._ensure_update_bridge().invoke("check" if action == "check-updates" else action)
             return
@@ -2472,6 +2489,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         if self._closed:
             return
         self._closed = True
+        if background := getattr(self, "_report_background", None):
+            background.close()
         self._alternate_plot = None
         self._review_reset()
         self._review_cache.clear()
@@ -2485,6 +2504,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self._drr_analysis_launcher.close()
         if self._update_bridge is not None:
             self._update_bridge.close()
+        if self._report_template_update_bridge is not None:
+            self._report_template_update_bridge.close()
         if self._bn_controller is not None:
             self._bn_controller.close()
         self._sequence += 1

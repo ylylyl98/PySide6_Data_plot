@@ -57,7 +57,20 @@ def configure(config_path, rid, directory):
             report = Report(info["output"], info["device"])
             _check_source(report, rid)
             _destination(target, report, info)
-            info["nas"] = dict(directory=str(target))
+            info["nas"] = dict(info.get("nas", {}), directory=str(target))
+        write(config_path, encode(cfg))
+
+
+def set_publish_html(config_path, rid, enabled):
+    """Change only the local publishing preference, even when the NAS is offline."""
+    if type(enabled) is not bool:
+        raise ValueError("Expected a boolean HTML publishing preference.")
+    with locked(config_path):
+        cfg = read_configuration(config_path)
+        binding = cfg["reports"][rid].get("nas")
+        if not isinstance(binding, dict) or not binding.get("directory"):
+            raise ValueError("Link a NAS destination first.")
+        binding["publish_html"] = enabled
         write(config_path, encode(cfg))
 
 
@@ -98,20 +111,31 @@ def _remote_index(path, model):
     return previous
 
 
-def _publish(report, destination, model, cache_path, check, *, background):
-    index = destination / "report.json"
-    previous = _remote_index(index, model)
+def _publish_html(report, destination, model, check):
     page = destination / "index.html"
     mark = f'<!-- DPTK read-only {report.id} -->'.encode("ascii")
     if page.is_symlink():
-        raise ValueError("Unexpected link at the NAS report page.")
+        return "skipped"
     try:
         prior_page = page.read_bytes()
         if not prior_page.endswith(mark):
-            raise ValueError("An unrelated page already exists at the NAS destination.")
+            return "skipped"
     except FileNotFoundError:
         prior_page = None
     rendered = render_html(model, relative_images=True).encode("utf-8") + mark
+    if rendered == prior_page:
+        return "unchanged"
+    check(final=True)
+    # External editors do not share our writer lock.
+    if prior_page is not None and page.read_bytes() != prior_page:
+        return "skipped"
+    write(page, rendered, create=prior_page is None)
+    return "updated"
+
+
+def _publish(report, destination, model, cache_path, check, *, background, publish_html):
+    index = destination / "report.json"
+    previous = _remote_index(index, model)
     images = destination / "images"
     if images.resolve() != images:
         raise ValueError("The NAS image directory must stay inside the enrolled folder.")
@@ -159,11 +183,16 @@ def _publish(report, destination, model, cache_path, check, *, background):
     check(final=True)
     if previous != model:
         write(index, encode(model), create=previous is None)
-    if rendered != prior_page:
-        write(page, rendered, create=prior_page is None)
-    return dict(device=model["device"], revision=model["revision"], images=len(refs),
+    # The website consumes the committed JSON independently of the optional page.
+    html_status = "disabled"
+    if publish_html:
+        try:
+            html_status = _publish_html(report, destination, model, check)
+        except Exception:
+            html_status = "failed"
+    return dict(html_status=html_status, device=model["device"], revision=model["revision"], images=len(refs),
                 copied=sum(size > 0 for _, _, size in results),
-                bytes=sum(size for _, _, size in results), updated=previous != model or rendered != prior_page)
+                bytes=sum(size for _, _, size in results), updated=previous != model or html_status == "updated")
 
 
 def sync_report(config_path, rid, *, alive=None):
@@ -202,4 +231,5 @@ def sync_report(config_path, rid, *, alive=None):
         raise ValueError("Unexpected link at the publication lock.")
     with locked(destination / ".publish"):
         check(final=True)
-        return _publish(report, destination, model, cache, check, background=alive is not None)
+        return _publish(report, destination, model, cache, check, background=alive is not None,
+                        publish_html=nas.get("publish_html", True) is True)

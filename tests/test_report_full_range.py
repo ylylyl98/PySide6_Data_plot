@@ -16,7 +16,9 @@ from core.report.catalog import collect
 from core.report.library import ReportLibrary
 from core.report.project import Report
 from tests.test_drr_three_regions import example
-from tests.test_report_cards import SOURCE, VIEWS
+from tests.test_report_cards import VIEWS
+
+SOURCE = "YZ98003_pan1_2T_4KREF_610nmc_0p5sx4_RotIn45deg_TG−1BG=0_PIXIS.csv"
 
 
 def model(path):
@@ -38,7 +40,7 @@ class FullRangeTests(unittest.TestCase):
         (self.root / SOURCE).write_text("source")
         self.folder = parent / "shared"
         self.folder.mkdir()
-        self.report = Report(self.folder, "YZ354")
+        self.report = Report(self.folder, "YZ98003")
         self.cube, params = example()
         self.params = replace(params, xlim=(2., 5.), ylim=(.3, 1.8))
 
@@ -105,11 +107,84 @@ class FullRangeTests(unittest.TestCase):
             self.assertEqual(len(model(self.report.snapshot())["previews"]), 1)
             self.assertEqual(len({f["view_group"] for f in self.report.data["figures"]}), 2)
             before = self.report.html.read_bytes()
-            self.report = Report(self.folder, "YZ354")
+            self.report = Report(self.folder, "YZ98003")
             self.publish()
             self.assertEqual(before, self.report.html.read_bytes())
             load.assert_not_called()
             render.assert_not_called()
+
+    def test_same_dat_style_changes_join_history_before_and_after_rescan(self):
+        raw = self.export()
+        self.export(2)
+        self.publish()
+        first = next(row for row in self.report.data["figures"] if row["product"] == "DR/R")
+        original = dict(first["versions"][0])
+        changed = self.export(title="Adjusted", cmap="magma", vmin=-8.)
+        self.assertEqual(raw["dat"], changed["dat"])
+        self.publish(changed.values())
+        current = self.report.figure(first["id"])
+        self.assertEqual(len(self.report.data["figures"]), 2)
+        self.assertEqual(current["title"], "Adjusted")
+        old, new = current["versions"]
+        self.assertEqual(old["full_src"], original["full_src"])
+        self.assertNotEqual(old["full_src"], new["full_src"])
+        self.assertEqual(self.report.image(new["src"]).read_bytes(), changed["png"].read_bytes())
+        self.assertEqual(len({f["card"] for f in figures(self.report.html)}), 1)
+        before = self.report.catalog.read_bytes()
+        self.report = Report(self.folder, "YZ98003")
+        self.publish()
+        self.assertEqual(self.report.catalog.read_bytes(), before)
+        # An explicit second focus window stays separate even with the same DAT.
+        self.export(xlim=(2.1, 5.))
+        self.assertEqual(len(self.publish()), 3)
+
+    def test_revalidate_old_multiround_cards_with_previews_and_keep_latest_bindings(self):
+        baseline = [SOURCE.replace(".csv", "_002.csv")]
+        repeats = [SOURCE.replace(".csv", f"_rep{i:02d}{suffix}.csv")
+                   for suffix in ("", "_001") for i in range(1, 7)]
+        for name in baseline + repeats:
+            (self.root / name).write_text(name, encoding="utf-8")
+
+        def save(names, order=None, **changes):
+            return export_drr_png_and_dat(
+                str(self.root), cube=replace(self.cube, Z=self.cube.Z / len(names)),
+                params=replace(self.params, **changes), processed_name="Processed Data/DRR",
+                export_base=f"scan_avg{len(names)}" + ("_d2E" if order else ""),
+                metadata_input_files=[("measurement", name) for name in names],
+                metadata_processing=dict(derivative_order=order, average_count=len(names), background_kind="n"))
+
+        for names in (baseline, repeats[::-1]):
+            save(names)
+            save(names, 2)
+        newest = save(repeats[::-1], cmap="magma")
+        legacy = collect(self.root)
+        for entry in legacy:
+            entry.update(average_key="", average_count=0, average_members=[], average_base=False)
+            for key in ("average_limits", "average_run", "drr_view_key"):
+                entry.pop(key, None)
+        self.report.ingest(self.root, legacy)
+        self.assertEqual(len(self.report.data["figures"]), 5)
+        originals = {f["id"]: f["versions"][0]["full_src"] for f in self.report.data["figures"]}
+        base = next(f for f in legacy if f["product"] == "DR/R" and f["source"] == baseline[0])
+        self.report.layout["figures"][base["id"]] = dict(note="Keep this note")
+        self.report.layout["order"] = [base["id"]]
+        self.report.publish()
+        lib = ReportLibrary(self.folder.parent / "links.json")
+        with patch.object(full_range, "_render") as render:
+            report, _, _ = lib.run("link", "", dict(root=str(self.root), output=str(self.folder)))
+            render.assert_not_called()
+        self.assertEqual(len(report.data["figures"]), 2)
+        self.assertEqual({f["average_count"] for f in report.data["figures"]}, {12})
+        self.assertEqual({v["export_id"]: v["full_src"] for f in report.data["figures"]
+                          for v in f["versions"]}, originals)
+        row = report.figure(base["id"])
+        self.assertEqual([v["average_count"] for v in row["versions"]], [1, 12, 12])
+        self.assertEqual(len({f["card"] for f in figures(report.html)}), 1)
+        self.assertEqual(report.arranged()[0]["note"], "Keep this note")
+        self.assertEqual(Path(lib.config()["figures"][report.token(row["id"])]["png"]), newest["png"])
+        before = report.catalog.read_bytes()
+        lib.run("startup", report.id, {})
+        self.assertEqual(report.catalog.read_bytes(), before)
 
     def test_already_full_and_rounding_do_not_create_previews(self):
         self.export(xlim=(1.0000000001, 5.9999999999))
@@ -117,7 +192,7 @@ class FullRangeTests(unittest.TestCase):
             version, = self.publish()
             self.assertNotIn("full_src", version)
             self.assertEqual(version["full_x"], [1., 6.])
-            self.report = Report(self.folder, "YZ354")
+            self.report = Report(self.folder, "YZ98003")
             self.publish()
             load.assert_not_called()
             render.assert_not_called()
@@ -193,7 +268,7 @@ class FullRangeTests(unittest.TestCase):
             render.assert_not_called()
             save_report_view(config, token, record, cube, view, replace(params, cmap="magma"))
             self.assertEqual(render.call_count, 1)
-        self.report = Report(self.folder, "YZ354")
+        self.report = Report(self.folder, "YZ98003")
         versions = self.report.data["figures"][0]["versions"]
         expected = [v["full_src"] for v in versions]
         self.assertEqual(expected[0], expected[1])

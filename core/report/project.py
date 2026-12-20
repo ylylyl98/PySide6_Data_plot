@@ -15,6 +15,7 @@ import time
 from uuid import uuid4
 
 from .render import render_html
+from . import unified
 
 
 JOURNAL_NAME = "report-publish.json"
@@ -219,6 +220,58 @@ def _cards(rows, written):
                     row["card"] = card
 
 
+def _gate_chapter(row):
+    """A physical position, field and measured scan axis identify a gate chapter."""
+    spot = (row.get("position") or row.get("point") or "").strip()
+    field = (row.get("field") or "").strip().replace("−", "-")
+    scan = (row.get("scan") or "").replace("−", "-").replace(" ", "").upper()
+    field_match = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*T", field, re.I)
+    if not field_match or not re.fullmatch(r"[\w][\w .()+-]{0,79}", spot):
+        return None
+    if scan not in {"TG", "BG", "TG+BG", "TG-BG"}:
+        return None
+    # TG+BG is the equal-gate sweep. Keep other axes in distinct chapters.
+    axis = "" if scan == "TG+BG" else scan + " "
+    return f"{spot} · {field_match[1]} T {axis}栅压扫描"
+
+
+def _missing_gate_sections(rows, layout, catalog_rows):
+    """Leave split cards and hidden authored views under manual control."""
+    written = layout["figures"]
+    reserved = {f["view_group"] for f in catalog_rows
+                if f.get("view_group") and written.get(f["id"], {}).get("section")}
+    for row in rows:
+        if not row["section"] and row.get("view_group") not in reserved:
+            if title := _gate_chapter(row):
+                yield row, title
+
+
+def _gate_sections(rows, layout, catalog_rows, *, anchors):
+    """Generate chapters without altering manual layout, card IDs or earlier_for."""
+    sections = list(layout["sections"])
+    refs = {s["title"]: s["title"] for s in sections}
+    reserved = set(refs) | {s.get("anchor") for s in sections}
+    for row, title in _missing_gate_sections(rows, layout, catalog_rows):
+        if title not in refs:
+            anchor = "gate-sweep-" + sha256(title.encode()).hexdigest()[:16]
+            while anchors and anchor in reserved:
+                anchor += "-auto"
+            reserved.add(anchor)
+            sections.append(dict(title=title, anchor=anchor))
+            refs[title] = anchor if anchors else title
+        row["section"] = refs[title]
+    return sections
+
+
+def _card_members(rows):
+    """Use identical membership as evidence that a spot edit only renamed a card."""
+    members = {}
+    for row in rows:
+        if key := row.get("card"):
+            members.setdefault(key, set()).add(row["id"])
+    return {frozenset(ids): key for key, ids in members.items()}
+
+
 class Report:
     """Separate the machine-written catalog, editable arrangement and rendered HTML."""
 
@@ -245,7 +298,11 @@ class Report:
         self.guide = self.folder / "REPORT.md"
         # Set to a file outside the synced folder to finish an interrupted publish.
         self.journal = None
+        # Only the local registry supplies this path. Never persist it in the catalog.
+        self.experiment_root = None
+        self._rendered_template = None
         self._previous = None
+        self._ingested = False
         if self.assets.resolve() != self.assets or (self.assets / "images").resolve() != self.assets / "images":
             raise ValueError("Report assets must stay in the report directory.")
         if self.catalog.is_file():
@@ -311,7 +368,16 @@ class Report:
             if occupied.intersection(v.casefold() for v in [name, *split(aliases)]):
                 raise ValueError("This name or alias already belongs to another point.")
             points.append(dict(name=name, x=x, y=y, aliases=split(aliases), layers=split(layers)))
+        if self.data["points"] == points:
+            return
+        # The historical card hash includes the human name of a spot. Resolve
+        # aliases without breaking previously published links or earlier_for.
+        before = _card_members(self._placed_rows())
         self.data["points"] = points
+        if before:
+            for ids, key in _card_members(self._placed_rows()).items():
+                if ids in before and before[ids] != key:
+                    self.data.setdefault("card_aliases", {})[key] = before[ids]
 
     def ingest(self, root, entries, *, editing=None):
         from .averages import merge_averages
@@ -372,9 +438,15 @@ class Report:
                 old["view_group"] = entry["view_group"]
             accepted.append(entry)
         self.data["figures"] = list(figures.values())
+        for entry in accepted:
+            if entry.get("drr_background"):
+                row = figures[entry["id"]]
+                if row["png_sha256"] == entry["png_sha256"] and row["dat_sha256"] == entry["dat_sha256"]:
+                    row["drr_background"] = entry["drr_background"]
         if previews:
             from .full_range import attach_previews
             attach_previews(self, root, previews)
+        self._ingested = bool(eligible)
         return accepted
 
     def figure(self, key):
@@ -424,15 +496,39 @@ class Report:
                 pass  # A partially synced optional preview must not block sharing.
         return snapshot
 
-    def _page_model(self):
-        """Arrange visible rows once, before adding any transport-specific fields."""
+    def _placed_rows(self):
+        from .averages import mark_earlier_results
+
         rows = [row for row in self.arranged() if not row["hidden"]]
         _series(rows)
-        # Before the cards, so a title written for one view still names the whole card.
         _titles(rows, self.layout["figures"])
         _cards(rows, self.layout["figures"])
+        aliases = self.data.get("card_aliases", {})
+        for row in rows:
+            if row.get("card") in aliases:
+                row["card"] = aliases[row["card"]]
+        mark_earlier_results(rows, self.layout)
+        return rows
+
+    def needs_gate_sections(self):
+        """A saved legacy catalog must keep its old projection until a new revision is written."""
+        if self.data.get("gate_sections_version") not in (None, 1):
+            return False
+        if not any(f.get("field") and f.get("scan") for f in self.data["figures"]) and not any(
+                "field" in item or "scan" in item for item in self.layout["figures"].values()):
+            return False
+        candidates = _missing_gate_sections(self._placed_rows(), self.layout, self.data["figures"])
+        return next(candidates, None) is not None
+
+    def _page_model(self):
+        """Use the same chapter membership in the local viewer and the public JSON."""
+        rows = self._placed_rows()
+        sections = self.layout["sections"]
+        version = self.data.get("gate_sections_version")
+        if self._previous is None or version in (1, 2):
+            sections = _gate_sections(rows, self.layout, self.data["figures"], anchors=version != 1)
         return dict(self.data, device=self.data.get("sample_id") or self.device, figures=rows,
-                    sections=self.layout["sections"], zh=self.layout.get("zh", {}))
+                    sections=sections, zh=self.layout.get("zh", {}))
 
     def render(self, *, standalone=False):
         model = self._page_model()
@@ -445,6 +541,11 @@ class Report:
         if standalone and model["map"]:
             model["map"] = self._embedded(model["map"])
         model.update(assets=self.assets.name, standalone=standalone, previews=previews)
+        if not standalone:
+            page = unified.render_local(self, model)
+            self._rendered_template = unified.VERSION if page is not None else None
+            if page is not None:
+                return page.encode("utf-8")
         return render_html(model).encode("utf-8")
 
     def token(self, key):
@@ -502,6 +603,15 @@ class Report:
         write(self.journal, encode(notes))
 
     def publish(self, *, force=False, edit_layout=False):
+        # A failed render or write must not consume an in-memory revision on retry.
+        before = self.data.copy()
+        try:
+            self._publish(force=force, edit_layout=edit_layout)
+        except BaseException:
+            self.data = before
+            raise
+
+    def _publish(self, *, force, edit_layout):
         _validate_layout(self.layout, self.id)
         if message := self.conflict_message():
             raise SyncConflict(message)
@@ -510,10 +620,39 @@ class Report:
         pending = self._pending()
         # The page on disk predates a catalog this PC already published. Finish that update.
         resume = pending is not None and self._page() == pending.get("before")
-        if not (force or resume) and self._previous == encode(self.data) and self.html.exists():
+        previous = json.loads(self._previous) if self._previous is not None else {}
+        # A new section is public content. Leave the raw figures, original
+        # timestamps and authored layout untouched and advance exactly once.
+        if self.needs_gate_sections():
+            self.data["gate_sections_version"] = 2
+        # Normalize tuples from fresh imports to the arrays in the saved JSON.
+        current = json.loads(encode(self.data))
+        # A stable rescan may coincide with a status-only or layout update.
+        # Preserve the timestamp of the last actual data import in both cases.
+        if self._ingested and (not self.data.get("synced_utc")
+                               or previous.get("figures") != current["figures"]):
+            self.data["synced_utc"] = current["synced_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        changed = current != previous
+        # A template upgrade only affects the local artifact. It must never
+        # advance the data revision or trigger a new public JSON revision.
+        unchanged = not (changed or force or resume) and self.html.exists()
+        if unchanged and not unified.wants_migration(self.data.get("html_template")):
+            self._ingested = False
             return
-        self.data["revision"] += 1
+        # Repair a missing page or finish an interrupted publish at the saved revision.
+        if changed:
+            self.data["revision"] = previous.get("revision", 0) + 1
+            # Private catalog marker. Prevent a second revision merely for linking a NAS.
+            self.data.setdefault("public_text_version", 1)
         html = self.render()
+        if self._rendered_template:
+            self.data["html_template"] = self._rendered_template
+        elif unchanged:
+            # Retain the complete last good page if a new template is unavailable.
+            self._ingested = False
+            return
+        else:
+            self.data.pop("html_template", None)
         expected = self.data.get("html_sha256")
         self.data["html_sha256"] = sha256(html).hexdigest()
         self.assets.mkdir(exist_ok=True, parents=True)
@@ -525,6 +664,9 @@ class Report:
             if page and expected and page != expected and not (pending and page == pending.get("before")):
                 raise ValueError("HTML changed outside DPTK. Check sync and preserve independent edits in layout.json.")
         catalog_bytes = encode(self.data)
+        if self._previous == catalog_bytes and page == self.data["html_sha256"] and not resume:
+            self._ingested = False
+            return
         self._note(dict(catalog=sha256(catalog_bytes).hexdigest(), before=page))
         if self._previous is None:
             write(self.guide, _guide(self).encode("utf-8"), create=True)
@@ -532,7 +674,8 @@ class Report:
         elif edit_layout:
             write(self.layout_path, layout_bytes)
         try:
-            write(self.catalog, catalog_bytes, create=self._previous is None)
+            if self._previous != catalog_bytes:
+                write(self.catalog, catalog_bytes, create=self._previous is None)
             # Readers see a complete page referencing only immutable images.
             write(self.html, html, create=self._previous is None)
         except OSError:
@@ -543,6 +686,7 @@ class Report:
                     write(self.layout_path, self._layout_bytes)
             raise
         self._previous, self._layout_bytes = catalog_bytes, layout_bytes
+        self._ingested = False
         try:
             self._note(None)
         except OSError:

@@ -7,7 +7,7 @@ import tempfile
 from threading import Event
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -23,7 +23,7 @@ class ReportWatchTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name).resolve()
-        self.root = self.folder / "YZ301"
+        self.root = self.folder / "YZ98001"
         self.root.mkdir()
         self.png = self.root / "Processed Data" / "SHG" / "shg_polar.png"
         self.out = self.root / "Reports"
@@ -99,12 +99,40 @@ class ReportWatchTests(unittest.TestCase):
             run.assert_not_called()
         self.assertFalse(self.status.exists())
 
+    def test_detached_supervisor_restarts_a_crashed_worker_then_stops_on_clean_exit(self):
+        crashed, second_crash, clean = [Mock(exitcode=code) for code in (1, -9, 0)]
+        with (patch("multiprocessing.get_context") as context,
+              patch.object(watcher.time, "sleep") as sleep):
+            create = context.return_value.Process
+            create.side_effect = [crashed, second_crash, clean]
+            self.assertEqual(watcher.supervise(self.config, self.session), 0)
+            context.assert_called_once_with("spawn")
+            self.assertEqual(create.call_count, 3)
+            create.assert_called_with(target=watcher._watch_worker, args=(self.config, self.session))
+            self.assertEqual(sleep.call_count, 15)
+        for worker in (crashed, second_crash, clean):
+            worker.start.assert_called_once()
+            worker.join.assert_called_once()
+            worker.close.assert_called_once()
+
+    def test_detached_supervisor_does_not_restart_a_revoked_session(self):
+        for revoke in (self.disabled.touch, lambda: self.marker.write_text("b" * 32)):
+            with self.subTest(revoke=revoke):
+                self.marker.write_text(self.session)
+                self.disabled.unlink(missing_ok=True)
+                with (patch("multiprocessing.get_context") as context,
+                      patch.object(watcher.time, "sleep", side_effect=lambda _: revoke())):
+                    create = context.return_value.Process
+                    create.return_value.exitcode = 1
+                    self.assertEqual(watcher.supervise(self.config, self.session), 0)
+                    create.assert_called_once()
+
     def test_real_library_picks_up_first_export(self):
         report, _, _ = ReportLibrary(self.config).run(
-            "link", "", dict(root=str(self.root), output=str(self.out), device="YZ301"))
+            "link", "", dict(root=str(self.root), output=str(self.out), device="YZ98001"))
         self.assertFalse(report.data["figures"])
         self.simulate({1: self.export}, 61)
-        updated = Report(self.out, "YZ301")
+        updated = Report(self.out, "YZ98001")
         self.assertEqual(len(updated.data["figures"]), 1)
         self.assertIn("SHG", updated.html.read_text(encoding="utf-8"))
         self.assertTrue(json.loads(self.status.read_bytes())["reports"][report.id]["last_success_utc"])
@@ -148,7 +176,7 @@ class ReportWatchTests(unittest.TestCase):
                            22: lambda: self.configure(a=True, b=True)}, 221)
         self.assertEqual(runs, [(20, "a"), (60, "b"), (80, "a"), (200, "a")])
         self.assertNotIn(b"sensitive", snapshots[0])
-        self.assertNotIn(b"YZ301", snapshots[0])
+        self.assertNotIn(b"YZ98001", snapshots[0])
         self.assertEqual(json.loads(snapshots[0])["reports"]["a"]["error"], "PermissionError (13)")
         self.assertEqual(json.loads(self.status.read_bytes())["reports"]["a"]["error"], "")
 

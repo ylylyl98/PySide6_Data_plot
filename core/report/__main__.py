@@ -16,12 +16,12 @@ def main(argv=None):
     action.add_argument("--nas-link", nargs=2, metavar=("DEVICE", "DIRECTORY"),
                         help="Enroll and publish one linked device to its dedicated NAS directory")
     action.add_argument("--nas-unlink", metavar="DEVICE", help="Stop publishing a device without deleting any files")
-    action.add_argument("--nas-sync", metavar="DEVICE", help="Publish the latest saved report without a data scan")
+    action.add_argument("--nas-sync", metavar="DEVICE", help="Refresh run status and publish without importing plots")
     args = parser.parse_args(argv)
     config = configuration_path()
     if args.watch is not None:
-        from .watch import watch
-        return watch(config, args.watch, isolated=True)
+        from .watch import supervise
+        return supervise(config, args.watch)
     if args.nas_link or args.nas_unlink or args.nas_sync:
         from .nas import configure, report_id, sync_report
         try:
@@ -33,6 +33,8 @@ def main(argv=None):
                 return 0
             if args.nas_link:
                 configure(config, rid, Path(args.nas_link[1]))
+            # Update run state even when no new export needs to be scanned.
+            ReportLibrary(config).run("measurement", rid, {"manual": True})
             print(sync_report(config, rid))
         except (OSError, KeyError, ValueError, RuntimeError) as error:
             print(f"NAS publication failed. {error}", file=sys.stderr)
@@ -61,7 +63,10 @@ def main(argv=None):
         report = Report(folder, read_json(catalogs[0])["device"])
         if report.catalog != catalogs[0]:
             parser.error("Unexpected device name in catalog.")
+        from .library import _registered_root
+
         report.journal = journal_path(config)
+        report.experiment_root = _registered_root(config, report)
         report.publish(force=True)
     print(report.html)
     return 0

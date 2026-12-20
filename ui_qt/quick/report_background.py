@@ -5,11 +5,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import monotonic
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, Property, Signal
+from PySide6.QtCore import QCoreApplication, QObject, Property, QTimer, Signal
 
-from core.report.watch import DISABLED_NAME, MARKER_NAME
+from core.report.watch import DISABLED_NAME, MARKER_NAME, _active
+
+
+_CHECK_SECONDS = 5
+_MAX_RETRY_SECONDS = 60
 
 
 def _watch_command():
@@ -33,7 +38,7 @@ def _launch(command, folder, session):
 
 
 class ReportBackground(QObject):
-    """Track one launch per UI session while honoring a persistent local opt-out."""
+    """Launch and recover the detached supervisor for the current DPTK session."""
 
     changed = Signal()
 
@@ -47,6 +52,11 @@ class ReportBackground(QObject):
         self._status = status
         self._session = ""
         self._process = None
+        self._started = self._retry_at = 0
+        self._retry_delay = _CHECK_SECONDS
+        self._monitor = QTimer(self)
+        self._monitor.setInterval(_CHECK_SECONDS * 1000)
+        self._monitor.timeout.connect(self._check_process)
 
     @Property(bool, constant=True)
     def supported(self):
@@ -71,8 +81,7 @@ class ReportBackground(QObject):
                 self._disabled.parent.mkdir(parents=True, exist_ok=True)
                 write(self._disabled, b"")
                 self._marker.unlink(missing_ok=True)
-                self._process = None
-                self._session = ""
+                self.close()
         except (OSError, ValueError) as error:
             self._message(f"Could not save the report background preference: {error}")
             return False
@@ -83,7 +92,6 @@ class ReportBackground(QObject):
     def start(self):
         if not self.enabled:
             return False
-        from core.report.project import write
         from ui_qt.quick.report_links import _read
         try:
             if self._config_path.is_symlink() or self._marker.is_symlink():
@@ -91,25 +99,18 @@ class ReportBackground(QObject):
             config = _read(self._config_path)
             if not any(report["auto"] for report in config.get("reports", {}).values()):
                 self._marker.unlink(missing_ok=True)
-                self._process = None
-                self._session = ""
+                self.close()
                 return False
             previous = self._marker.read_bytes() if self._marker.is_file() and self._marker.stat().st_size <= 64 else None
-            if (self._process is not None and self._process.poll() is None
-                    and previous == (self._session + "\n").encode()):
+            if self._session and previous is not None and previous != (self._session + "\n").encode():
+                return False
+            if self._process is not None and self._process.poll() is None and previous is not None:
                 return True
-            session = uuid4().hex
-            marker = (session + "\n").encode()
-            write(self._marker, marker)
-            try:
-                self._process = _launch(*self._command, session)
-            except OSError:
-                if previous is None:
-                    self._marker.unlink(missing_ok=True)
-                else:
-                    write(self._marker, previous)
-                raise
-            self._session = session
+            self._launch_session(previous)
+            self._retry_at = 0
+            self._retry_delay = _CHECK_SECONDS
+            if QCoreApplication.instance() is not None:
+                self._monitor.start()
             return True
         except FileNotFoundError:
             if self._config_path.is_file():
@@ -118,3 +119,54 @@ class ReportBackground(QObject):
         except (OSError, ValueError, RuntimeError) as error:
             self._message(f"Could not start report updates in the background: {error}")
             return False
+
+    def _launch_session(self, previous):
+        from core.report.project import write
+
+        # If a supervisor died before its worker, rotating the marker revokes
+        # that worker's authorization before starting a replacement.
+        session = uuid4().hex
+        write(self._marker, (session + "\n").encode())
+        try:
+            self._process = _launch(*self._command, session)
+        except OSError:
+            if _active(self._marker, session):
+                if previous is None:
+                    self._marker.unlink(missing_ok=True)
+                else:
+                    write(self._marker, previous)
+            raise
+        self._session = session
+        self._started = monotonic()
+
+    def _check_process(self):
+        if not self._session or not _active(self._marker, self._session):
+            self._monitor.stop()
+            self._process = None
+            return
+        if self._process is None:
+            return
+        exit_code = self._process.poll()
+        if exit_code is None:
+            return
+        if exit_code == 0:
+            self._monitor.stop()
+            return
+        now = monotonic()
+        if now < self._retry_at:
+            return
+        if now - self._started >= _MAX_RETRY_SECONDS:
+            self._retry_delay = _CHECK_SECONDS
+        self._started = now
+        self._retry_at = now + self._retry_delay
+        self._retry_delay = min(2 * self._retry_delay, _MAX_RETRY_SECONDS)
+        try:
+            self._launch_session((self._session + "\n").encode())
+        except (OSError, ValueError, RuntimeError) as error:
+            self._message(f"Could not restart report updates in the background: {error}")
+
+    def close(self):
+        """Stop checking from this window and leave the detached session running."""
+        self._monitor.stop()
+        self._process = None
+        self._session = ""

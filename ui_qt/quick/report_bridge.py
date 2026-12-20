@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
+from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
@@ -15,6 +16,20 @@ from ui_qt.quick.report_links import ReportLinks
 
 def _url(path):
     return QUrl.fromLocalFile(str(path)).toString() if path else ""
+
+
+def nas_report_url(binding, device):
+    website = binding.get("site_url")
+    if not website:
+        folder = Path(binding["directory"])
+        if not folder.is_absolute() or folder.name != device:
+            raise ValueError("Invalid linked NAS report directory.")
+        return QUrl.fromLocalFile(str(folder / "index.html"))
+    base = QUrl(website)
+    if (not base.isValid() or base.scheme() not in {"http", "https"} or not base.host()
+            or base.userInfo() or base.hasFragment()):
+        raise ValueError("Invalid NAS report website address.")
+    return QUrl.fromEncoded(bytes(base.toEncoded()) + b"#" + quote(device, safe="").encode("ascii"))
 
 
 def report_html(info):
@@ -62,7 +77,8 @@ class ReportBridge(QObject):
     def snapshot(self):
         info = self.registry.get(self._state.get("reportId"), {})
         return dict(self._state, busy=self._pending > 0, scanning=bool(self._startup_queue or self._scanning),
-                    nasLinked=bool(info.get("nas")))
+                    nasLinked=bool(info.get("nas")),
+                    nasHtml=info.get("nas", {}).get("publish_html", True) is True)
 
     @Slot(result=str)
     def nasStatus(self):
@@ -84,6 +100,8 @@ class ReportBridge(QObject):
             if status.get("pending"):
                 return "NAS update pending."
             if status.get("last_success_utc") and type(status.get("revision")) is int:
+                if status.get("html_status") in {"failed", "skipped"}:
+                    return f"NAS JSON published · revision {status['revision']} · HTML {status['html_status']}"
                 return f"Last published to NAS · revision {status['revision']}"
         except (OSError, ValueError, AttributeError, TypeError, KeyError):
             pass
@@ -217,7 +235,11 @@ class ReportBridge(QObject):
             self._pending += 1
             self._state.update(error=False, status="Updating report…")
             self.snapshotChanged.emit()
-            future = self._executor.submit(self.library.run, action, rid, payload, paths=paths)
+            if action == "nas-html":
+                from core.report.nas import set_publish_html
+                future = self._executor.submit(set_publish_html, self.library.path, rid, payload.get("enabled"))
+            else:
+                future = self._executor.submit(self.library.run, action, rid, payload, paths=paths)
 
         def done(task):
             try:
@@ -297,6 +319,14 @@ class ReportBridge(QObject):
         if error:
             self._failed(error)
             return
+        if action == "nas-html":
+            self._state.update(status="NAS publishing preference saved.")
+            self._reports()
+            background = getattr(self.owner, "reportBackground", None)
+            if background is not None:
+                background.start()
+            self.snapshotChanged.emit()
+            return
         report, info, message = result
         try:
             self._reports()
@@ -334,9 +364,7 @@ class ReportBridge(QObject):
                     raise ValueError("Select a report first.")
                 if action == "open-nas":
                     info = self.library.reports()[self._active.id]
-                    folder = Path(info["nas"]["directory"])
-                    if (not folder.is_absolute() or folder.name != self._active.device
-                            or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder / "index.html")))):
+                    if not QDesktopServices.openUrl(nas_report_url(info["nas"], self._active.device)):
                         raise ValueError("Cannot open the linked NAS report.")
                 elif action == "edit":
                     token = self._active.token(payload["id"])

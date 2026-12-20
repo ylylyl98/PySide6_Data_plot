@@ -214,7 +214,21 @@ def _entry(root, record, payload, dat_digest, png_digest):
                 source=source, date=day, date_source=basis, editable=editable,
                 view_group=_view_group(record, payload, figure, conditions),
                 **conditions, **average_fields(root, record, payload, sources, conditions, product))
+    if record.workflow == "drr":
+        from core.drr_export_title import background_label
+
+        background = background_label(processing) or figure.get("png_background", payload.get("png_background"))
+        if background in ("BN", "N", "P", "P+N", "First", "Last", "Fitted"):
+            entry["drr_background"] = background
     if editable and record.workflow == "drr":
+        if entry["view_group"]:
+            # A shared DAT can have several PNGs with different colors or titles.
+            # Keep other plot settings, including the axes, focus and width, exact.
+            style = {"title", "vmin", "vmax", "cmap", "center_zero", "clip_outliers",
+                     "split_scale", "log_scale"}
+            geometry = {k: v for k, v in record.plot.items() if k not in style}
+            view = (entry["dat"], dat_digest, product, entry["view_group"], geometry)
+            entry["drr_view_key"] = sha256(json.dumps(view, sort_keys=True).encode()).hexdigest()[:32]
         # Local only. Reuse the per-PNG settings we just validated, including
         # old views on a shared DAT whose top-level plot has since changed.
         entry["_drr_preview"] = (params, figure.get("display_title", payload.get("display_title")))

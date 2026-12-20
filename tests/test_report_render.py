@@ -149,6 +149,38 @@ def _exercise_order():
         js("document.querySelector('#toggle').click(); window.sel=[...document.querySelectorAll('#filters select')]"
            ".find(s=>[...s.options].some(o=>o.value==='In 75°')); sel.value='In 75°'; sel.onchange()")
         assert js(order) == "m5b,p10 | s3 | x1 | z", js(order)
+        # Same measurement, two saved windows and a distinct self background.
+        model = _card_model()
+        model["synced_utc"] = "2025-05-12T13:30:00+00:00"
+        raw, d2e = model["figures"][:2]
+        model["figures"] = [dict(item, card=group, id=group+item["id"], drr_background=bg,
+                                  average_count=count, date=date, **extra)
+                            for group, bg, count, date, extra in [
+                                ("old", "N", 1, "2025-05-11", dict(earlier_for="main")),
+                                ("main", "N", 12, "2025-05-12", {}),
+                                ("self", "Last", 12, "2025-05-12", {})]
+                            for item in (raw, d2e)]
+        path.write_text(render_html(model), encoding="utf-8")
+        page.load(QUrl.fromLocalFile(str(path)))
+        wait_for("document.querySelector('details.earlier')!==null")
+        js("window.q=s=>document.querySelector(s)")
+        assert js("q('#synced').textContent.includes('2025') && !q('.earlier').open"), (
+            js("q('#synced').textContent"), js("q('.earlier').open")
+        )
+        assert js("document.querySelectorAll('section > .pair article').length===2"
+                  " && q('article .meta').textContent.includes('avg12')"
+                  " && q('.background').textContent==='N background'"
+                  " && q('article:nth-child(2) .background').textContent.includes('Self')")
+        js("q('.earlier summary').click(); q('.earlier [data-view=\"kindDR/R\"]').click()")
+        assert js("q('.earlier').open && q('.earlier article .meta').textContent.includes('avg1')"
+                  " && q('.earlier .views [aria-pressed=true]').textContent==='DR/R'")
+        js("q('#language').click()")
+        assert js("q('.earlier').open && q('.earlier summary').textContent.includes('其他结果')"
+                  " && q('#synced').textContent.includes('上次同步')")
+        js("q('#date').click()")
+        assert js("!q('.earlier') && document.querySelectorAll('section > .pair article').length===3")
+        js("q('#live button').click()")
+        wait_for("q('#live').textContent.includes('已检查本地报告')")
         browser.close()
         page.deleteLater()
         app.processEvents()

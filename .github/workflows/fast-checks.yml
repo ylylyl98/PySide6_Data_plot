@@ -50,6 +50,7 @@ jobs:
           tests.test_report_averages
           tests.test_report_background
           tests.test_report_watch
+          tests.test_report_measurement
           tests.test_report_startup
           tests.test_report_peak_plot
           tests.test_report_mcd
@@ -62,6 +63,10 @@ jobs:
           tests.test_report_public
           tests.test_report_nas
           tests.test_report_render
+          tests.test_report_gate_sections
+          tests.test_report_template_update
+          tests.test_report_unified_data
+          tests.test_report_unified
           tests.test_quick_report
       - name: Verify PowerPoint and DeckCraft figure editing
         run: >-
