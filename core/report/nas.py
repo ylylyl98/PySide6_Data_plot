@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import stat
 
 from .library import locked, read_configuration
 from .project import Report, encode, read_json, write
+from .public import check_history, check_publishable, public_report
+from . import publication
 from .render import render_html
 
 
@@ -111,6 +114,17 @@ def _remote_index(path, model):
     return previous
 
 
+def _current(index, report):
+    """The index to extend. Its identity and revision are checked again before writing."""
+    try:
+        value = read_json(index)
+        if value.get("report_id") == report.id and all(figure["versions"] for figure in value["figures"]):
+            return value
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def _publish_html(report, destination, model, check):
     page = destination / "index.html"
     mark = f'<!-- DPTK read-only {report.id} -->'.encode("ascii")
@@ -133,9 +147,18 @@ def _publish_html(report, destination, model, check):
     return "updated"
 
 
-def _publish(report, destination, model, cache_path, check, *, background, publish_html):
+def _publish(report, destination, model, cache_path, check, *, background, publish_html, known, ledger):
     index = destination / "report.json"
     previous = _remote_index(index, model)
+    if previous != known:
+        raise ValueError("The NAS index changed while publishing. Try again.")
+    if previous is not None:
+        check_history(previous, model)
+    ledger_path, ledger, stored = ledger
+    if ledger != stored:
+        # Remember what was online even if this update fails.
+        write(ledger_path, encode(ledger))
+        stored = deepcopy(ledger)
     images = destination / "images"
     if images.resolve() != images:
         raise ValueError("The NAS image directory must stay inside the enrolled folder.")
@@ -183,6 +206,11 @@ def _publish(report, destination, model, cache_path, check, *, background, publi
     check(final=True)
     if previous != model:
         write(index, encode(model), create=previous is None)
+    publication.record(ledger, model)
+    ledger["revision"] = model["revision"]
+    ledger["review"] = publication.review(ledger, report, model)
+    if ledger != stored:
+        write(ledger_path, encode(ledger))
     # The website consumes the committed JSON independently of the optional page.
     html_status = "disabled"
     if publish_html:
@@ -191,6 +219,7 @@ def _publish(report, destination, model, cache_path, check, *, background, publi
         except Exception:
             html_status = "failed"
     return dict(html_status=html_status, device=model["device"], revision=model["revision"], images=len(refs),
+                review=len(ledger["review"]),
                 copied=sum(size > 0 for _, _, size in results),
                 bytes=sum(size for _, _, size in results), updated=previous != model or html_status == "updated")
 
@@ -200,8 +229,6 @@ def sync_report(config_path, rid, *, alive=None):
 
     No network transfer runs under the application's report writer lock.
     """
-    from .public import public_report
-
     signature = config_path.stat()
     cfg = read_configuration(config_path)
     info = cfg["reports"][rid]
@@ -210,8 +237,16 @@ def sync_report(config_path, rid, *, alive=None):
         raise ValueError("This report is not enrolled for NAS publishing.")
     report = Report(info["output"], info["device"])
     _check_source(report, rid)
-    model = public_report(report)
     destination = _destination(nas["directory"], report, info)
+    known = _current(destination / "report.json", report)
+    ledger_path = publication.ledger_path(config_path, rid)
+    ledger = publication.load(ledger_path, rid)
+    stored = deepcopy(ledger)
+    ledger = publication.observe(ledger, rid, known, [row["id"] for row in report.data["figures"]],
+                                 untouched=not (destination / "images").exists())
+    published = [f["id"] for f in known["figures"]] if known else list(ledger["figures"])
+    model = public_report(report, published, publication.missing(ledger, known))
+    check_publishable(model)
     cache = config_path.with_name(f"nas-verified-{rid}.json")
 
     def check(*, final=False):
@@ -232,4 +267,5 @@ def sync_report(config_path, rid, *, alive=None):
     with locked(destination / ".publish"):
         check(final=True)
         return _publish(report, destination, model, cache, check, background=alive is not None,
-                        publish_html=nas.get("publish_html", True) is True)
+                        publish_html=nas.get("publish_html", True) is True, known=known,
+                        ledger=(ledger_path, ledger, stored))

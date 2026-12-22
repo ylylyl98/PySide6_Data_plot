@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from .average_order import order
+from .average_series import held_ids, place, repeats_figure
 
 def _rank(entry):
     return entry["average_count"], entry["exported_utc"], entry.get("average_id", entry["id"])
@@ -131,15 +133,33 @@ def _compatible_view(entry, row, by_count):
 def _version(entry, src):
     version = dict(src=src, when=entry["exported_utc"], average_count=entry["average_count"],
                    export_id=entry["id"], source=entry["source"], dat_sha256=entry["dat_sha256"])
-    if limits := entry.get("average_limits"):
-        version["average_limits"] = limits
+    # Which files a result used, and when they were measured, stays with its version.
+    for name in ("average_limits", "average_members", "average_sources", "measured_utc"):
+        if entry.get(name):
+            version[name] = entry[name]
     if entry["average_base"] and entry.get("drr_view_key"):
         version.update(average_base=True, drr_view_key=entry["drr_view_key"])
     return version
 
 
+def identify(row):
+    """Record what the existing versions show before another result follows."""
+    if row.get("average_id"):
+        return
+    row["average_id"] = row["id"]
+    # Only fill gaps. A published version is never rewritten.
+    if not row.get("exports"):
+        for version in row["versions"]:
+            for name in ("average_count", "source", "dat_sha256"):
+                version.setdefault(name, row[name])
+    first = row["versions"][0]
+    for name, value in _version(row, first["src"]).items():
+        first.setdefault(name, value)
+
+
 def _match(entry, group, repeats, by_count):
-    matches = [(score, row) for row in group if _same_series(entry, row)
+    # Later results belong to the figure that continues a full one.
+    matches = [(score, row) for row in group if not row.get("continued_by") and _same_series(entry, row)
                and (score := _compatible_view(entry, row, by_count))]
     if matches:
         best = max(score for score, _ in matches)
@@ -156,36 +176,24 @@ def _match(entry, group, repeats, by_count):
     return matches[0] if len(matches) == 1 else None
 
 
-def _attach(old, entry, version):
-    """Keep the original ID and all previews, promoting only the highest-ranked export."""
-    versions = old["versions"]
-    if _rank(entry) > _rank(old):
-        versions.append(version)
-        for key in ("average_limits", "average_run", "drr_view_key"):
-            old.pop(key, None)
-        old.update(dict(entry, id=old["id"], average_id=entry["id"]))
-    else:
-        # A late historical import must not displace an edited image or an
-        # average of more scans. Keep edits next to their numerical parent.
-        index = next((i for i, v in enumerate(versions) if v.get("export_id")
-                      and (v["average_count"], v["when"], v["export_id"]) > _rank(entry)), 0)
-        versions.insert(index, version)
-
-
 def _include(report, root, figures, entry, group, known, repeats, by_count):
+    """Append a newer current result. Published versions keep their place and content."""
     key = entry["id"]
     if key in known:
         return
+    known.add(key)
     old = _match(entry, group, repeats, by_count)
-    src = report.store((root / entry["png"]).read_bytes(), entry["png_sha256"])
-    version = _version(entry, src)
+
+    def version():
+        return _version(entry, report.store((root / entry["png"]).read_bytes(), entry["png_sha256"]))
     if old is None:
-        current = dict(entry, average_id=key, versions=[version])
+        if repeats_figure(group, entry):
+            return
+        current = dict(entry, average_id=key, versions=[version()])
         figures[key] = current
         group.append(current)
     else:
-        _attach(old, entry, version)
-    known.add(key)
+        place(report, figures, group, old, entry, version)
 
 
 def _verified_version(version, entry):
@@ -199,37 +207,15 @@ def _refresh_versions(row, local):
         if _verified_version(version, entry):
             if entry.get("average_limits"):
                 version["average_limits"] = entry["average_limits"]
+            for name in ("average_sources", "measured_utc"):
+                if entry.get(name):
+                    version.setdefault(name, entry[name])
             if entry["average_base"] and entry.get("drr_view_key"):
                 version.update(average_base=True, drr_view_key=entry["drr_view_key"])
 
 
 def _curated(row, layout):
     return row.get("exports") or row["id"] in layout["figures"] or row["id"] in layout["order"]
-
-
-def _recheck_numbered(group, local, figures, layout, by_count):
-    """An earlier partial import may have seen only one possible numbered baseline.
-
-    Reconsider that fallback only with all its exports verified. Never split
-    edited histories, user arrangements or a partial copy on a second PC.
-    """
-    for row in list(group):
-        versions = row["versions"]
-        if row["average_count"] <= 1 or len(versions) < 2 or _curated(row, layout):
-            continue
-        single = local.get(versions[0].get("export_id"))
-        if not single or not _competing_single(single, row, by_count):
-            continue
-        ids = [v.get("export_id") for v in versions]
-        if (row["id"] not in ids or len(set(ids)) != len(ids)
-                or any(key != row["id"] and key in figures for key in ids)
-                or not all(_verified_version(v, local.get(key)) for key, v in zip(ids, versions))):
-            continue
-        group.remove(row)
-        for key, version in zip(ids, versions):
-            restored = dict(local[key], average_id=key, versions=[version])
-            figures[key] = restored
-            group.append(restored)
 
 
 def _batch_key(row):
@@ -264,6 +250,8 @@ def merge_averages(report, root, figures, entries):
     accepted = []
     saved = defaultdict(list)
     for row in figures.values():
+        if row.get("average_series"):
+            continue
         # Enrich pre-upgrade entries only when revalidated from a local export.
         source = local_exports.get(row.get("average_id", row["id"]))
         if (source and row["png_sha256"] == source["png_sha256"]
@@ -274,6 +262,9 @@ def merge_averages(report, root, figures, entries):
             for field in ("drr_view_key", "average_limits"):
                 if source.get(field):
                     row[field] = source[field]
+            for field in ("average_sources", "measured_utc"):
+                if source.get(field):
+                    row.setdefault(field, source[field])
         if (key := _batch_key(row)) in batches:
             saved[key].append(row)
     for key, batch in batches.items():
@@ -284,9 +275,7 @@ def merge_averages(report, root, figures, entries):
             continue
         for row in group:
             _refresh_versions(row, local)
-            if not row.get("average_id"):
-                row["average_id"] = row["id"]
-                row["versions"][0].update(_version(row, row["versions"][0]["src"]))
+            identify(row)
         by_count = defaultdict(list)
         # Snapshot the saved observations before an incoming export can promote
         # a card to a different count.
@@ -294,27 +283,9 @@ def merge_averages(report, root, figures, entries):
         repeats = [r for r in observations if not r["average_base"]]
         for row in observations:
             by_count[row["average_count"]].append(row)
-        _recheck_numbered(group, local, figures, report.layout, by_count)
-        # Migrate plain local cards in place. A preview belongs to its version,
-        # so carry it across intact instead of discarding and rendering it again.
-        if len(group) > 1:
-            earlier = []
-            for row in sorted(group, key=_rank):
-                source = local.get(row["id"])
-                if (source and row["id"] == row["average_id"] and not _curated(row, report.layout)
-                        and len(row["versions"]) == 1
-                        and row["png_sha256"] == source["png_sha256"]
-                        and row["dat_sha256"] == source["dat_sha256"]
-                        and _verified_version(row["versions"][0], source)
-                        and (old := _match(source, earlier, repeats, by_count)) is not None):
-                    _attach(old, source, row["versions"][0])
-                    group.remove(row)
-                    del figures[row["id"]]
-                else:
-                    earlier.append(row)
-        known = {row["id"] for row in group}
+        known = {row["id"] for row in group} | held_ids(report)
         known.update(v.get("export_id") for row in group for v in row["versions"])
-        for source in sorted(batch, key=_rank):
+        for source in sorted(batch, key=order):
             _include(report, root, figures, source, group, known, repeats, by_count)
         for row in group:
             current = local.get(row["average_id"])

@@ -27,6 +27,7 @@ from ui_qt.quick.pl_application import PlApplicationMixin
 from ui_qt.quick.shell_services import ShellServicesMixin
 from ui_qt.quick.appearance import QuickAppearance
 from ui_qt.quick.powerpoint_application import PowerPointApplicationMixin
+from ui_qt.quick.drr_auto_process import DrrAutoMixin
 from ui_qt.quick.drr_review import DrrReviewMixin
 
 
@@ -39,7 +40,7 @@ def _local_path(value) -> Path:
     return Path(url.toLocalFile() if url.isLocalFile() else str(value)).expanduser()
 
 
-class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellServicesMixin, PlApplicationMixin, PeakApplicationMixin, MaintenanceApplicationMixin, QObject):
+class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplicationMixin, ShellServicesMixin, PlApplicationMixin, PeakApplicationMixin, MaintenanceApplicationMixin, QObject):
     snapshotChanged = Signal()
     colorsChanged = Signal()
     plotBackendChanged = Signal()
@@ -48,6 +49,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
     workspaceUrlChanged = Signal()
     requestFinished = Signal(int, str, object, str, float)
     reviewReady = Signal(object, object, object, str)
+    autoReady = Signal(object, str, object, object, str)
     operationCompleted = Signal(str, float)
     fileDialogRequested = Signal(str, bool)
     drrBackgroundBridgeChanged = Signal()
@@ -161,6 +163,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         self._pl_init()
         self._shell_init()
         self._review_init()
+        self._auto_init()
         from ui_qt.quick.color_range_controller import ColorRangeController
         from ui_qt.quick.main_color_adapter import MainColorAdapter
         self._color_range_controller = ColorRangeController(MainColorAdapter(self), self)
@@ -1671,10 +1674,10 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
             self._message(f"Loaded {self._source.name} in {elapsed:.3f} s.")
         elif kind in {"load-drr", "load-drr-selection", "load-drr-preview"}:
             preview = kind == "load-drr-preview"
-            swapping = preview and self._review_current is not None
+            swapping = preview and (self._review_current is not None or self._auto_entry() is not None)
             # A temporary self-reference can have very different structure.
             # Re-evaluate its automatic layout when the measured BN/P/N arrives.
-            replace_temporary = (swapping and self._review_current.kind == "self"
+            replace_temporary = (swapping and self._review_current is not None and self._review_current.kind == "self"
                                  and not result[1] and not self._review_edited)
             keep_layout = swapping and not replace_temporary
             if preview:
@@ -1716,6 +1719,8 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                         self.setParameter("drrView", "second")
                     if not keep_layout:
                         self._drr_display.apply_preview_trim()
+                        if not (result.history_candidates or {}).get("exact"):
+                            self._drr_display.apply_lit_range(result.lit_range)
                         self._drr_display.apply_preview_regions()
                     if not keep_layout or not (self._review_locked or self._review_edited):
                         self._drr_display.apply_preview_contrast()
@@ -1741,11 +1746,15 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
                 if output is not None:
                     destination = f"  {output.parent}"
             self._message(f"Export completed in {elapsed:.3f} s.{destination}")
+            if self._workflow == "drr" and result and self._drr_products is not None:
+                self._auto_exported(self._drr_products, result)
             if self._workflow == "drr" and self._drr_export_state is not None:
                 if self._review_current is not None:
                     self._review_saved = True
                     self._review_watch = False
                     self._review_error = ""
+                    # A group held back for a hand-picked reference may continue.
+                    self._review_token = None
                 self._drr_display.record_saved_state(self._drr_export_state)
                 self._drr_display.set_memory_status("Saved this file's display settings.", available=True)
             elif self._workflow == "pl":
@@ -2492,6 +2501,7 @@ class QuickApplicationBridge(DrrReviewMixin, PowerPointApplicationMixin, ShellSe
         if background := getattr(self, "_report_background", None):
             background.close()
         self._alternate_plot = None
+        self._auto_close()
         self._review_reset()
         self._review_cache.clear()
         self._ppt_close()

@@ -65,6 +65,31 @@ class DrrGroupGridTests(unittest.TestCase):
         self.assertEqual(groups[0].key, before[0].key)
         self.assertEqual(groups, group_drr_sources(list(reversed(catalog))))
 
+    def test_batches_finished_hours_apart_are_separate_groups(self):
+        for i in range(1, 6):
+            self.write_csv(f"sample_rep0{i}.csv", (-1, 0, 1))
+        hours = (100, 100.5, 102.5, 119, 119.5)
+        catalog = [replace(s, modified_time=h * 3600)
+                   for s, h in zip(sorted(self.catalog(), key=lambda s: s.filename), hours)]
+        groups = group_drr_sources(catalog)
+        self.assertEqual(self.members(groups), {
+            frozenset(f"sample_rep0{i}.csv" for i in (1, 2, 3)),
+            frozenset(f"sample_rep0{i}.csv" for i in (4, 5)),
+        })
+        self.assertEqual(len({g.key for g in groups}), 2)
+        self.assertEqual(groups, group_drr_sources(list(reversed(catalog))))
+
+    def test_unlogged_batches_are_split_by_time_when_reviewed(self):
+        import os
+        from core.drr_quick_review import _groups, read_review_catalog
+        for i, hours in enumerate((40, 39.5, 20, 19), 1):
+            self.write_csv(f"sample_rep0{i}.csv", (-1, 0, 1))
+            path = self.root / f"sample_rep0{i}.csv"
+            stamp = path.stat().st_mtime - hours * 3600
+            os.utime(path, (stamp, stamp))
+        groups = _groups(read_review_catalog(self.root)[1])
+        self.assertEqual([[p.stem[-1] for p in g] for g in groups], [["1", "2"], ["3", "4"]])
+
     def test_incomplete_grid_is_not_added_to_a_complete_group(self):
         self.write_csv("sample_rep01.csv", (-1, 0, 1))
         self.write_csv("sample_rep02.csv", (-1, 0, 1))

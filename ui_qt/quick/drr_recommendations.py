@@ -64,6 +64,41 @@ class DrrRecommendationsMixin:
         self.refresh()
         return True
 
+    def apply_lit_range(self, limits) -> bool:
+        """Leave out both steep raw-intensity edges, also from a remembered range.
+
+        Fixed limits, locked axes and region boundaries are never overridden.
+        """
+        memory = self._memory
+        if (limits is None or self._closed or self.editing or self._figure_mode or self._raw is None
+                or self._flags['memory.lock_x'] or memory.pending is not None):
+            return False
+        low, high = self._numbers['axis.xmin'], self._numbers['axis.xmax']
+        if not self._flags['fix.axis.xmin']:
+            low = max(low, self._quantize('axis.xmin', limits[0]))
+        if not self._flags['fix.axis.xmax']:
+            high = min(high, self._quantize('axis.xmax', limits[1]))
+        boundaries = [self._numbers[f'boundary.x{i}'] for i in range(self._choices['regionCount'])]
+        if low >= high or any(not low < value < high for value in boundaries):
+            return False
+        changed = False
+        for key, value in (('axis.xmin', low), ('axis.xmax', high)):
+            if value != self._numbers[key]:
+                remembered = key in memory.protected and key not in memory.preview_trimmed
+                memory._borrow('numbers', key, value, origin='preview')
+                if not remembered:
+                    memory.preview_trimmed.add(key)
+                changed = True
+        view = memory.viewport.get('xlim')
+        if view is not None:
+            clipped = max(view[0], low), min(view[1], high)
+            if clipped[0] < clipped[1] and clipped != tuple(view):
+                memory.viewport['xlim'] = clipped
+                changed = True
+        if changed:
+            self.refresh()
+        return changed
+
     def apply_preview_regions(self) -> tuple[float, ...]:
         """Borrow a D2E-derived layout until the next selection or explicit edit."""
         memory = self._memory
@@ -100,6 +135,26 @@ class DrrRecommendationsMixin:
         self._preview_auto_regions = True
         # A newly visible band can still carry limits from a previous scan.
         self._auto_product('raw', all_regions=True, stale_only=True)
+        self.refresh()
+        return cuts
+
+    def apply_region_preset(self, items) -> tuple[float, ...]:
+        """Use boundaries a person confirmed, or one region. For automatic saves."""
+        from core.drr_region_presets import choose
+
+        memory = self._memory
+        for key in ('x0', 'x1'):
+            memory._borrow('flags', 'fix.boundary.' + key, False, origin='preview')
+        memory._borrow('choices', 'regionCount', 0, origin='preview')
+        cubes = [cube for cube in (self._raw, self._second) if cube is not None]
+        xlim = memory.viewport.get('xlim', (self._numbers['axis.xmin'], self._numbers['axis.xmax']))
+        cuts = choose(items, xlim, [cube.energy for cube in cubes]) if items and cubes else ()
+        cuts = tuple(self._quantize(f'boundary.x{i}', value) for i, value in enumerate(cuts))
+        if cuts:
+            memory._borrow('choices', 'regionCount', len(cuts), origin='preview')
+            memory._borrow('flags', 'boundary.show', True, origin='preview')
+            for i, value in enumerate(cuts):
+                memory._borrow('numbers', f'boundary.x{i}', value, origin='preview')
         self.refresh()
         return cuts
 

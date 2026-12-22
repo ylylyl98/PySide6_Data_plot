@@ -60,6 +60,16 @@ Rectangle {
                     description: "Follow completed groups locally and preview a suggested background. Nothing is saved automatically."
                     onClicked: root.bridge.setParameter("autoPreview", !checked)
                 }
+                AppButton {
+                    objectName: "drr_auto_save"
+                    visible: root.review.autoSave !== undefined
+                    colors: root.colors
+                    compact: true
+                    checked: !!root.review.autoSave
+                    text: checked ? "✓ Auto Save" : "Auto Save"
+                    description: "Save each newly completed group with every available BN, P and N background, and average batches whose D2E maps agree."
+                    onClicked: root.bridge.setParameter("autoSave", !checked)
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -94,6 +104,31 @@ Rectangle {
                     description: "Next complete measurement group"
                     onClicked: root.bridge.invoke("drr-next")
                 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!root.review.autoRunning || (!!root.review.autoSave && root.review.autoBacklog > 0)
+                AppButton {
+                    objectName: "drr_process_unsaved"
+                    Layout.fillWidth: true
+                    colors: root.colors
+                    compact: true
+                    text: root.review.autoRunning ? "Stop · " + root.review.autoBacklog + " left"
+                                                  : "Process unsaved (" + root.review.autoBacklog + ")"
+                    description: "Calculate and save all backgrounds for older groups without a saved result"
+                    onClicked: root.bridge.invoke("drr-process-unsaved")
+                }
+            }
+            Text {
+                objectName: "drr_auto_message"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: root.review.autoMessage || ""
+                color: root.review.autoWarning ? root.colors.accentText : root.colors.muted
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                font.pointSize: 8
             }
             Text {
                 objectName: "drr_measurement_summary"
@@ -244,6 +279,32 @@ Rectangle {
                 text: "Auto regions · D2E"
                 description: "Split a single region at clear gaps between strong and weak features. Keeps fixed or remembered ranges."
                 onClicked: root.bridge.invoke("drr-auto-regions")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!root.review.autoSave && !!root.review.canSplit
+                spacing: 4
+                AppButton {
+                    objectName: "drr_confirm_regions"
+                    Layout.fillWidth: true
+                    enabled: !!root.review.available
+                    colors: root.colors
+                    compact: true
+                    text: "Use regions in Auto Save"
+                    description: "Confirm the current boundaries for new automatic maps of this series. Color limits are still calculated for each map."
+                                 + (root.review.autoRegions ? "\nConfirmed: " + root.review.autoRegions : "")
+                    onClicked: root.bridge.invoke("drr-confirm-regions")
+                }
+                AppButton {
+                    objectName: "drr_clear_regions"
+                    visible: !!root.review.autoRegions
+                    enabled: !!root.review.available
+                    colors: root.colors
+                    compact: true
+                    text: "Clear"
+                    description: "Save new automatic maps of this series with one region again"
+                    onClicked: root.bridge.invoke("drr-clear-regions")
+                }
             }
             Text {
                 Layout.fillWidth: true

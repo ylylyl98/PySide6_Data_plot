@@ -44,6 +44,9 @@ class ReportAverageTests(unittest.TestCase):
                     metadata=meta.relative_to(self.root).as_posix(), editable=True,
                     average_key="same-conditions", average_count=count, average_base=count == 1,
                     average_members=[f"{group}{i}" for i in range(count)] if count > 1 else ["baseline"],
+                    # The single scan came first, then one repeat per hour.
+                    average_sources=[[f"{group}{i}", "", f"2026-01-01T{i + 1:02d}:00:00+00:00"] for i in range(count)]
+                    if count > 1 else [["baseline", "", "2026-01-01T00:00:00+00:00"]],
                     exported_utc=f"2026-01-{day:02d}T12:00:00+00:00")
 
     def ingest(self, entries, *, action="link", report=None, lib=None, root=None):
@@ -54,6 +57,9 @@ class ReportAverageTests(unittest.TestCase):
         with patch("core.report.catalog.collect", return_value=entries):
             saved, _, _ = lib.run(action, report.id if report else "", payload, paths=paths)
         return Report(saved.folder, saved.device)
+
+    def held(self, report):
+        return [item["export_id"] for item in report.data.get("held_averages", ())]
 
     def assert_history(self, report, *entries):
         self.assertEqual(len(report.data["figures"]), 1)
@@ -92,7 +98,8 @@ class ReportAverageTests(unittest.TestCase):
         self.assert_history(report, self.base, self.high)
         mid = self.export(4, day=18)
         report = self.ingest([mid], action="auto", report=report)
-        row = self.assert_history(report, self.base, mid, self.high)
+        row = self.assert_history(report, self.base, self.high)
+        self.assertEqual(self.held(report), [mid["id"]])
         self.assertEqual(row["id"], key)
         self.assertEqual(report.arranged()[0]["note"], "Keep me")
         self.assertEqual(self.lib.config()["figures"][token]["dat_sha256"], self.high["dat_sha256"])
@@ -108,7 +115,8 @@ class ReportAverageTests(unittest.TestCase):
         report = self.ingest([self.base], lib=pc2, root=root2)
         for action in ("startup", "import", "auto"):
             report = self.ingest([self.base], lib=pc2, root=root2, report=report, action=action)
-            row = self.assert_history(report, self.base, self.high)
+            row = self.assert_history(report, self.high)
+            self.assertEqual(self.held(report), [self.base["id"]])
             self.assertEqual(row["id"], self.high["id"])
             self.assertNotIn(token, pc2.config()["figures"])
         for key in ("png", "metadata", "dat"):
@@ -124,7 +132,8 @@ class ReportAverageTests(unittest.TestCase):
         later, earlier = self.export(8, day=15), self.export(8, day=2)
         for entry in (later, earlier, self.high):
             report = self.ingest([entry], action="auto", report=report)
-        row = self.assert_history(report, earlier, self.high, later)
+        row = self.assert_history(report, self.high, later)
+        self.assertEqual(self.held(report), [earlier["id"]])
         item = self.lib.config()["figures"][report.token(row["id"])]
         self.assertEqual(item["dat_sha256"], later["dat_sha256"])
 
@@ -210,13 +219,16 @@ class ReportAverageTests(unittest.TestCase):
         return self.ingest([{k: v for k, v in e.items() if not k.startswith("average_") and k != "exported_utc"}
                             for e in (self.base, self.high)])
 
-    def test_upgrade_old_unannotated_cards_after_local_revalidation(self):
+    def test_old_unannotated_cards_keep_their_ids_and_versions(self):
         report = self.legacy_cards()
-        self.assertEqual(len(report.data["figures"]), 2)
+        before = [(f["id"], [(v["src"], v["when"]) for v in f["versions"]]) for f in report.data["figures"]]
         report = self.ingest([self.high, self.base], action="import", report=report)
-        row = self.assert_history(report, self.base, self.high)
-        self.assertEqual(row["id"], self.base["id"])
-        self.assertEqual(list(self.lib.config()["figures"]), [report.token(row["id"])])
+        newest = self.export(12)
+        report = self.ingest([newest], action="auto", report=report)
+        after = [(f["id"], [(v["src"], v["when"]) for v in f["versions"]]) for f in report.data["figures"]]
+        self.assertEqual(before[0], after[0])
+        self.assertEqual((before[1][0], before[1][1]), (after[1][0], after[1][1][:1]))
+        self.assertEqual(report.figure(self.high["id"])["average_id"], newest["id"])
 
     def test_upgrade_does_not_delete_curated_card(self):
         report = self.legacy_cards()
@@ -225,6 +237,18 @@ class ReportAverageTests(unittest.TestCase):
         report = self.ingest([self.high, self.base], action="startup", report=report)
         self.assertEqual(len(report.data["figures"]), 2)
         self.assertEqual({f["id"]: f["note"] for f in report.arranged()}[self.high["id"]], "Curated")
+
+    def test_confirmed_correction_appends_the_smaller_average(self):
+        clean = self.export(7, day=15)  # Without the last repeat.
+        report = self.ingest([self.high])
+        report = self.ingest([self.high, clean], action="startup", report=report)
+        self.assert_history(report, self.high)
+        self.assertEqual(self.held(report), [clean["id"]])
+        with patch("core.report.catalog.collect", return_value=[self.high, clean]):
+            report, _, _ = self.lib.run("correction", report.id, dict(id=clean["id"], reason="Lamp drift"))
+        self.assert_history(report, self.high, clean)
+        self.assertEqual(self.held(report), [])
+        self.assertNotIn("Lamp drift", report.html.read_text(encoding="utf-8"))
 
     def test_single_scan_reexports_alone_are_not_averaged(self):
         other = self.export(1, day=7)
@@ -235,7 +259,8 @@ class ReportAverageTests(unittest.TestCase):
 
     def single(self, run, limits=None):
         entry = self.export(1, day=run + 1)
-        entry.update(average_members=[f"single{run}"], drr_view_key=f"view{run}",
+        entry.update(average_members=[f"single{run}"],
+                     average_sources=[[f"single{run}", "", f"2026-01-01T00:{run:02d}:00+00:00"]], drr_view_key=f"view{run}",
                      average_limits=limits or [[1.77, 1.96], [-13, 20]])
         if run:
             entry["average_run"] = run
@@ -303,7 +328,7 @@ class ReportAverageTests(unittest.TestCase):
         self.assertEqual(len(report.data["figures"]), 3)
         self.assertEqual(report.figure(high["id"])["average_count"], 8)
 
-    def test_rescan_prefers_original_single_after_numbered_fallback(self):
+    def test_rescan_never_splits_a_saved_history(self):
         first, original = self.single(1), self.single(0)
         high = dict(self.high, average_limits=first["average_limits"])
         report = self.ingest([first, high])
@@ -312,9 +337,8 @@ class ReportAverageTests(unittest.TestCase):
         self.assertEqual(len(report.data["figures"]), 2)
         entries = [first, original, high]
         report = self.ingest(entries, action="startup", report=report)
-        self.assertEqual(report.figure(first["id"])["average_count"], 1)
-        self.assertEqual([v["export_id"] for v in report.figure(original["id"])["versions"]],
-                         [original["id"], high["id"]])
+        self.assertEqual([v["export_id"] for v in report.figure(first["id"])["versions"]], [first["id"], high["id"]])
+        self.assertEqual([v["export_id"] for v in report.figure(original["id"])["versions"]], [original["id"]])
         before = report.catalog.read_bytes()
         self.ingest(entries[::-1], action="import", report=report)
         self.assertEqual(before, report.catalog.read_bytes())
@@ -340,8 +364,8 @@ class ReportAverageTests(unittest.TestCase):
                          {self.high["id"], second["id"], self.base["id"]})
         mid = self.export(4, group="b")
         report = self.ingest([mid], action="auto", report=report)
-        self.assertEqual([v["export_id"] for v in report.figure(second["id"])["versions"]],
-                         [mid["id"], second["id"]])
+        self.assertEqual([v["export_id"] for v in report.figure(second["id"])["versions"]], [second["id"]])
+        self.assertEqual(self.held(report), [mid["id"]])
 
     def test_initial_import_does_not_assign_baseline_to_arbitrary_repeat_set(self):
         second = self.export(8, group="b")
@@ -364,7 +388,7 @@ class ReportAverageTests(unittest.TestCase):
         report = self.ingest([self.base], action="auto", report=report)
         report = self.ingest([self.high, self.base], action="startup", report=report)
         versions = report.figure(key)["versions"]
-        self.assertEqual([v["average_count"] for v in versions], [1, 8, 8])
+        self.assertEqual([v["average_count"] for v in versions], [8, 8])
         self.assertNotIn("export_id", versions[-1])
         self.assertEqual(report.image(versions[-1]["src"]), preview)
         self.assertEqual(preview.read_bytes(), edit.getvalue())

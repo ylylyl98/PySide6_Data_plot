@@ -77,11 +77,32 @@ def _continuous_rounds(rounds, count):
     return True
 
 
+def _measured(sources):
+    """Finish times of the source files, or nothing if any is unknown."""
+    try:
+        return [datetime.fromisoformat(str(s.get("modified_utc"))).timestamp() for s in sources]
+    except (ValueError, OverflowError, OSError):
+        return []
+
+
+def _distant(sources):
+    """Files whose finish times leave a long gap come from separate batches."""
+    from core.drr_sources import split_by_time
+    return len(split_by_time(_measured(sources), lambda t: t)) > 1
+
+
 def average_fields(root, record, payload, sources, conditions, product):
     """Identify compatible series, leaving the version/merge decision to the report."""
     figure = (payload.get("figures") or {}).get(record.png_path.name, {})
     result = dict(average_key="", average_count=0, average_members=[], average_base=False,
                   exported_utc=_exported_at(figure, payload, record.png_path))
+    times = [datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="microseconds") for t in _measured(sources)]
+    paths = [_relative(root, source) for source in sources]
+    if times and all(paths):
+        # Which files, which revision of each, and when each one was finished.
+        result["average_sources"] = sorted([_digest(path.as_posix()), str(source.get("sha256") or ""), time]
+                                           for path, source, time in zip(paths, sources, times))
+        result["measured_utc"] = [min(times), max(times)]
     processing = payload.get("processing") or {}
     count = len(sources)
     declared = processing.get("average_count")
@@ -130,6 +151,8 @@ def average_fields(root, record, payload, sources, conditions, product):
     key = _digest((record.workflow, bases.pop(), conditions, product, background, float(width)))
     result.update(average_key=key, average_count=count,
                   average_members=sorted(members), average_base=baseline)
+    if record.workflow == "drr" and _distant(sources):
+        result["cross_batch"] = True
     if numbered is not None:
         result["average_run"] = numbered
     if record.workflow == "drr":

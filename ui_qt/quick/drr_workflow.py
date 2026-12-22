@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from threading import Lock
 
 from core.drr_d2e_settings import DEFAULT_SIGMA_MEV, GAUSSIAN_RADIUS_SIGMAS, D2eSettings
 
@@ -50,6 +51,7 @@ class DrrProducts:
     raw_snapshot: object = None
     d2e: D2eSettings | None = None
     certified_bn: bool = False
+    lit_range: tuple | None = None  # Energies between the steep raw-intensity edges.
 
 
 def background_context(request):
@@ -226,7 +228,16 @@ def _export_mode_label(request):
     return "DR/R " + tag
 
 
-def export_drr(products: DrrProducts, *, folder, raw_params, second_params, view, display_state=None):
+# Unattended saves run beside the user's own; pyplot figures are not thread-safe.
+_EXPORT_LOCK = Lock()
+
+
+def export_drr(products: DrrProducts, **kwargs):
+    with _EXPORT_LOCK:
+        return _export_drr(products, **kwargs)
+
+
+def _export_drr(products: DrrProducts, *, folder, raw_params, second_params, view, display_state=None):
     from core.export import build_drr_export_base, export_drr_png_and_dat, _validate_drr_pair_product
     from core.drr_export_title import imported_background_label
     request = products.request

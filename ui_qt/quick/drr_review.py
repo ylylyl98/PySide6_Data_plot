@@ -1,4 +1,4 @@
-"""Opt-in local DRR previews. Only the normal export action saves a result."""
+"""Opt-in local DRR previews. Previews never save; Auto Save is a separate switch."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -16,7 +16,12 @@ class _Navigation:
     fixed: object = None
 
 
-def _preview_product(request, choice, manual, cache):
+def _default_ranking():
+    from core.drr_reference_score import D2eChoice
+    return D2eChoice(), "auto", ""
+
+
+def _preview_product(request, choice, manual, cache, *, verify=True):
     from core.drr_quick_review import recommend_backgrounds
     from ui_qt.quick.drr_background_workflow import BackgroundDraft, prepare_application
     from ui_qt.quick.drr_workflow import background_context, load_drr
@@ -24,20 +29,23 @@ def _preview_product(request, choice, manual, cache):
              if choice.source else BackgroundDraft(kind="self", which="last"))
     request = replace(request, background_mode="external" if choice.source else "self-last",
                       backgrounds=draft.files, background_frame=draft.which, background_recipe=None)
-    product = cache.get(request)
+    product = cache.get(request) if cache is not None else None
     if product is None:
         prepared = prepare_application(background_context(request), draft)
         recipe = prepared.recipe
         captured = replace(request, backgrounds=recipe.files, background_frame=recipe.which, background_recipe=recipe)
         product = load_drr(captured, prepared_background=prepared)
-        cache.put(request, product)
-    if choice.source and choice not in recommend_backgrounds(
-            request.experiment_folder, request.files, first_only=not manual):
+        from core.drr_lit_range import lit_range_of
+        product = replace(product, lit_range=lit_range_of(request.experiment_folder, request.files, choice.source))
+        if cache is not None:
+            cache.put(request, product)
+    if verify and choice.source and choice not in recommend_backgrounds(
+            request.experiment_folder, request.files):
         raise ValueError("Reference changed while loading. Refresh suggestions.")
     return product
 
 
-def _navigate(folder, files, direction, request, auto, automatic_bn, cache):
+def _navigate(folder, files, direction, request, auto, automatic_bn, cache, ranking=None):
     """Prepare the destination without changing the currently displayed group."""
     from core.drr_quick_review import navigate_group
     from ui_qt.quick.drr_background_restore import restore_saved_background
@@ -56,10 +64,9 @@ def _navigate(folder, files, direction, request, auto, automatic_bn, cache):
         return _Navigation(paths, load_drr(saved))
     if not auto:
         return _Navigation(paths)
-    scan = _scan(folder, paths, False, True, first_only=True)
+    scan = _scan(folder, paths, False, True, ranking=ranking)
     choices = scan[2]
-    if len({choice.kind for choice in choices}) != 1:
-        # A choice between BN, P and N still belongs to the normal selection UI.
+    if not choices:
         return _Navigation(paths)
     product = _preview_product(replace(request, second_derivative=2), choices[0], False, cache)
     return _Navigation(paths, product, suggestions=scan)
@@ -75,14 +82,14 @@ def _load_fixed(request, previous_recipe):
     return prepared, load_drr(captured, prepared_background=prepared)
 
 
-def _scan(folder, files, follow, suggest, previous=None, *, first_only=False, executor=None):
+def _scan(folder, files, follow, suggest, previous=None, *, ranking=None, executor=None):
     from core.drr_quick_review import (NoCompleteGroup, Recommendation, navigate_group, pending_backgrounds,
                                        read_review_catalog, recommend_backgrounds, review_inventory)
     inventory = review_inventory(folder)
     # The legacy no-log settling interval can end without another filesystem event.
     now = time()
     fresh = tuple(path for path, _, stamp in inventory[0] if now - stamp / 1e9 < 5)
-    token = (inventory, fresh, follow, suggest, first_only)
+    token = (inventory, fresh, follow, suggest, ranking)
     if token == previous:
         return None
     snapshot = read_review_catalog(folder, inventory)
@@ -101,7 +108,13 @@ def _scan(folder, files, follow, suggest, previous=None, *, first_only=False, ex
         if paths and paths != files:
             return token, paths, (), ()
     if suggest:
-        items = recommend_backgrounds(folder, files, snapshot=snapshot, first_only=first_only)
+        items = recommend_backgrounds(folder, files, snapshot=snapshot)
+        if len(items) > 1:
+            from core.drr_reference_score import rank_references
+            from ui_qt.quick.drr_auto_process import last_kind
+            choice, y_axis, preferred = ranking or _default_ranking()
+            items = rank_references(folder, files, items, choice=choice, y_axis=y_axis,
+                                    preferred=preferred or last_kind(folder))
         if not items:
             items = (Recommendation("", "self", "Self Last · temporary, no external reference",
                                     ("The last frame may contain sample signal.",), True),)
@@ -182,6 +195,12 @@ class DrrReviewMixin:
         self._review_edited = False
         self._review_error = ""
 
+    def _review_ranking(self):
+        from core.drr_reference_score import D2eChoice
+        request = self._drr_request()
+        return (D2eChoice(request.d2e_mode, request.gaussian_sigma_mev, request.window, request.polyorder),
+                request.y_axis, self._auto_preferred(self._folder))
+
     def _review_available(self):
         return (not self._closed and self._workflow == "drr" and bool(self._folder) and not self._review_switching()
                 and self._ppt_record is None and self._ppt_display_session is None
@@ -203,11 +222,26 @@ class DrrReviewMixin:
         if self._workflow != "drr" or self._ppt_record is not None:
             return {}
         current = self._review_current
-        items = self._review_items
+        entry = self._auto_entry()
+        items = self._auto_items(entry) if entry is not None else self._review_items
+        if entry is not None and current is None:
+            applied = self._drr_backgrounds[0] if self._drr_backgrounds else ""
+            current = next((x for x in items if x.source == applied), None)
         index = next((i for i, x in enumerate(items) if x == current), -1)
         focus = current or (items[0] if items else None)
         message = ""
-        if self._review_saved:
+        if entry is not None:
+            label = {"self": "Self Last"}
+            default = items[0] if items else None
+            message = f"Saved {len(items)} background{'s' * (len(items) != 1)}"
+            if default is not None and default.kind == entry["default"]:
+                message += " · Default " + label.get(default.kind, default.kind.upper())
+                message += " · " + default.reason if default.reason else ""
+            if current is not None and (current.residual or 0) >= 1.5:
+                message += f" · {current.kind.upper()} D2E residual {current.residual:.1f}×, compare before use"
+            from ui_qt.quick.drr_auto_process import _match_text
+            message += _match_text(entry)
+        elif self._review_saved:
             message = "Saved background · locked"
         elif self._review_watch:
             if current:
@@ -215,13 +249,13 @@ class DrrReviewMixin:
                 message = f"{label} · {current.summary}"
             elif not items:
                 message = "No compatible, complete reference yet."
-            elif len({x.kind for x in items}) > 1:
-                message = "Multiple reference types. Choose one to preview."
             else:
                 message = "Suggested · " + items[0].summary
+            if focus and focus.reason:
+                message += f" · {focus.kind.upper()}: {focus.reason}"
             if self._review_pending:
                 message = "Reference in progress. " + message
-            if focus and focus.needs_review:
+            if focus and (focus.needs_review or focus.uncertain):
                 message = "Check reference · " + message
         if self._review_error:
             message = self._review_error
@@ -229,20 +263,25 @@ class DrrReviewMixin:
         if focus:
             details.extend([focus.source, *focus.warnings])
         details.extend("In progress: " + name for name in self._review_pending)
-        return dict(auto=self._review_auto, following=self._review_follow,
+        return dict(**self._auto_snapshot(), auto=self._review_auto, following=self._review_follow,
                     available=self._review_available(), selected=index,
                     canSuggest=self._drr_background_required and not self._drr_restore_pending,
                     canSplit=self._drr_products is not None and self._drr_products.second is not None
                         and self._drr_products.request.second_derivative == 2,
                     message=message, details="\n".join(details),
                     warning=bool(not self._review_saved and (self._review_error or self._review_pending
-                                 or (focus and focus.needs_review))),
+                                 or (focus and (focus.needs_review or focus.uncertain)))),
                     choices=[dict(source=x.source, text=(f"{i+1} · {x.kind.upper()} · {Path(x.source).stem[-14:]}"
-                                  if x.source else "Self Last · temporary"),
+                                  if x.source else "Self Last · temporary")
+                                  + (f" · D2E {x.residual:.2f}×" if x.residual is not None else ""),
                                   detail="\n".join((x.source, x.summary, *x.warnings)))
-                             for i, x in enumerate(items)] if not self._review_saved else [])
+                             for i, x in enumerate(items)] if entry is not None or not self._review_saved else [])
 
     def _review_parameter(self, key, value):
+        if key == "autoSave":
+            self._auto_parameter(value)
+            self._publish()
+            return True
         if key not in {"autoPreview", "reviewReference"}:
             return False
         if self._busy or self._ppt_record is not None or self._background_open:
@@ -259,6 +298,10 @@ class DrrReviewMixin:
                 elif self._review_watch and not self._review_locked:
                     self._review_token = None
                     self._review_poll()
+        elif self._review_available() and (entry := self._auto_entry()) is not None:
+            choice = next((x for x in self._auto_items(entry) if x.source == value), None)
+            if choice is not None:
+                self._review_preview(choice, manual=True, saved=True)
         elif self._review_available() and self._review_watch:
             choice = next((x for x in self._review_items if x.source == value), None)
             if choice is not None:
@@ -268,9 +311,18 @@ class DrrReviewMixin:
 
     def _review_invoke(self, action):
         if action not in {"drr-previous", "drr-next", "drr-latest", "drr-pause", "drr-suggest",
-                          "drr-use-best", "drr-auto-regions"}:
+                          "drr-use-best", "drr-auto-regions", "drr-process-unsaved",
+                          "drr-confirm-regions", "drr-clear-regions"}:
             return False
+        if action == "drr-process-unsaved":
+            self._auto_process_unsaved()
+            self._publish()
+            return True
         if not self._review_available():
+            return True
+        if action in ("drr-confirm-regions", "drr-clear-regions"):
+            self._auto_region_action(action)
+            self._publish()
             return True
         if action == "drr-pause":
             self._review_follow = False
@@ -303,9 +355,10 @@ class DrrReviewMixin:
                     if self._matching_draft_for_folder() is None:
                         request = self._drr_request()
                 auto, cache = self._review_auto, self._review_cache
+                ranking = self._review_ranking()
                 automatic_bn = self.settings.value("drr/bn_auto_compare", False, type=bool)
                 self._review_submit("navigate", lambda: _navigate(
-                    folder, files, direction, request, auto, automatic_bn, cache))
+                    folder, files, direction, request, auto, automatic_bn, cache, ranking))
                 self._review_navigation = self._sequence
         return True
 
@@ -332,8 +385,8 @@ class DrrReviewMixin:
         suggest = self._review_watch or (self._drr_background_required and not self._drr_restore_pending)
         self._review_watch = suggest
         self._review_timer.start()
-        first_only = self._review_auto and suggest and self._review_current is None
-        self._review_submit("suggest", lambda: _scan(folder, files, follow, suggest, first_only=first_only))
+        ranking = self._review_ranking()
+        self._review_submit("suggest", lambda: _scan(folder, files, follow, suggest, ranking=ranking))
 
     def _review_poll(self):
         if not (self._review_watch or self._review_follow):
@@ -347,9 +400,10 @@ class DrrReviewMixin:
         job = self._review_job = LoadCancellation()
         scope = (self._sequence, self._folder, self._sources, self._review_follow, self._review_watch)
         token = None if self._review_pending and monotonic() >= self._review_recheck else self._review_token
+        ranking = self._review_ranking()
         def poll():
             with load_scope(job):
-                return _scan(*scope[1:], token, executor=self._executor)
+                return _scan(*scope[1:], token, ranking=ranking, executor=self._executor)
         def done(task):
             try:
                 result, error = task.result(), ""
@@ -410,6 +464,11 @@ class DrrReviewMixin:
         self._review_error = ""
         if paths:
             inventory = self._review_token[0]
+            if self._review_locked and not self._review_saved and not self._auto_enabled:
+                # Moving on would discard a reference the user picked by hand.
+                self._review_sync_watches(inventory)
+                self._message("A new group is ready. Save this one to continue, or choose Next.")
+                return
             self._review_select(paths)
             # File selection clears the old watches. Re-arm them even when
             # the saved background can be restored without a suggestion scan.
@@ -430,26 +489,25 @@ class DrrReviewMixin:
         if self._review_current and self._review_current.source and self._review_current not in choices:
             self._review_error = "Reference changed or unavailable. Check before saving."
         if (self._review_auto and not self._review_locked and choices
-                and len({x.kind for x in choices}) == 1
-                and (not self._review_current or self._review_current.kind in {"self", choices[0].kind})
                 and self._review_current != choices[0]):
             self._review_preview(choices[0], manual=False)
         else:
             self._message(self._review_snapshot()["message"])
 
-    def _review_preview(self, choice, *, manual):
+    def _review_preview(self, choice, *, manual, saved=False):
         if manual:
-            self._review_follow = False
+            # Keep following: a choice for this group is not a request to stop.
+            self._auto_pick(choice)
         if choice == self._review_current:
             self._review_locked = True
             self._publish()
             return
         request = self._drr_request()
-        if not self._review_current:
+        if not self._review_current and not saved:
             request = replace(request, second_derivative=2)
         cache = self._review_cache
         def load():
-            return choice, manual, _preview_product(request, choice, manual, cache)
+            return choice, manual, _preview_product(request, choice, manual, cache, verify=not saved)
         self._review_submit("preview", load)
 
     def _review_first_frame(self, cube):

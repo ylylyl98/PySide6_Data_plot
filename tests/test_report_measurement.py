@@ -43,6 +43,10 @@ class MeasurementTests(unittest.TestCase):
     def link(self):
         report, _, _ = self.lib.run("link", "", dict(device="YZ98001", root=str(self.root), output=str(self.output)))
         self.rid = report.id
+        # The website rejects a report without a map, so NAS publishing needs one.
+        picture = self.base / "map.png"
+        Image.new("RGB", (4, 3), "green").save(picture)
+        report, _, _ = self.lib.run("map", report.id, dict(url=str(picture)))
         return report
 
     def test_explicit_run_identity_and_chronology(self):

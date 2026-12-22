@@ -266,11 +266,23 @@ def _drr_catalog_rows(root,sources,saved=()):
             detail=source_catalog_detail(source),
             linkedBackgrounds=list(source.linked_backgrounds),savedModes=list(source.saved_baseline_modes)))
     groups=[]
-    for group in group_drr_sources(sources):
+    from collections import Counter
+    from datetime import datetime
+    grouped=group_drr_sources(sources)
+    repeated=Counter((group.title,group.is_background) for group in grouped)
+    def detail(group):
+        text=group_catalog_detail(group)
+        if repeated[group.title,group.is_background]<2 or not group.modified_time:return text
+        # Batches of one condition share a name, so their times tell them apart.
+        times=[datetime.fromtimestamp(source.modified_time) for source in group.files]
+        first,last=min(times),max(times)
+        span=f"{first:%m-%d %H:%M}"+("" if first==last else f"–{last:%H:%M}" if first.date()==last.date() else f"–{last:%m-%d %H:%M}")
+        return " · ".join(value for value in (span,text) if value)
+    for group in grouped:
         groups.append(dict(id=group.key,name=group.title,session=group.session_date,
             members=[paths[source.source] for source in group.files],modified=group.modified_time,
             background=group.is_background,kind=group.classification,processedCount=group.processed_count,
-            count=len(group.files),complete=group.grid_complete,detail=group_catalog_detail(group)))
+            count=len(group.files),complete=group.grid_complete,detail=detail(group)))
     return dict(files=sorted([*rows,*saved],key=lambda row:(-row["modified"],row["source"].casefold())),groups=groups,sources=tuple(sources))
 
 

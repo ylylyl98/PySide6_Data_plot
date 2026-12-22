@@ -138,7 +138,7 @@ class FullRangeTests(unittest.TestCase):
         self.export(xlim=(2.1, 5.))
         self.assertEqual(len(self.publish()), 3)
 
-    def test_revalidate_old_multiround_cards_with_previews_and_keep_latest_bindings(self):
+    def test_old_multiround_cards_keep_their_figures_previews_and_bindings(self):
         baseline = [SOURCE.replace(".csv", "_002.csv")]
         repeats = [SOURCE.replace(".csv", f"_rep{i:02d}{suffix}.csv")
                    for suffix in ("", "_001") for i in range(1, 7)]
@@ -173,15 +173,15 @@ class FullRangeTests(unittest.TestCase):
         with patch.object(full_range, "_render") as render:
             report, _, _ = lib.run("link", "", dict(root=str(self.root), output=str(self.folder)))
             render.assert_not_called()
-        self.assertEqual(len(report.data["figures"]), 2)
-        self.assertEqual({f["average_count"] for f in report.data["figures"]}, {12})
+        # Saved figures are published history. They are annotated, never merged away.
+        self.assertEqual(len(report.data["figures"]), 5)
+        self.assertEqual(sorted(f["average_count"] for f in report.data["figures"]), [1, 1, 12, 12, 12])
         self.assertEqual({v["export_id"]: v["full_src"] for f in report.data["figures"]
                           for v in f["versions"]}, originals)
         row = report.figure(base["id"])
-        self.assertEqual([v["average_count"] for v in row["versions"]], [1, 12, 12])
-        self.assertEqual(len({f["card"] for f in figures(report.html)}), 1)
+        self.assertEqual([v["average_count"] for v in row["versions"]], [1])
         self.assertEqual(report.arranged()[0]["note"], "Keep this note")
-        self.assertEqual(Path(lib.config()["figures"][report.token(row["id"])]["png"]), newest["png"])
+        self.assertIn(newest["png"], [Path(v["png"]) for v in lib.config()["figures"].values()])
         before = report.catalog.read_bytes()
         lib.run("startup", report.id, {})
         self.assertEqual(report.catalog.read_bytes(), before)

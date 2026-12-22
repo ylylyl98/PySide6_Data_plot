@@ -3,6 +3,7 @@
 import math
 import re
 
+from . import backgrounds
 from .render import _page_data
 
 
@@ -61,9 +62,18 @@ def _versions(row, versions):
     return versions
 
 
-def _projection(report) -> dict:
+def _projection(report, published=(), withheld=()) -> dict:
     """Return detached JSON values. No image reads, token creation or writes."""
-    model = report._page_model()
+    keep = set(published)
+    grown = True
+    while grown:  # The continuation of a published figure belongs to it.
+        more = {row["id"] for row in report.data["figures"] if row.get("continues") in keep} - keep
+        keep |= more
+        grown = bool(more)
+    model = report._page_model(keep, withheld)
+    # Published figures keep their positions. New ones follow.
+    place = {key: i for i, key in enumerate(published)}
+    model["figures"].sort(key=lambda row: place.get(row["id"], len(place)))
     used = {row["section"] for row in model["figures"] if row["section"]}
     model["sections"] = [s for s in model["sections"] if s["title"] in used or s.get("anchor") in used]
     data = _page_data(model)
@@ -103,6 +113,8 @@ def _projection(report) -> dict:
             figure["drr_background"] = item["drr_background"]
         if "gate" in item:
             figure["gate"] = item["gate"]
+        if backgrounds.enabled(report):
+            backgrounds.public_fields(row, figure)
         result["figures"].append(figure)
     return result
 
@@ -146,9 +158,52 @@ def _clean_public_text(model):
     return safe
 
 
-def public_report(report) -> dict:
-    """Return a detached public model. Keep the local layout and source notes intact."""
-    return _clean_public_text(_projection(report))
+def public_report(report, published=(), withheld=()) -> dict:
+    """Return a detached public model. Keep the local layout and source notes intact.
+
+    ``published`` lists the figure IDs of the last published index, in order.
+    ``withheld`` figures vanished from it and wait for a check against the original.
+    """
+    return _clean_public_text(_projection(report, published, withheld))
+
+
+def continuation_links(report, model) -> dict:
+    """Pending ``continues_figure_id`` values: figure ID -> the figure directly before it.
+
+    Not part of report.json yet. A predecessor outside the report has no link, whether it
+    was never published or its history is unknown. An earlier figure must not take its place.
+    """
+    present = {figure["id"] for figure in model["figures"]}
+    return {row["id"]: row["continues"] for row in report.data["figures"]
+            if row["id"] in present and row.get("continues") in present}
+
+
+def check_history(previous, model):
+    """The website accepts new versions only after the published ones."""
+    figures = {figure["id"]: figure["versions"] for figure in model["figures"]}
+    for figure in previous["figures"]:
+        versions = figures.get(figure["id"], [])
+        if len(versions) < len(figure["versions"]) or any(
+                old.get(k) != new.get(k) for old, new in zip(figure["versions"], versions)
+                for k in ("src", "when", "dat_sha256") if k in old):
+            raise ValueError(f'The published history of "{figure.get("title") or figure["id"]}" would change. '
+                             "The previous NAS report was kept.")
+
+
+def check_publishable(model):
+    """Refuse what the website rejects, so the last accepted report stays online."""
+    if not model.get("map"):
+        raise ValueError("Add a device map before publishing to NAS. The previous NAS report was kept.")
+    for point in model["points"]:
+        if any(type(point.get(k)) not in (int, float) or not 0 <= point[k] <= 1 for k in ("x", "y")):
+            raise ValueError(f'Place "{point.get("name")}" on the map before publishing to NAS. '
+                             "The previous NAS report was kept.")
+    ids = [figure["id"] for figure in model["figures"]]
+    if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key) for key in ids):
+        raise ValueError("A figure has an invalid or repeated ID. The previous NAS report was kept.")
+    for figure in model["figures"]:
+        if not 1 <= len(figure["versions"]) <= 256:
+            raise ValueError(f'"{figure["title"]}" needs 1 to 256 versions. The previous NAS report was kept.')
 
 
 def needs_text_migration(report):

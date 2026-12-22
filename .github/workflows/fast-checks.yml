@@ -161,6 +161,9 @@ jobs:
           tests.test_drr_quick_review
           tests.test_drr_review_cache
           tests.test_quick_drr_restart_ranges
+          tests.test_drr_auto_process
+          tests.test_drr_series
+          tests.test_drr_group_grids
           tests.test_drr_d2e
           tests.test_quick_drr_workflow
           tests.test_quick_drr_export_names

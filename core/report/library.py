@@ -101,7 +101,7 @@ def publish_edit(path, item, view, staged, validate, *, drr=None):
         preview = report.append(item["figure_id"], current, staged.read_bytes())
         if drr is not None and preview != current:
             from .full_range import attach_edit
-            attach_edit(report, report.figure(item["figure_id"]), *drr)
+            attach_edit(report, report.current(item["figure_id"]), *drr)
             validate()
         report.journal = journal_path(path)
         report.experiment_root = _registered_root(path, report)
@@ -186,7 +186,7 @@ class ReportLibrary:
         report.data.setdefault("port", cfg["port"])
 
     def run(self, action, rid, payload, *, paths=None):
-        if action in {"save", "link", "import", "auto", "startup"}:
+        if action in {"save", "link", "import", "auto", "startup", "correction", "backgrounds"}:
             from core.report.catalog import collect
 
         with locked(self.path):
@@ -248,6 +248,13 @@ class ReportLibrary:
             report.journal = journal_path(self.path)
             report.experiment_root = root
             message = ""
+            if action == "correction":
+                report.confirm_correction(payload["id"], payload["reason"])
+                action = "import"
+            if action == "backgrounds":
+                report.data["drr_backgrounds"], action = 1, "import"
+            if report.data.get("drr_backgrounds") == 1:
+                entries = None  # Linking collected them before the report was known.
             manual = action == "measurement" and payload.get("manual")
             if manual and not info.get("nas"):
                 raise ValueError("This report is not enrolled for NAS publishing.")
@@ -261,7 +268,8 @@ class ReportLibrary:
                 return report, info, "" if action == "measurement" else "Waiting for the processed data directory."
             if action in {"save", "link", "import", "auto", "startup"}:
                 if entries is None:
-                    entries = collect(root, paths, workflow=payload.get("workflow", ""))
+                    entries = collect(root, paths, workflow=payload.get("workflow", ""),
+                                      every_background=report.data.get("drr_backgrounds") == 1)
                 # A shared experiment root must never route unidentified exports
                 # to every device. A dedicated root is itself a manual assignment.
                 devices = {r.get("sample_id", r["device"]).casefold() for k, r in reports.items()

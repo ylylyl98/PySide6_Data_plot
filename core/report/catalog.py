@@ -260,7 +260,7 @@ def _sidecars(directory, selected):
         yield from parent.glob("*.metadata.json")
 
 
-def _maps(root, paths):
+def _maps(root, paths, every=False):
     directory = root / "Processed Data"
     if directory.resolve() != directory or not directory.is_dir():
         return []
@@ -272,17 +272,30 @@ def _maps(root, paths):
                 p.suffix.lower() == ".png" for p in selected):
             return []
     wanted = {p for p in selected or () if p.suffix.lower() == ".png"}
+    from core.drr_auto_ledger import alternates, averages, group_id, results, unfinished
+    from . import backgrounds
+    from .average_key import _relative
+    from .average_series import label
+    # Publish one background per group unless the report's viewers can filter them.
+    hidden = alternates(root, strict=True, every=every)
+    series, saving = averages(root, every=every), unfinished(root)
+    saved, runs = (results(root), backgrounds.batch_index(root)) if every else ({}, {})
     index = _ReportIndex(root)
     entries = {}
     errors = (OSError, ValueError, TypeError, AttributeError, OverflowError,
               RecursionError, Image.DecompressionBombError)
     for meta in sorted(_sidecars(directory, selected)):
         try:
-            if not _inside(meta, directory):
+            if meta.name in hidden or not _inside(meta, directory):
                 continue
             payload = index._metadata(meta)
             if str(payload.get("operation", payload.get("workflow", ""))).lower() not in ("dr/r", "drr", "pl"):
                 continue
+            if saving:
+                files = [_relative(root, item) for item in _measurements(payload)]
+                key = group_id(files) if files and all(files) else None
+                if key in saving and meta.name not in saving[key]:
+                    continue
             dat = meta.with_suffix("").with_suffix(".dat")
             if not _inside(dat, directory) or not dat.stat().st_size:
                 continue
@@ -306,6 +319,11 @@ def _maps(root, paths):
                         dat_digest = dat_digest or sha256_file(dat)
                         if dat_digest:
                             entry = _entry(root, record, payload, dat_digest, index.png_digest(png))
+                            if meta.name in series:
+                                label(entry, series[meta.name], len(_measurements(payload)))
+                            if every and record.workflow == "drr":
+                                backgrounds.describe(root, entry, payload, _measurements(payload), saved.get(meta.name),
+                                                     runs, lambda name: _conditions(name, "drr")["angle"])
                             # Prefer the original unnumbered PL export during a
                             # history scan, even if _01 sorts before _linear.
                             previous = entries.get(entry["id"])
@@ -315,10 +333,11 @@ def _maps(root, paths):
                     continue
         except errors:
             continue
-    return list(entries.values())
+    return backgrounds.current_renderings(entries.values()) if every else list(entries.values())
 
 
-def collect(root: Path, paths: Iterable[Path] | None = None, workflow: str = "") -> list[dict]:
+def collect(root: Path, paths: Iterable[Path] | None = None, workflow: str = "", *,
+            every_background: bool = False) -> list[dict]:
     """Read one successful export batch or the experiment's Processed Data history.
 
     Outside that tree only explicitly supplied absolute read-only PNGs are
@@ -331,7 +350,7 @@ def collect(root: Path, paths: Iterable[Path] | None = None, workflow: str = "")
     workflow = (workflow or "").casefold()
     entries = {}
     if workflow in ("", "pl", "drr"):
-        for item in _maps(root, batch):
+        for item in _maps(root, batch, every_background):
             if not workflow or item["workflow"].lower() == workflow:
                 entries[item["id"]] = item
     if workflow not in ("pl", "drr"):

@@ -17,11 +17,44 @@ def main(argv=None):
                         help="Enroll and publish one linked device to its dedicated NAS directory")
     action.add_argument("--nas-unlink", metavar="DEVICE", help="Stop publishing a device without deleting any files")
     action.add_argument("--nas-sync", metavar="DEVICE", help="Refresh run status and publish without importing plots")
+    action.add_argument("--nas-history", nargs="+", metavar=("DEVICE", "REPORT_JSON"),
+                        help="Record earlier report.json files from the NAS. Nothing is published")
+    action.add_argument("--nas-registrations", nargs=3, metavar=("DEVICE", "JSON", "SHA256"),
+                        help="Record which versions the website registered. Nothing is published")
+    action.add_argument("--all-backgrounds", metavar="DEVICE",
+                        help="Add every saved DRR background to this report from now on. Ask the website first")
     args = parser.parse_args(argv)
     config = configuration_path()
     if args.watch is not None:
         from .watch import supervise
         return supervise(config, args.watch)
+    if args.nas_history or args.nas_registrations:
+        from .nas import report_id
+        from .publication import add_history, add_registrations
+        try:
+            device, *paths = args.nas_history or args.nas_registrations
+            rid = report_id(config, device)
+            if args.nas_registrations:
+                ledger = add_registrations(config, rid, device, Path(paths[0]), paths[1])
+                count = sum(map(len, ledger["registered"].values()))
+                print(f"{count} registered versions are on record for {device}.")
+                return 0
+            count = add_history(config, rid, device, [read_json(Path(path)) for path in paths])
+            print(f"{count} published figures are on record for {device}.")
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            print(f"The history was not recorded. {error}", file=sys.stderr)
+            return 1
+        return 0
+    if args.all_backgrounds:
+        from .nas import report_id
+        try:
+            report, _, message = ReportLibrary(config).run(
+                "backgrounds", report_id(config, args.all_backgrounds), {})
+            print(report.html, message)
+        except (OSError, KeyError, ValueError, RuntimeError) as error:
+            print(f"The report was not changed. {error}", file=sys.stderr)
+            return 1
+        return 0
     if args.nas_link or args.nas_unlink or args.nas_sync:
         from .nas import configure, report_id, sync_report
         try:

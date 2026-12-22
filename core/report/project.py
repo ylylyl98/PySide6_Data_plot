@@ -211,7 +211,7 @@ def _cards(rows, written):
         for place, same in places.items():
             views = {}
             # Saving a view again keeps the earlier plot. The card follows the latest save.
-            for row in sorted(same, key=lambda row: (row.get("exported_utc", ""), row["id"])):
+            for row in sorted(same, key=lambda row: (row.get("exported_utc", ""), row.get("part", 1), row["id"])):
                 views[row["product"]] = row
             if len(views) > 1:
                 # Stay the same card when another view of the measurement arrives.
@@ -380,7 +380,9 @@ class Report:
                     self.data.setdefault("card_aliases", {})[key] = before[ids]
 
     def ingest(self, root, entries, *, editing=None):
+        from .average_series import is_full, latest_part, merge_series, next_part, repeats_figure, separate_batches
         from .averages import merge_averages
+        from . import backgrounds
         figures = {f["id"]: f for f in self.data["figures"]}
         expected = self.data.get("sample_id", self.device).casefold()
         eligible = [dict(f) for f in entries if not f.get("mixed_device")
@@ -389,7 +391,13 @@ class Report:
         for entry in eligible:
             if settings := entry.pop("_drr_preview", None):
                 previews[entry["id"]] = (entry, *settings)
-        entries, accepted = merge_averages(self, root, figures, eligible)
+        separate_batches(figures, eligible)
+        entries, bound = merge_series(self, root, figures, eligible)
+        if backgrounds.enabled(self):
+            entries, placed = backgrounds.place_results(self, root, figures, entries)
+            bound += placed
+        entries, accepted = merge_averages(self, root, figures, entries)
+        accepted += bound
         # Remember previous export IDs, so importing the experiment again
         # after an edit cannot resurrect old images as separate plots.
         aliases = {export: f for f in figures.values() for export in f.get("exports", ())}
@@ -404,13 +412,17 @@ class Report:
             source = entry.pop("local_png", None)
             generated = entry.pop("generated_png", None)
             key = entry["id"]
-            old = aliases.get(key) or figures.get(key)
+            old = latest_part(figures, aliases.get(key) or figures.get(key))
             if key == target and (old is None or old is selected):
                 old = selected
             elif old and old.get("exports") and old["exports"][-1] != key:
                 continue
+            if old is None and repeats_figure(figures.values(), entry):
+                continue
             if old and old.get("exports"):
                 entry.update(id=old["id"], exports=list(old["exports"]))
+            elif old and old.get("part_of"):
+                entry["id"] = old["id"]
             if old and entry.get("kind") == "mcd_peak_shift" and old["png_sha256"] != entry["png_sha256"]:
                 # Reopening an earlier setup can expose an old copy of the
                 # same analysis. Keep the newer published result authoritative.
@@ -422,15 +434,21 @@ class Report:
                 data = generated if generated is not None else (Path(source) if source else root / entry["png"]).read_bytes()
                 src = self.store(data, entry["png_sha256"])
                 versions = list(old["versions"]) if old else []
+                added = False
                 if not versions or src != versions[-1]["src"]:
                     version = _version(src)
                     if entry.get("kind") == "mcd_peak_shift":
                         version["when"] = entry["exported_utc"]
                     versions.append(version)
+                    added = True
                 if old and key == target:
                     exports = old.get("exports") or [old["id"]]
                     entry.update(id=old["id"], exports=[k for k in exports if k != key] + [key])
-                figures[entry["id"]] = dict(entry, versions=versions)
+                if added and old and is_full(old):
+                    entry["id"] = next_part(figures, old, version, **entry)["id"]
+                else:
+                    parts = {k: old[k] for k in ("part_of", "part", "continues") if old and k in old}
+                    figures[entry["id"]] = dict(entry, **parts, versions=versions)
             elif old["dat_sha256"] != entry["dat_sha256"]:
                 raise ValueError("The numerical source changed. Review the original export.")
             elif old["png_sha256"] == entry["png_sha256"] and "view_group" in entry:
@@ -443,6 +461,8 @@ class Report:
                 row = figures[entry["id"]]
                 if row["png_sha256"] == entry["png_sha256"] and row["dat_sha256"] == entry["dat_sha256"]:
                     row["drr_background"] = entry["drr_background"]
+        if backgrounds.enabled(self):
+            backgrounds.assign(figures, eligible, accepted)
         if previews:
             from .full_range import attach_previews
             attach_previews(self, root, previews)
@@ -455,8 +475,29 @@ class Report:
                 return f
         raise ValueError("Unknown report figure.")
 
+    def current(self, key):
+        """The figure that holds the latest version, after a full one was continued."""
+        from .average_series import latest_part
+        return latest_part({f["id"]: f for f in self.data["figures"]}, self.figure(key))
+
+    def confirm_correction(self, export_id, reason):
+        """Record that a kept average deliberately leaves out batches of the current one."""
+        from .average_order import members
+        item = next((x for x in self.data.get("held_averages", ()) if x["export_id"] == export_id), None)
+        if item is None or not reason.strip():
+            raise ValueError("Choose an average that is kept for review and give a reason.")
+        excluded = members(self.current(item["figure"])) - members(item)
+        if not members(item) or not excluded:
+            raise ValueError("This average leaves out no recorded batch of the current one.")
+        self.data.setdefault("average_corrections", {})[export_id] = dict(
+            excluded=sorted(excluded), reason=reason.strip(),
+            confirmed_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
     def append(self, key, before, data):
+        from .average_series import is_full, next_part
         fig = self.figure(key)
+        if fig.get("continued_by"):
+            raise ValueError("This plot reached its version limit. Edit the figure that continues it.")
         if self.image(fig["versions"][-1]["src"]) != before:
             raise ValueError("Another edit was saved. Reopen this plot.")
         src = self.store(data)
@@ -464,20 +505,37 @@ class Report:
             version = _version(src)
             if fig.get("average_count"):
                 version.update(average_count=fig["average_count"], source=fig["source"])
-            fig["versions"].append(version)
+            if fig.get("average_series"):
+                version.update(average_batches=fig["average_batches"], dat_sha256=fig["dat_sha256"])
+            if is_full(fig):
+                figures = {f["id"]: f for f in self.data["figures"]}
+                next_part(figures, fig, version)
+                self.data["figures"] = list(figures.values())
+            else:
+                fig["versions"].append(version)
         return self.image(src)
+
+    def _written(self):
+        """Authored text and visibility. A continued figure inherits its predecessor's."""
+        written = self.layout["figures"]
+        parts = {row["id"]: written[row["part_of"]] for row in self.data["figures"]
+                 if row.get("part_of") in written and row["id"] not in written}
+        return {**written, **parts}
 
     def arranged(self):
         aliases = {v.casefold(): p["name"] for p in self.data["points"] for v in [p["name"], *p["aliases"]]}
         order = {key: i for i, key in enumerate(self.layout["order"])}
+        written = self._written()
         figures = []
         for row in self.data["figures"]:
+            if row.get("part_of") in order:
+                order.setdefault(row["id"], order[row["part_of"]])
             point = aliases.get(row["position"].casefold(), row["position"])
             f = dict(row, point=point, hidden=False, section="", note="", priority=order.get(row["id"]))
             gate = _fixed_gate(row.get("source"))
             if gate is not None:
                 f["gate"] = gate
-            f.update(self.layout["figures"].get(row["id"], {}))
+            f.update(written.get(row["id"], {}))
             figures.append(f)
         return sorted(figures, key=lambda f: order.get(f["id"], len(order)))
 
@@ -496,13 +554,15 @@ class Report:
                 pass  # A partially synced optional preview must not block sharing.
         return snapshot
 
-    def _placed_rows(self):
+    def _placed_rows(self, published=(), withheld=()):
         from .averages import mark_earlier_results
 
-        rows = [row for row in self.arranged() if not row["hidden"]]
+        rows = [row for row in self.arranged() if (not row["hidden"] or row["id"] in published)
+                and row["id"] not in withheld]
         _series(rows)
-        _titles(rows, self.layout["figures"])
-        _cards(rows, self.layout["figures"])
+        written = self._written()
+        _titles(rows, written)
+        _cards(rows, written)
         aliases = self.data.get("card_aliases", {})
         for row in rows:
             if row.get("card") in aliases:
@@ -520,9 +580,12 @@ class Report:
         candidates = _missing_gate_sections(self._placed_rows(), self.layout, self.data["figures"])
         return next(candidates, None) is not None
 
-    def _page_model(self):
-        """Use the same chapter membership in the local viewer and the public JSON."""
-        rows = self._placed_rows()
+    def _page_model(self, published=(), withheld=()):
+        """Use the same chapter membership in the local viewer and the public JSON.
+
+        Hiding is a local choice. Figures already published stay in the public model.
+        """
+        rows = self._placed_rows(published, withheld)
         sections = self.layout["sections"]
         version = self.data.get("gate_sections_version")
         if self._previous is None or version in (1, 2):

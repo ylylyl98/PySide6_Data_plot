@@ -929,6 +929,18 @@ def _history_file_signature(path: Path) -> tuple | None:
 def _read_drr_metadata(
     root: Path, *, require_drr_operation: bool = False
 ) -> tuple[dict[str, set[str]], list[DrrSavedRecipe]]:
+    """Saved history, without automatic results that are not their group's default."""
+    from core.drr_auto_ledger import alternates
+    roles, records = _read_all_drr_metadata(root, require_drr_operation=require_drr_operation)
+    hidden = alternates(root)
+    if hidden:
+        records = [r for r in records if Path(r.metadata_path).name not in hidden]
+    return roles, records
+
+
+def _read_all_drr_metadata(
+    root: Path, *, require_drr_operation: bool = False
+) -> tuple[dict[str, set[str]], list[DrrSavedRecipe]]:
     """Reuse parsed history while metadata and source-path dependencies agree.
 
     Stat checks detect external edits, moves and deletions as well as app saves.
@@ -2607,6 +2619,24 @@ def _store_grid_digests(directory: Path | None, known: int) -> None:
                 pass
 
 
+# Repeats finished farther apart than this are listed as separate batches. In
+# one sample, groups about 1 h apart gave the same D2E map, while a pair more
+# than 6 h apart had moved by 0.2 V in gate. Others stayed equal for a day, so
+# core.drr_batches compares distant batches by their maps.
+SAME_BATCH_SECONDS = 6 * 3600
+
+
+def split_by_time(items: Sequence, time) -> list[list]:
+    """Split items where consecutive finish times leave a long gap."""
+    batches: list[list] = []
+    for item in sorted(items, key=time):
+        if batches and time(item) - time(batches[-1][-1]) <= SAME_BATCH_SECONDS:
+            batches[-1].append(item)
+        else:
+            batches.append([item])
+    return batches
+
+
 def group_drr_sources(sources: Sequence[DrrSource]) -> list[DrrSourceGroup]:
     grouped: dict[str, list[DrrSource]] = {}
     grid_buckets: dict[tuple[object, ...], list[str]] = {}
@@ -2648,8 +2678,18 @@ def group_drr_sources(sources: Sequence[DrrSource]) -> list[DrrSourceGroup]:
         if source.gate_grid or source.spectral_grid:
             group_id += f"|partial-{_drr_grid_digest(source)}"
         grouped.setdefault(group_id, []).append(source)
-    result: list[DrrSourceGroup] = []
+    batches: dict[str, list[DrrSource]] = {}
     for group_id, files in grouped.items():
+        # Equal names and grids do not make one measurement. Backgrounds are
+        # matched by time elsewhere. Unknown times cannot separate anything.
+        if files[0].is_background or not all(item.modified_time for item in files):
+            batches[group_id] = files
+            continue
+        for index, batch in enumerate(split_by_time(files, lambda item: item.modified_time)):
+            first = min(item.source.casefold() for item in batch)
+            batches[f"{group_id}|batch-{first}" if index else group_id] = batch
+    result: list[DrrSourceGroup] = []
+    for group_id, files in batches.items():
         ordered = tuple(sorted(files, key=lambda item: (item.filename.casefold(), item.modified_time)))
         newest = max(ordered, key=lambda item: (item.modified_time, item.source.casefold()))
         frame_counts = [item.frame_count for item in ordered if item.frame_count is not None]

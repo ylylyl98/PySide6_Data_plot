@@ -122,11 +122,16 @@ def _signature(path):
         return None
 
 
-def _metadata_files(directory):
+def _metadata_files(folder):
+    """Saved exports, without automatic results that are not their group's default."""
+    from core.drr_auto_ledger import alternates
+    directory = Path(folder) / 'Processed Data' / 'DRR'
+    hidden = alternates(folder)
     try:
         with os.scandir(directory) as entries:
             return tuple(sorted((entry.name, _signature(Path(entry.path))) for entry in entries
-                                if entry.name.casefold().endswith('.metadata.json')))
+                                if entry.name.casefold().endswith('.metadata.json')
+                                and entry.name not in hidden))
     except OSError:
         return ()
 
@@ -193,8 +198,7 @@ def find_candidates(folder, names, center=None, *, restore_files=True, restore_c
 
 
 def _legacy_catalog(folder):
-    directory = folder / 'Processed Data' / 'DRR'
-    signature = _metadata_files(directory)
+    signature = _metadata_files(folder)
     with _CACHE_LOCK:
         cached = _LEGACY_CACHE.get(folder)
         if cached is not None:
@@ -210,7 +214,7 @@ def _legacy_catalog(folder):
         finally:
             _METADATA_PATHS.reset(token)
         dependencies = tuple((path, value[1]) for path, value in paths.items())
-        if (_metadata_files(directory) == signature and all(
+        if (_metadata_files(folder) == signature and all(
                 _history_file_signature(path) == stamp for path, stamp in dependencies)):
             _LEGACY_CACHE[folder] = signature, dependencies, files, centers
             _LEGACY_CACHE.move_to_end(folder)

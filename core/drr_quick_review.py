@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
@@ -14,7 +14,9 @@ import numpy as np
 
 from core.drr_baseline_candidates import parse_drr_acquisition_conditions, spectral_grids_match
 from core.drr_inventory import drr_source_paths, is_background_name, measurement_group_key
-from core.drr_sources import extract_wavelength_center_nm, inspect_csv_gate_profile, inspect_csv_spectral_grid
+from core.drr_sources import (
+    SAME_BATCH_SECONDS, extract_wavelength_center_nm, inspect_csv_gate_profile, inspect_csv_spectral_grid,
+)
 from core.load_cancellation import check_load_cancelled
 from core.spectral_header import parse_spectral_column_name
 
@@ -26,6 +28,12 @@ class Recommendation:
     summary: str
     warnings: tuple[str, ...]
     needs_review: bool = False
+    # Largest time between the reference and one measurement, in minutes.
+    gap_minutes: float | None = field(default=None, compare=False)
+    # D2E comparison. Excluded from identity: it ranks, but never changes, a reference.
+    residual: float | None = field(default=None, compare=False)
+    reason: str = field(default="", compare=False)
+    uncertain: bool = field(default=False, compare=False)
 
 
 class NoCompleteGroup(ValueError):
@@ -263,7 +271,10 @@ def _groups(catalog):
         capture = catalog[path]
         key = (path.parent, measurement_group_key(path.name), capture.run,
                capture.sequence, capture.condition)
-        if key not in latest or (capture.run and capture.repeat == 1):
+        # Without a log only the name and the time can tell two batches apart.
+        distant = (key in latest and not capture.run
+                   and capture.start - catalog[latest[key][-1]].start > SAME_BATCH_SECONDS)
+        if key not in latest or distant or (capture.run and capture.repeat == 1):
             latest[key] = []
             groups.append(latest[key])
         latest[key].append(path)
@@ -471,7 +482,8 @@ def recommend_backgrounds(folder: str, files: tuple[str, ...], *, snapshot=None,
         priority, noise, summary, warnings, review = _rank(path, entry, measurements, quality, match)
         if best is None or priority < best:
             best = priority
-        recommendation = Recommendation(path.relative_to(root).as_posix(), kind, summary, warnings, review)
+        recommendation = Recommendation(path.relative_to(root).as_posix(), kind, summary, warnings, review,
+                                        gap_minutes=round(priority[-1] / 60, 1))
         ranked.append((priority, noise, path.name, recommendation))
     ranked.sort(key=lambda row: row[:3])
     tied = len(ranked) >= 2 and ranked[1][0] == best
