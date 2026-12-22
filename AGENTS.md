@@ -42,6 +42,17 @@
    只有需要用户选择处理方式时才询问，能独立进行的工作继续推进。
    同步后重新读取本文件和本次任务涉及的约定。
 
+## Release inventory
+
+Before publishing, follow [the release checklist](docs/en/release-checklist.md).
+Account for all relevant development clones, including those on lab PCs. Compare
+each outstanding path with its original base and the candidate. Report exclusions
+and unverified checkouts explicitly. Run `python scripts/release_check.py` before
+pushing a candidate and again before updating main, using the configured remote
+and any additional checkout paths. Review unmerged branch tips for omissions.
+Record required source commits with `DPTK-Include` trailers when preserving their
+ancestry. Keep local configuration and measurement data private.
+
 ## 获得推送授权后更新 main
 
 更新 `main` 默认无需 PR。先按上面的约定获取远端状态，确认待推送提交包含最新的远端

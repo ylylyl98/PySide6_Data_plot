@@ -1,0 +1,6 @@
+#!/bin/sh
+# Optional per-clone hook. Never install over another project's hooks.
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    exec python3 scripts/release_check.py --pre-push "$1"
+fi
+exec python scripts/release_check.py --pre-push "$1"

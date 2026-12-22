@@ -266,13 +266,26 @@ jobs:
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
+      - name: Test release inventory checks
+        run: python -m unittest -v tests.test_release_check
+      - name: Check release inventory against main
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/main-check/'))
+        run: python scripts/release_check.py --ci
       - name: Install runtime dependencies
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+      - name: Verify NAS publishing, retries and full DAT exports
+        run: >-
+          python -m unittest -v
+          tests.test_report_nas_data tests.test_report_nas
+          tests.test_report_watch tests.test_drr_series
       - name: Verify Arial interface and plot typography
         run: >-
           python -m unittest -v

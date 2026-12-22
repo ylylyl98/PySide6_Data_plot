@@ -444,6 +444,9 @@ draws each PNG once. Timing collection is thread-scoped and reset on failures.
 
 ## Smoke checks and CI scope
 
+Follow the [release checklist](release-checklist.md) to reconcile development
+copies and identify any commits that must be included in the release.
+
 You can update `main` without a pull request. First verify that your commit
 includes the latest remote `main`. Push it to a temporary branch to start
 **Fast checks**. This PowerShell example uses the remote named `origin`.
@@ -454,11 +457,22 @@ if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
 $candidate = git rev-parse HEAD
 git merge-base --is-ancestor origin/main $candidate
 if ($LASTEXITCODE -ne 0) { throw 'Include the latest origin/main before testing' }
+python scripts/release_check.py --candidate $candidate
+if ($LASTEXITCODE -ne 0) { throw 'Review the local inventory' }
 git push origin "${candidate}:refs/heads/codex/main-check/$($candidate.Substring(0,12))"
 ```
 
 Wait for **quick-checks** to succeed for that exact commit in **Actions**.
-Then run `git push origin "${candidate}:refs/heads/main"` in the same shell.
+In the same shell, fetch again, repeat the inventory and push the tested commit.
+
+```powershell
+git fetch origin
+if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
+python scripts/release_check.py --candidate $candidate
+if ($LASTEXITCODE -ne 0) { throw 'Review the local inventory' }
+git push origin "${candidate}:refs/heads/main"
+```
+
 If `main` advances or the commit changes, integrate the latest changes and
 check the new commit before pushing. Never force-push. A push to `main`
 does not repeat this workflow.
