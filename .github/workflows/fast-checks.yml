@@ -286,6 +286,11 @@ jobs:
           python -m unittest -v
           tests.test_report_nas_data tests.test_report_nas
           tests.test_report_watch tests.test_drr_series
+      - name: Check Auto Save when enabled between measurements
+        run: >-
+          python -m unittest -v
+          tests.test_drr_auto_process.AutoSaveTests.test_auto_save_catches_earlier_angles_in_the_same_run
+          tests.test_drr_auto_process.AutoSaveTests.test_catch_up_requires_a_verified_run_and_completed_measurement
       - name: Verify Arial interface and plot typography
         run: >-
           python -m unittest -v

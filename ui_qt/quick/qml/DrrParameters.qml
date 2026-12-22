@@ -67,7 +67,7 @@ Rectangle {
                     compact: true
                     checked: !!root.review.autoSave
                     text: checked ? "✓ Auto Save" : "Auto Save"
-                    description: "Save each newly completed group with every available BN, P and N background, and average batches whose D2E maps agree."
+                    description: "Save new groups and any missed earlier groups in the same run with available BN, P and N backgrounds. Average batches whose D2E maps agree."
                     onClicked: root.bridge.setParameter("autoSave", !checked)
                 }
             }

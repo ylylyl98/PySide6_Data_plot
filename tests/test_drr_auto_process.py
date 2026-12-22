@@ -370,6 +370,47 @@ class AutoSaveTests(unittest.TestCase):
         self.assertEqual(kept, {name: (exports / name).read_bytes() for name in old})
         self.assertTrue(set(old) <= ledger.alternates(self.root))
 
+    def test_auto_save_catches_earlier_angles_in_the_same_run(self):
+        from datetime import datetime, timezone
+        early = self.base_csv("RotIn30deg_TGonly_Rev_PIXIS", 10)
+        historical = self.base_csv("BGonly", 11, run="older")
+        self.reference("n_background", 12)
+        since = datetime(2026, 1, 1, 0, 15, tzinfo=timezone.utc).timestamp()
+        bridge = self.auto(since=since)
+        self.assertEqual(bridge._auto_count, 2)
+        self.assertFalse(ledger.read(self.root))
+
+        late = self.base_csv("RotIn75deg_TGonly_Rev_PIXIS", 20)
+        self.settle(bridge)
+        for group in (early, late):
+            self.assertTrue(self.entry(group) and self.entry(group)["complete"], bridge._auto_error)
+        self.assertIsNone(self.entry(historical))
+        self.assertEqual(bridge._auto_count, 1)
+        stamps = {p: p.stat().st_mtime_ns for p in self.root.rglob("*.dat")}
+        self.assertTrue(stamps)
+        self.settle(bridge)
+        self.assertEqual(stamps, {p: p.stat().st_mtime_ns for p in self.root.rglob("*.dat")})
+
+    def test_catch_up_requires_a_verified_run_and_completed_measurement(self):
+        from datetime import datetime, timezone
+        from ui_qt.quick.drr_auto_process import survey
+        self.base_csv("TGonly", 10)
+        self.reference("n_background", 19)
+        self.base_csv("BGonly", 21, complete=False)
+        self.base_csv("TGonly_old", 12, run=None)
+        new = self.base_csv("TGonly_new", 20, run=None)
+        since = datetime(2026, 1, 1, 0, 15, tzinfo=timezone.utc).timestamp()
+        found = survey(str(self.root), since=since, backlog=False, skipped={}, waited={})
+        self.assertEqual(found.files, (new.name,))
+        self.assertEqual(found.backlog, 2)
+        log = self.root / "sample.experiment.events.jsonl"
+        events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        for event in events:
+            event.pop("run_id")
+        log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+        found = survey(str(self.root), since=since, backlog=False, skipped={}, waited={})
+        self.assertEqual(found.backlog, 2)
+
     def test_older_groups_need_the_explicit_batch_and_are_not_repeated(self):
         groups = [self.base_csv(name, minute) for name, minute in (("TGonly", 14), ("BGonly", 16))]
         self.reference("n_background", 15)

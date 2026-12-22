@@ -112,11 +112,19 @@ def survey(folder, *, since, backlog, skipped, waited):
         return len(split_by_time([times[x] for x in group if x in times], lambda t: t)) < 2
     averages = [group for group in saved if len(group) > 1 and one_batch(group)]
     references = _references(root, catalog)
-    ready, old, extend, waiting = [], [], [], []
+    ready, earlier, extend, waiting = [], [], [], []
+    active_runs = set()
     for paths in reversed(_groups(catalog)):
         check_load_cancelled()
         if not _complete(paths, catalog):
             continue
+        finished = max(2 * catalog[p].midpoint - catalog[p].start for p in paths)
+        run = catalog[paths[0]].run
+        # A log path is the review catalog's fallback when run_id is absent.
+        # It cannot prove that two acquisitions belong to the same run.
+        if finished >= since and run and isinstance(run[1], str) and run[1].strip():
+            # A later group may already be saved when a new survey starts.
+            active_runs.add(run)
         files = tuple(p.relative_to(root).as_posix() for p in paths)
         key = ledger.group_id(files)
         if skipped.get(key) == tuple(p.stat().st_mtime_ns for p in paths):
@@ -137,8 +145,16 @@ def survey(folder, *, since, backlog, skipped, waited):
         identity = _identity(folder, files)
         if identity in saved or any(identity <= group for group in averages):
             continue
-        finished = max(2 * catalog[p].midpoint - catalog[p].start for p in paths)
-        (ready if finished >= since else old).append(files)
+        if finished >= since:
+            ready.append(files)
+        else:
+            earlier.append((run, files))
+
+    # Prefer new work. Recover earlier unsaved groups only in a verified run
+    # spanning activation. Other history still requires Process unsaved.
+    old = []
+    for run, files in earlier:
+        (ready if run in active_runs else old).append(files)
 
     def result(files=()):
         return Survey(inventory, files, snapshot, len(old), tuple(waiting), fresh)
