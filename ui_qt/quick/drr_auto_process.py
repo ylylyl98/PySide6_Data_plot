@@ -771,9 +771,9 @@ class DrrAutoMixin:
 
     def _auto_regions(self):
         """Confirmed boundaries of the displayed series, re-read only after a change."""
-        from core import drr_region_presets as regions
         if self._workflow != "drr" or not self._folder or not self._sources:
             return ""
+        from core import drr_region_presets as regions
         try:
             stamp = regions._path(self._folder).stat().st_mtime_ns
         except OSError:
