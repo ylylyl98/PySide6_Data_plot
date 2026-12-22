@@ -12,7 +12,7 @@ import stat
 from .library import locked, read_configuration
 from .project import Report, encode, read_json, write
 from .public import check_history, check_publishable, public_report
-from . import publication
+from . import nas_data, publication
 from .render import render_html
 
 
@@ -62,6 +62,28 @@ def configure(config_path, rid, directory):
             _destination(target, report, info)
             info["nas"] = dict(info.get("nas", {}), directory=str(target))
         write(config_path, encode(cfg))
+
+
+def set_data_directory(config_path, rid, directory, *, upload=True):
+    """Publish only results whose files are complete in this NAS copy of the experiment."""
+    with locked(config_path):
+        cfg = read_configuration(config_path)
+        info = cfg["reports"][rid]
+        binding = info.get("nas")
+        if not isinstance(binding, dict) or not binding.get("directory"):
+            raise ValueError("Link a NAS destination first.")
+        if directory is None:
+            binding.pop("data_directory", None)
+            binding.pop("data_upload", None)
+        else:
+            binding.update(data_directory=str(Path(directory).resolve()), data_upload=bool(upload))
+            _data_directory(info)
+        write(config_path, encode(cfg))
+
+
+def _data_directory(info):
+    nas = info["nas"]
+    return nas_data.directory(nas, Path(info["root"]).resolve(), (Path(nas["directory"]), Path(info["output"])))
 
 
 def set_publish_html(config_path, rid, enabled):
@@ -147,7 +169,7 @@ def _publish_html(report, destination, model, check):
     return "updated"
 
 
-def _publish(report, destination, model, cache_path, check, *, background, publish_html, known, ledger):
+def _publish(report, destination, model, cache_path, check, *, background, publish_html, known, ledger, gate=None):
     index = destination / "report.json"
     previous = _remote_index(index, model)
     if previous != known:
@@ -203,6 +225,8 @@ def _publish(report, destination, model, cache_path, check, *, background, publi
     state = dict(directory=str(destination), images={name: stamp for name, stamp, _ in results})
     if state != cache:
         write(cache_path, encode(state))
+    if gate is not None:
+        gate.confirm()
     check(final=True)
     if previous != model:
         write(index, encode(model), create=previous is None)
@@ -221,7 +245,8 @@ def _publish(report, destination, model, cache_path, check, *, background, publi
     return dict(html_status=html_status, device=model["device"], revision=model["revision"], images=len(refs),
                 review=len(ledger["review"]),
                 copied=sum(size > 0 for _, _, size in results),
-                bytes=sum(size for _, _, size in results), updated=previous != model or html_status == "updated")
+                bytes=sum(size for _, _, size in results), data_files=gate.sent if gate else 0,
+                data_bytes=gate.bytes if gate else 0, updated=previous != model or html_status == "updated")
 
 
 def sync_report(config_path, rid, *, alive=None):
@@ -260,6 +285,12 @@ def sync_report(config_path, rid, *, alive=None):
             _check_source(report, rid)
 
     check()
+    gate = None
+    if (data := _data_directory(info)) is not None:
+        # Before the publication lock: a slow transfer must not block another PC.
+        gate = nas_data.Gate(config_path, rid, report, Path(info["root"]).resolve(), data,
+                             upload=nas.get("data_upload", True) is True, check=check)
+        gate.prepare(model, known)
     destination.mkdir(parents=True, exist_ok=True)
     guard = destination / ".publish.writer.lock"
     if guard.is_symlink():
@@ -268,4 +299,4 @@ def sync_report(config_path, rid, *, alive=None):
         check(final=True)
         return _publish(report, destination, model, cache, check, background=alive is not None,
                         publish_html=nas.get("publish_html", True) is True, known=known,
-                        ledger=(ledger_path, ledger, stored))
+                        ledger=(ledger_path, ledger, stored), gate=gate)

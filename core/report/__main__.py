@@ -17,13 +17,20 @@ def main(argv=None):
                         help="Enroll and publish one linked device to its dedicated NAS directory")
     action.add_argument("--nas-unlink", metavar="DEVICE", help="Stop publishing a device without deleting any files")
     action.add_argument("--nas-sync", metavar="DEVICE", help="Refresh run status and publish without importing plots")
+    action.add_argument("--nas-data", nargs=2, metavar=("DEVICE", "DIRECTORY"),
+                        help="Publish only results that are complete in this NAS copy of the experiment. "
+                             "Use - as the directory to stop checking")
     action.add_argument("--nas-history", nargs="+", metavar=("DEVICE", "REPORT_JSON"),
                         help="Record earlier report.json files from the NAS. Nothing is published")
     action.add_argument("--nas-registrations", nargs=3, metavar=("DEVICE", "JSON", "SHA256"),
                         help="Record which versions the website registered. Nothing is published")
     action.add_argument("--all-backgrounds", metavar="DEVICE",
                         help="Add every saved DRR background to this report from now on. Ask the website first")
+    parser.add_argument("--wait-for-backup", action="store_true",
+                        help="With --nas-data: only check. Another program uploads the files")
     args = parser.parse_args(argv)
+    if args.wait_for_backup and not args.nas_data:
+        parser.error("--wait-for-backup needs --nas-data.")
     config = configuration_path()
     if args.watch is not None:
         from .watch import supervise
@@ -43,6 +50,17 @@ def main(argv=None):
             print(f"{count} published figures are on record for {device}.")
         except (OSError, KeyError, TypeError, ValueError) as error:
             print(f"The history was not recorded. {error}", file=sys.stderr)
+            return 1
+        return 0
+    if args.nas_data:
+        from .nas import report_id, set_data_directory
+        try:
+            device, directory = args.nas_data
+            set_data_directory(config, report_id(config, device), None if directory == "-" else Path(directory),
+                               upload=not args.wait_for_backup)
+            print(f"Updated the NAS data check for {device}.")
+        except (OSError, KeyError, ValueError) as error:
+            print(f"The setting was not changed. {error}", file=sys.stderr)
             return 1
         return 0
     if args.all_backgrounds:

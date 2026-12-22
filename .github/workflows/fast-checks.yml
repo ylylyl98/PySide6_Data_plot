@@ -62,6 +62,7 @@ jobs:
           tests.test_report_full_range
           tests.test_report_public
           tests.test_report_nas
+          tests.test_report_nas_data
           tests.test_report_render
           tests.test_report_gate_sections
           tests.test_report_template_update

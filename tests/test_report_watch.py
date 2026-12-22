@@ -264,6 +264,24 @@ class ReportWatchTests(unittest.TestCase):
         self.assertTrue(reports["b"]["nas"]["last_success_utc"])
         self.assertEqual(json.loads(self.status.read_bytes())["reports"]["a"]["nas"]["error"], "")
 
+    def test_results_still_on_their_way_are_tried_every_minute(self):
+        from core.report.nas_data import DataNotReady
+        self.configure(a=True)
+        self.enable_nas("a")
+        self.catalog("a")
+        uploads = []
+
+        def sync(path, rid, *, alive):
+            uploads.append(self.now)
+            if len(uploads) < 5:
+                raise DataNotReady("The DAT is not on the NAS yet.")
+            return {}
+
+        self.simulate_nas({}, 401, sync)
+        self.assertEqual(len(uploads), 5)
+        self.assertTrue(all(b - a <= 80 for a, b in zip(uploads, uploads[1:])), uploads)
+        self.assertEqual(json.loads(self.status.read_bytes())["reports"]["a"]["nas"]["error"], "")
+
     def test_nas_worker_rechecks_unbinding_before_start(self):
         self.configure(a=True)
         self.enable_nas("a")

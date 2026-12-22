@@ -245,7 +245,10 @@ class _NasState:
     error: str = ""
 
     def failed(self, exc, now):
-        self.delay = min(_MAX_RETRY_SECONDS, max(_RETRY_SECONDS, 2 * self.delay))
+        # Files that are still on their way arrive soon. Do not wait longer each time.
+        from .nas_data import DataNotReady
+        longer = 0 if isinstance(exc, DataNotReady) else 2 * self.delay
+        self.delay = min(_MAX_RETRY_SECONDS, max(_RETRY_SECONDS, longer))
         self.retry_at = now + self.delay
         self.error = _error(exc)
 

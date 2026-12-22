@@ -587,6 +587,12 @@ same window. The number of scans and the export time alone do not decide. Older 
 NAS publishing needs a device map, and every listed point must be placed on it. Otherwise the previous
 NAS report is kept and DPTK shows what to fix.
 
+To publish a result only after its DAT, metadata and PNG are complete on the NAS, run
+`python -m core.report --nas-data DEVICE "NAS copy of the experiment folder"` once. DPTK then copies these
+finished results first, checks them, and updates the report last. Until then the previous NAS report stays
+online and DPTK keeps trying. Raw acquisition files are not touched. Add `--wait-for-backup` if another
+program copies the files, or use `-` as the folder to turn this off.
+
 **Also publish index.html to NAS** is on by default for each local binding.
 After verifying the website, turn it off to leave existing static pages untouched.
 Local HTML and standalone snapshots remain available. Static page failures or
