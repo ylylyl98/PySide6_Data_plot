@@ -543,6 +543,70 @@ class AutoSaveTests(unittest.TestCase):
         for path, data in files.items():
             self.assertEqual(path.read_bytes(), data)
 
+    def test_the_displayed_range_never_removes_data(self):
+        """Steep edges are left out of the picture. The DAT keeps every energy and value."""
+        from core.drr_sources import _read_csv_spectral_sample
+        lit = 1 / (1 + np.exp(-(np.arange(161) - 9) / 1.5)) / (1 + np.exp((np.arange(161) - 151) / 1.5))
+        paths = [self.base_csv("TGonly", 14), self.reference("n_background", 15)]
+        for path in paths:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            rows = [line.split(",") for line in lines[1:]]
+            values = [[float(v) * w + 5 for v, w in zip(row[2:], lit)] for row in rows]
+            text = [[f"{v:.6f}" for v in row] for row in values]
+            path.write_text("\n".join([lines[0], *(",".join([*r[:2], *t]) for r, t in zip(rows, text))]) + "\n",
+                            encoding="utf-8")
+        self.auto()
+        energy, _ = _read_csv_spectral_sample(paths[0], max_frames=2)
+        exports = sorted((self.root / "Processed Data/DRR").glob("*.metadata.json"))
+        self.assertEqual(len(exports), 2)
+        for path in exports:
+            info = json.loads(path.read_text(encoding="utf-8"))
+            low, high = info["plot"]["xlim"]
+            table = np.genfromtxt(path.with_name(path.name.replace(".metadata.json", ".dat")), skip_header=1)
+            axis, z = table[:, 0], table[:, 1:]
+            np.testing.assert_allclose(np.sort(axis), np.sort(energy), atol=1e-6)
+            self.assertGreater(low, axis.min() + .001)
+            self.assertLess(high, axis.max() - .001)
+            missing = ~np.isfinite(z)
+            hidden = (axis < low) | (axis > high)
+            if "d2E" not in path.name:
+                self.assertFalse(missing.any())
+                continue
+            # Only an incomplete derivative window is blank, wherever the picture ends.
+            self.assertFalse(missing[hidden].all())
+            settings = info["processing"]
+            if settings["d2e_method"] == "gaussian":
+                radius = settings["gaussian_truncate"] * settings["gaussian_sigma_mev"] / 1000
+                step = np.abs(np.diff(axis)).max()
+                inner = (axis > axis.min() + radius + step) & (axis < axis.max() - radius - step)
+                self.assertFalse(missing[inner].any())
+                self.assertTrue(missing[[axis.argmin(), axis.argmax()]].all())
+
+    def test_missing_samples_and_unusable_references_stay_blank(self):
+        from dataclasses import replace
+        path = workflow.QuickDrrWorkflowTests.csv(self, "gap_TG.csv", wavelengths=np.linspace(630., 690., 161))
+        rows = [line.split(",") for line in path.read_text(encoding="utf-8").splitlines()]
+        rows[4][3 + 60] = "nan"  # One sample of frame 4 was not delivered.
+        rows[-1][3 + 110] = "0"  # The reference frame is dark here, so no ratio exists.
+        path.write_text("\n".join(map(",".join, rows)) + "\n", encoding="utf-8")
+        request = workflow.DrrRequest((str(path),), y_axis="tg", window=9, polyorder=2, background_mode="self-last",
+                                      d2e_mode="gaussian", gaussian_sigma_mev=1.)
+        products = workflow.load_drr(request)
+        params = [replace(workflow.QuickDrrWorkflowTests.params(self, cube), xlim=(1.85, 1.91))
+                  for cube in (products.raw, products.second)]
+        outputs = workflow.export_drr(products, folder=str(self.root), raw_params=params[0],
+                                      second_params=params[1], view="pair")
+        for name, cube in (("raw", products.raw), ("second", products.second)):
+            table = np.genfromtxt(outputs[name + "_dat"], skip_header=1)
+            order = np.argsort(table[:, 0])
+            expected = cube.Z[:, np.argsort(cube.energy)].T
+            self.assertEqual(table.shape, (161, 10))
+            np.testing.assert_array_equal(np.isnan(table[order, 1:]), ~np.isfinite(expected))
+            np.testing.assert_allclose(table[order, 1:], np.where(np.isfinite(expected), expected, np.nan), rtol=1e-4)
+        missing = ~np.isfinite(products.raw.Z)
+        self.assertEqual(missing.sum(), 1 + len(products.raw.gate))
+        self.assertTrue((~np.isfinite(products.second.Z))[missing].all())
+
     def test_confirmed_regions_split_new_maps_and_scale_each_region(self):
         from core import drr_region_presets as regions
         group = self.base_csv("TGonly", 14)

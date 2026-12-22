@@ -29,6 +29,11 @@ jobs:
       QT_QUICK_BACKEND: software
       PYTHONIOENCODING: utf-8
     steps:
+      # The default folder contains a short name (RUNNER~1) that resolves to another path.
+      - name: Use a temporary folder without a short path name
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Check out repository
         uses: actions/checkout@v4
       - name: Set up Python
@@ -223,6 +228,11 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
     steps:
+      # The default folder contains a short name (RUNNER~1) that resolves to another path.
+      - name: Use a temporary folder without a short path name
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Check out repository
         uses: actions/checkout@v4
       - name: Set up Python
@@ -249,6 +259,11 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
+      # The default folder contains a short name (RUNNER~1) that resolves to another path.
+      - name: Use a temporary folder without a short path name
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Check out repository
         uses: actions/checkout@v4
       - name: Set up Python
