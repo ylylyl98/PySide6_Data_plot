@@ -184,6 +184,36 @@ class NasDataTests(unittest.TestCase):
             self.assertEqual(self.handoff()["problems"][0]["figure"], "new")
         self.assertFalse([p for p in self.data.rglob("*") if p.is_file()])
 
+    def test_explicit_metadata_binding_to_another_dat_holds_the_report(self):
+        self.add("new", "blue")
+        before = self.index.read_bytes()
+        sidecar = self.folder / "new.metadata.json"
+        payload = read_json(sidecar)
+        for wrong in ("old.dat", "../new.dat", None, ""):
+            with self.subTest(wrong=wrong):
+                payload["figures"]["new.png"]["data_file"] = wrong
+                sidecar.write_bytes(encode(payload))
+                with self.assertRaises(nas_data.DataNotReady):
+                    self.sync()
+                self.assertEqual(self.index.read_bytes(), before)
+                self.assertEqual(self.handoff()["state"], "pending")
+                self.assertFalse(self.on_nas("new.dat").exists())
+        payload["figures"]["new.png"]["data_file"] = "new.dat"
+        sidecar.write_bytes(encode(payload))
+        self.assertEqual(self.sync()["data_files"], 3)
+        self.assertEqual(self.ids(), ["old", "new"])
+        self.assertEqual(self.sync()["data_files"], 0)
+
+    def test_invalid_or_unrelated_metadata_does_not_publish(self):
+        self.add("new", "blue")
+        sidecar = self.folder / "new.metadata.json"
+        for figures in (["new.png"], {"new.png": None}, {"other.png": {"data_file": "new.dat"}}):
+            with self.subTest(figures=figures):
+                sidecar.write_bytes(encode(dict(figures=figures)))
+                with self.assertRaises(nas_data.DataNotReady):
+                    self.sync()
+                self.assertEqual(self.ids(), ["old"])
+
     def test_changed_results_go_beside_the_old_ones(self):
         self.add("new", "blue")
         self.sync()

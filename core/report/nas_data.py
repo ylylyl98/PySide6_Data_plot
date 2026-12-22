@@ -80,11 +80,19 @@ def _read(path, root):
     return item, data
 
 
-def _picture(metadata, content, root, version):
+def _picture(metadata, content, root, version, dat):
     """The original PNG this version shows, as listed in the metadata next to its DAT."""
     try:
         figures = json.loads(content.decode("utf-8-sig"))["figures"]
-        names = [name for name in figures if Path(name).name == name and name.lower().endswith(".png")]
+        if not isinstance(figures, dict):
+            raise ValueError
+        # A saved figure can be rebound between cataloging and upload.
+        # Older sidecars without a binding can only identify their own sibling DAT.
+        fallback = dat.name if metadata == dat.with_suffix(".metadata.json") else None
+        names = [name for name, figure in figures.items()
+                 if Path(name).name == name and name.lower().endswith(".png")
+                 and isinstance(figure, dict) and metadata.parent == dat.parent
+                 and figure.get("data_file", fallback) == dat.name]
     except (ValueError, KeyError, TypeError):
         raise DataNotReady(f'"{metadata.name}" is incomplete.') from None
     wanted = version["src"].removeprefix("images/").removesuffix(".png")
@@ -112,7 +120,7 @@ def _files(root, row, version):
         if not metadata.is_file():
             continue
         sidecar, content = _read(metadata, root)
-        if picture := _picture(metadata, content, root, version):
+        if picture := _picture(metadata, content, root, version, dat):
             data, _ = _read(dat, root)
             if data.digest == version["dat_sha256"]:
                 return data, sidecar, picture
