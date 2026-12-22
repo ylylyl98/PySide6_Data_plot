@@ -33,7 +33,7 @@ def _spec_values(filename):
         if not isinstance(statement, ast.Assign):
             continue
         names = {target.id for target in statement.targets if isinstance(target, ast.Name)}
-        for name in ("quick_qml_datas", "core_source_datas", "ffmpeg_datas"):
+        for name in ("quick_qml_datas", "core_source_datas", "ffmpeg_datas", "report_template_datas"):
             if name in names:
                 namespace[name] = eval(compile(ast.Expression(statement.value), filename, "eval"), namespace)
         if isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Name) and statement.value.func.id == "Analysis":
@@ -46,6 +46,16 @@ def _spec_values(filename):
 
 
 class QuickDisplayPackagingTests(unittest.TestCase):
+    def test_both_specs_include_offline_report_templates(self):
+        folder = "assets/report-templates"
+        expected = {ROOT / folder / name for name in ("local.js", "local.css", "filters.js", "filters.css")}
+        for filename in SPECS:
+            with self.subTest(spec=filename):
+                sources = {Path(src) for src, dst in _spec_values(filename)["datas"] if dst == folder}
+                self.assertEqual(sources, expected)
+                for source in sources:
+                    self.assertTrue(source.is_file(), str(source))
+
     def test_both_specs_collect_offline_ffmpeg_resources(self):
         for filename in SPECS:
             with self.subTest(spec=filename):
