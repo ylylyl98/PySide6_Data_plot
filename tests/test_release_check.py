@@ -80,6 +80,15 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertIn("pending", self.check("--pre-push", "origin", stdin=line, status=1))
         self.check("--ci")
 
+    def test_message_without_final_newline(self):
+        # GitHub-created commits can end immediately after the trailer.
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        candidate = subprocess.check_output(
+            ["git", "commit-tree", tree, "-p", self.base], cwd=self.repo, env=self.env,
+            text=True, input="release\n\nDPTK-Include: " + self.base,
+        ).strip()
+        self.assertIn("Included " + self.base, self.check("--ci", "--candidate", candidate))
+
     def test_unavailable_dependency_blocks(self):
         self.commit("release\n\nDPTK-Include: " + "1" * 40)
         self.assertIn("Missing required commit", self.check("--ci", status=1))

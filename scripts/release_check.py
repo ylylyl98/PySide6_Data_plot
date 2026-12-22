@@ -77,7 +77,7 @@ def check(repo, tip, base, *, ci=False, checkouts=()):
     summary = [f"Candidate {tip}", f"Base {base}", f"{count} commits, {len(files)} changed paths"]
     # Only scan the new range. An explicitly requested dependency must be in
     # the candidate's ancestry, even when the source branch has been deleted.
-    messages = git(repo, "log", "--format=%B%x00", f"{base}..{tip}")
+    messages = git(repo, "log", "--format=%B", f"{base}..{tip}")
     for line in messages.splitlines():
         if not line.lower().startswith("dptk-include:"):
             continue
