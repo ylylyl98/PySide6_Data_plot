@@ -167,6 +167,16 @@ Basic.ApplicationWindow {
         self.assertFalse(self.item("source_catalog_selection_actions").property("visible"))
 
     def test_group_actions_keep_bridge_commands_and_disabled_state(self):
+        from core.drr_sources import DrrSource
+
+        # Repeats require inspected sources, even when a group is already visible.
+        self.assertFalse(self.bridge.snapshot["canAddRepeats"])
+        self.bridge._catalog["sources"] = tuple(
+            DrrSource(Path(path).name, Path(path).name, "group-one", "2026-01-01", 1.0, False)
+            for path in self.paths
+        )
+        self.bridge._refresh_models()
+        self.assertTrue(self.bridge.snapshot["canAddRepeats"])
         self.open_menu()
         self.click(self.item("source_catalog_add_group"))
         self.assertIn("add-group", self.bridge.calls)
