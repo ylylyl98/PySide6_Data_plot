@@ -120,6 +120,52 @@ class DrrHistoryCacheTests(unittest.TestCase):
             self.assertEqual(parse.call_count, 1)
             self.assertEqual({r.measurement_files for r in records}, {('changed.csv',), ('b.csv',)})
 
+    def test_restart_reparses_only_the_sidecar_that_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, 'experiment').resolve()
+            history = root / 'Processed Data/DRR'
+            history.mkdir(parents=True)
+            raw = root / 'Initial Data'
+            raw.mkdir()
+            for name in ('a', 'b', 'c'):
+                (raw / f'{name}.csv').write_text(name)
+                (history / f'{name}.metadata.json').write_text(json.dumps({
+                    'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': f'Initial Data/{name}.csv'}]}))
+            (history / 'other.metadata.json').write_text(json.dumps({'operation': 'PL', 'sources': []}))
+
+            def restart():
+                # What a new process starts with: nothing parsed, nothing seeded.
+                for memory in (sources._DRR_HISTORY_CACHE, sources._DRR_METADATA_FILES, sources._HISTORY_ENTRY_TEXT,
+                               sources._HISTORY_WRITTEN, sources._HISTORY_SEEDED):
+                    memory.clear()
+                sources._history_payload.cache_clear()
+
+            store = Path(tmp, 'store')
+            restart()
+            with sources.drr_history_store(store):
+                first = sources._read_drr_metadata(root)
+            self.assertEqual(len(first[1]), 3)
+            (history / 'a.metadata.json').write_text(json.dumps({
+                'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': 'Initial Data/changed.csv'}]}))
+            restart()
+            with sources.drr_history_store(store), patch.object(
+                    sources, '_parse_drr_metadata_uncached', wraps=sources._parse_drr_metadata_uncached) as parse:
+                roles, records = sources._read_drr_metadata(root)
+                self.assertEqual(sources._read_drr_metadata(root, require_drr_operation=True)[1], records)
+            self.assertEqual([call.args[1] for call in parse.call_args_list], [[history / 'a.metadata.json']])
+            self.assertEqual({r.measurement_files for r in records}, {('Initial Data/changed.csv',), ('Initial Data/b.csv',), ('Initial Data/c.csv',)})
+            restart()
+            with sources.drr_history_store(store), patch.object(
+                    sources, '_history_payload', side_effect=AssertionError('stored parse not reused')):
+                self.assertEqual(sources._read_drr_metadata(root), (roles, records))
+            # A source named by a stored parse that changes is noticed after a restart.
+            (raw / 'b.csv').unlink()
+            restart()
+            with sources.drr_history_store(store), patch.object(
+                    sources, '_parse_drr_metadata_uncached', wraps=sources._parse_drr_metadata_uncached) as parse:
+                sources._read_drr_metadata(root)
+            self.assertEqual([call.args[1] for call in parse.call_args_list], [[history / 'b.metadata.json']])
+
     def test_catalog_worker_prepares_selection_history_before_return(self):
         from ui_qt.main_window import _scan_drr_catalog_worker
         with tempfile.TemporaryDirectory() as tmp:

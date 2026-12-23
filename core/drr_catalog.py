@@ -9,9 +9,9 @@ from core.drr_sources import (
     refresh_drr_source_history,
     preview_drr_sources,
 )
-from core.drr_inventory import metadata_file_entries
+from core.drr_inventory import drr_source_rows, fresh_metadata_listings, metadata_file_entries
 from core.load_cancellation import check_load_checkpoint
-from core.resolved_paths import resolved_path_scope
+from core.resolved_paths import remember_plain_files, resolved_path_scope
 from core.source_catalog_cache import SourceCatalogCache
 
 
@@ -19,16 +19,14 @@ def drr_raw_inventory(folder: str | Path, *, include_all: bool = False) -> list[
     root = Path(folder).resolve()
     if not root.is_dir():
         raise OSError(f"Source directory is unavailable: {root}")
-    records = []
-    stats = {}
-    root_depth = len(root.parts)
-    for path in drr_source_paths(root, include_all=include_all, stats=stats):
-        check_load_checkpoint()
-        stat = stats.get(path) or path.stat()
-        # Discovery keeps lexical inventory paths rooted at the experiment,
-        # including supported directory and file aliases.
-        records.append(["/".join(path.parts[root_depth:]), stat.st_size, stat.st_mtime_ns])
-    return sorted(records)
+    plain = set()
+    # Discovery keeps lexical inventory paths rooted at the experiment,
+    # including supported directory and file aliases.
+    records = drr_source_rows(root, include_all=include_all, plain_files=plain)
+    # The listing already tells links from regular files; the rest of this
+    # scan need not ask for each regular file's final name again.
+    remember_plain_files(plain)
+    return records
 
 
 def drr_history_inventory(folder: str | Path, *, include_all: bool = False) -> list[list[object]]:
@@ -54,14 +52,25 @@ def load_drr_catalog(
     cache_root: str | Path | None = None,
     publish_cached: Callable[[list[DrrSource]], None] | None = None,
     publish_inventory: Callable[[list[DrrSource]], None] | None = None,
+    defer_write: Callable[[Callable[[], None]], None] | None = None,
 ) -> list[DrrSource]:
-    """Preview persisted history, then update only the layer that changed."""
+    """Preview persisted history, then update only the layer that changed.
+
+    With ``defer_write`` the caller persists rebuilt layers after it has shown
+    the result; each job writes a snapshot already checked against its inventory.
+    """
     root = Path(folder).resolve()
     suffix = "-all" if include_all else ""
     initial_raw_inventory = None
 
+    listed = False
+
     def history_inventory():
-        nonlocal initial_raw_inventory
+        nonlocal initial_raw_inventory, listed
+        if listed:
+            # The check after a rebuild must see what changed meanwhile.
+            fresh_metadata_listings()
+        listed = True
         records = drr_history_inventory(root, include_all=include_all)
         if initial_raw_inventory is None:
             initial_raw_inventory = [row for row in records if not row[0].casefold().endswith(".metadata.json")]
@@ -97,9 +106,10 @@ def load_drr_catalog(
             cache.save(only_dirty=True)
 
     def build_history():
-        sources = raw.refresh(build_raw, force=force)
+        sources = raw.refresh(build_raw, force=force, defer_write=defer_write)
         return refresh_drr_source_history(root, sources)
 
     # Discovery, history and composite markers name the same files.
-    with resolved_path_scope(), drr_history_store(cache_root):
-        return history.refresh(build_history, force=force, publish_cached=publish_cached)
+    with resolved_path_scope(), drr_history_store(cache_root, defer_write=defer_write):
+        return history.refresh(build_history, force=force, publish_cached=publish_cached,
+                               defer_write=defer_write)

@@ -29,6 +29,28 @@ def resolved_path_scope():
         _RESOLVED.reset(token)
 
 
+def remember_plain_files(paths) -> None:
+    """Resolve listed regular files through their directories.
+
+    A file that is no link has its directory's resolution plus its own listed
+    name, so a scan asks the filesystem once per directory, not once per file.
+    """
+    known = _RESOLVED.get()
+    if known is None:
+        return
+    parents: dict[str, Path] = {}
+    for path in paths:
+        key = os.fspath(path)
+        if key in known:
+            continue
+        directory, name = os.path.split(key)
+        parent = parents.get(directory)
+        if parent is None:
+            parent = parents[directory] = resolve_path(directory)
+        resolved = known[key] = parent / name
+        known.setdefault(str(resolved), resolved)
+
+
 def resolve_path(path: str | os.PathLike) -> Path:
     known = _RESOLVED.get()
     if known is None:
