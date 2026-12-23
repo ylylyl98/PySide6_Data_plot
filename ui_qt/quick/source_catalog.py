@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from os.path import dirname
 from pathlib import Path
+import re
 from threading import Event
 from time import perf_counter
 
@@ -213,15 +214,8 @@ def _catalog_inventory(folder,workflow,include_all=False,*,publish_initial=None)
         from core.megasweep_catalog import inventory
         rows=inventory(root, recursive=include_all)
     elif workflow=="drr":
-        from core.drr_inventory import drr_source_paths
-        stats={}
-        paths=drr_source_paths(root,include_all=include_all,stats=stats)
-        rows=[]
-        for path in paths:
-            check_load_cancelled()
-            try:stat=stats.get(path) or path.stat()
-            except FileNotFoundError:continue
-            rows.append([path.relative_to(root).as_posix(),stat.st_size,stat.st_mtime_ns])
+        from core.drr_inventory import drr_source_rows
+        rows=drr_source_rows(root,include_all=include_all,missing_ok=True)
     else:
         from core.pl_sources import list_pl_source_files
         stats={}
@@ -242,22 +236,46 @@ def _catalog_inventory(folder,workflow,include_all=False,*,publish_initial=None)
 
 
 def _saved_drr_rows(root,cancellation=None):
-    from core.drr_processed_groups import discover_groups
-    rows=[]
-    for metadata in discover_groups(root):
+    import os
+    from stat import FILE_ATTRIBUTE_REPARSE_POINT,S_ISREG
+    from core.drr_processed_groups import discover_group_entries
+    rows=[];parents={}
+    for metadata,entry in discover_group_entries(root):
         if cancellation:cancellation.check()
         path=metadata.with_name(metadata.name.removesuffix(".metadata.json")+".dat")
-        try:stat=path.stat()
-        except OSError:continue
-        rows.append(dict(id=str(path.resolve()),source=path.relative_to(root).as_posix(),name=path.name,kind="DAT",status="saved",saved=True,
+        resolved=None
+        if entry is not None:
+            # The listing gives a regular file's size, time and true name; its
+            # final path is its directory's plus that name.
+            try:
+                leaf=entry.stat(follow_symlinks=False)
+                if S_ISREG(leaf.st_mode) and not getattr(leaf,"st_file_attributes",0)&FILE_ATTRIBUTE_REPARSE_POINT:
+                    directory=os.path.dirname(entry.path)
+                    if directory not in parents:parents[directory]=Path(directory).resolve()
+                    stat,resolved=leaf,parents[directory]/entry.name
+            except OSError:pass
+        if resolved is None:
+            try:stat=path.stat()
+            except OSError:continue
+            resolved=path.resolve()
+        rows.append(dict(id=str(resolved),source=path.relative_to(root).as_posix(),name=path.name,kind="DAT",status="saved",saved=True,
             modified=stat.st_mtime,size=stat.st_size,processedAt="",background=False,detail="Saved processed DRR matrix"))
     return rows
+
+
+# Relative, already normalized names: no drive, no empty, "." or ".." segment.
+_PORTABLE_NAME=re.compile(r"(?!\.{1,2}(?:/|$))[^/\\:]+(?:/(?!\.{1,2}(?:/|$))[^/\\:]+)*")
 
 
 def _drr_catalog_rows(root,sources,saved=()):
     from core.drr_sources import group_drr_sources
     from ui_qt.quick.catalog_summary import source_catalog_detail,group_catalog_detail
-    paths={source.source:str(root/source.source) for source in sources}
+    # Portable names below the root need no path arithmetic for each file.
+    import os
+    base=str(root);plain=os.sep=="\\" and not base.endswith(os.sep)
+    paths={source.source:(base+os.sep+source.source.replace("/",os.sep)
+                          if plain and _PORTABLE_NAME.fullmatch(source.source) else str(root/source.source))
+           for source in sources}
     rows=[]
     for source in sources:
         rows.append(dict(id=paths[source.source],source=source.source,name=source.filename,
@@ -310,7 +328,7 @@ def _compare_catalog_rows(root,files,options,cancellation=None):
 
 def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellation=None,force=False,_uncached=False,
                  publish_cached=None,publish_inventory=None,compare_options=None,parallel_inspection=True,
-                 preview_history=True):
+                 preview_history=True,defer_write=None):
     from core.load_cancellation import load_scope
     root=Path(folder).resolve()
     with load_scope(cancellation):
@@ -343,35 +361,67 @@ def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellatio
                     modified=stat.st_mtime,size=stat.st_size,processedAt=status.get(source,""),background=kind=="REF",
                     detail=("REF raw preview · no background subtraction" if kind=="REF" else "History unknown · legacy metadata matches multiple files" if state=="unknown" else "")))
             return dict(files=sorted(rows,key=lambda row:(-row["modified"],row["source"].casefold())),groups=[],sources=())
-        from core.drr_sources import DrrSourceCache
-        from core.drr_catalog import load_drr_catalog
-        from core.source_catalog_cache import SourceCatalogCache
-        cache_root=Path(cache_path).parent/"inventory" if cache_path is not None else None
-        saved_cache=SourceCatalogCache(str(root),"quick-DRR-saved-v1",cache_root=cache_root,inventory_provider=lambda:_saved_drr_inventory(root))
-        saved=saved_cache.refresh(lambda:_saved_drr_rows(root,cancellation),force=force)
-        prepared_sources=prepared_rows=None
-        def prepare(sources):
-            nonlocal prepared_sources,prepared_rows
-            if sources is not prepared_sources:
-                prepared_sources,prepared_rows=sources,_drr_catalog_rows(root,sources,saved)
-            return prepared_rows
-        if saved and publish_cached is not None:publish_cached(prepare(()))
-        cache=DrrSourceCache(cache_path,load_on_init=False)
-        sources=load_drr_catalog(root,cache,force=force,include_all=include_all,parallel_inspection=parallel_inspection,cache_root=cache_root,
-            # A caller already showing this folder's list needs no second copy
-            # of it; a stale snapshot is then rejected without being decoded.
-            publish_cached=(lambda sources:publish_cached(prepare(sources))) if publish_cached is not None and preview_history else None,
-            publish_inventory=(lambda sources:publish_inventory(prepare(sources))) if publish_inventory is not None else None)
-        if cancellation:cancellation.check()
-        result=prepare(sources)
-        # Saved exports can change while a cold raw inspection is still busy.
-        # Revalidate their small inventory before certifying the final catalog.
-        current_saved=saved_cache.refresh(lambda:_saved_drr_rows(root,cancellation))
-        if cancellation:cancellation.check()
-        if current_saved!=saved:
-            result={**result,"files":sorted([row for row in result["files"] if not row["saved"]]+current_saved,
-                key=lambda row:(-row["modified"],row["source"].casefold()))}
-        return result
+        from core.drr_inventory import shared_metadata_listings
+        with shared_metadata_listings():
+            return _scan_drr_catalog(root,include_all,cache_path,cancellation,force,publish_cached,publish_inventory,
+                parallel_inspection,preview_history,defer_write)
+
+
+def _scan_drr_catalog(root,include_all,cache_path,cancellation,force,publish_cached,publish_inventory,
+                      parallel_inspection,preview_history,defer_write):
+    from core.drr_sources import DrrSourceCache
+    from core.drr_catalog import load_drr_catalog
+    from core.drr_inventory import fresh_metadata_listings
+    from core.source_catalog_cache import SourceCatalogCache
+    cache_root=Path(cache_path).parent/"inventory" if cache_path is not None else None
+    saved_seen=[]
+    def saved_inventory():
+        # Only the first look may share the listing taken as this check began.
+        if saved_seen:fresh_metadata_listings()
+        saved_seen.append(_saved_drr_inventory(root))
+        return saved_seen[-1]
+    saved_cache=SourceCatalogCache(str(root),"quick-DRR-saved-v1",cache_root=cache_root,inventory_provider=saved_inventory)
+    def saved_rows():
+        if cache_root is None:return _saved_drr_rows(root,cancellation)
+        from core.drr_processed_groups import load_group_verdicts,store_group_verdicts
+        # Which results are plain DR/R matrices is read from each file once.
+        load_group_verdicts(cache_root)
+        rows=_saved_drr_rows(root,cancellation)
+        if defer_write is None:store_group_verdicts(cache_root)
+        else:defer_write(lambda:store_group_verdicts(cache_root))
+        return rows
+    saved=saved_cache.refresh(saved_rows,force=force,defer_write=defer_write)
+    prepared_sources=prepared_rows=None
+    def prepare(sources):
+        nonlocal prepared_sources,prepared_rows
+        if sources is not prepared_sources:
+            prepared_sources,prepared_rows=sources,_drr_catalog_rows(root,sources,saved)
+        return prepared_rows
+    if saved and publish_cached is not None:publish_cached(prepare(()))
+    cache=DrrSourceCache(cache_path,load_on_init=False)
+    sources=load_drr_catalog(root,cache,force=force,include_all=include_all,parallel_inspection=parallel_inspection,cache_root=cache_root,
+        # A caller already showing this folder's list needs no second copy
+        # of it; a stale snapshot is then rejected without being decoded.
+        publish_cached=(lambda sources:publish_cached(prepare(sources))) if publish_cached is not None and preview_history else None,
+        publish_inventory=(lambda sources:publish_inventory(prepare(sources))) if publish_inventory is not None else None,
+        defer_write=defer_write)
+    if cancellation:cancellation.check()
+    result=prepare(sources)
+    # Saved exports can change while a cold raw inspection is still busy.
+    # Revalidate their small inventory before certifying the final catalog.
+    # The rows above stand if their inventory held while they were read
+    # and still holds; only then is reading the snapshot back unnecessary.
+    checked=list(saved_seen)
+    fresh_metadata_listings()
+    if checked and all(rows==checked[0] for rows in checked[1:]) and _saved_drr_inventory(root)==checked[0]:
+        current_saved=saved
+    else:
+        current_saved=saved_cache.refresh(saved_rows,defer_write=defer_write)
+    if cancellation:cancellation.check()
+    if current_saved!=saved:
+        result={**result,"files":sorted([row for row in result["files"] if not row["saved"]]+current_saved,
+            key=lambda row:(-row["modified"],row["source"].casefold()))}
+    return result
 
 
 class SourceCatalogBridge(QObject):
@@ -698,6 +748,8 @@ class SourceCatalogBridge(QObject):
         def run():
             start=perf_counter()
             inventory=None
+            # Snapshots certified by this check are saved once its list is shown.
+            pending=[]
             try:
                 from core.load_cancellation import load_scope,check_load_checkpoint
                 preview=lambda value:self._previewed.emit(generation,value) if not self._closed and generation==self._generation else None
@@ -725,13 +777,14 @@ class SourceCatalogBridge(QObject):
                 # The first DRR list already includes browsable groups. Avoid a
                 # second preview that opens every header before full inspection.
                 inventory_preview = None if workflow == "drr" and initial else preview
+                if workflow=="drr":inputs=dict(inputs,defer_write=pending.append)
                 result=self._scan_catalog(folder,workflow,include_all=include_all,cache_path=cache,cancellation=cancellation,force=bool(force),
                     publish_cached=preview,publish_inventory=inventory_preview,**extra,**inputs)
                 cancellation.checkpoint()
                 snapshot=self._display_snapshot(result)
                 # Remember which files the list describes; a later session
                 # may show it at once if the same files are still there.
-                if snapshot is not None:display_cache.store(inventory if trust_scope else [],snapshot)
+                if snapshot is not None:pending.append(lambda:display_cache.store(inventory if trust_scope else [],snapshot))
                 # Collect parent directories once on the worker. A warm reopen
                 # only needs to check those directories, not every source.
                 directories = {dirname(row["id"]) for row in result["files"]}
@@ -741,6 +794,10 @@ class SourceCatalogBridge(QObject):
             except Exception as failure:result,error=None,"" if cancellation.cancelled else str(failure)
             if not self._closed and generation==self._generation:
                 self._completed.emit(generation,result,error,(perf_counter()-start)*1000,inventory)
+            for save in pending:
+                # A failed save only means the next session inspects again.
+                try:save()
+                except Exception:pass
         self._future=self._executor.submit(run)
 
     @Slot(int,object)

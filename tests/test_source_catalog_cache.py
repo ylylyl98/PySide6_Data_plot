@@ -65,6 +65,54 @@ class SourceCatalogCacheTests(unittest.TestCase):
         self.assertEqual(restored, items)
         self.assertIs(restored[0].spectral_grid, restored[-1].spectral_grid)
 
+    def test_repeated_gate_grids_are_stored_once_with_exact_values(self):
+        from dataclasses import replace
+        from core.source_catalog_cache import _DRR_SNAPSHOTS
+        grid = tuple((float(i) / 7, -0.) for i in range(100))
+        source = DrrSource('a', 'a.csv', 'g', '', 1., False, gate_grid=grid)
+        # Equal numbers with other bits, and a grid of one file, stay apart.
+        items = [replace(source, source=str(i), gate_grid=tuple(grid)) for i in range(30)]
+        items.append(replace(source, source='zero', gate_grid=tuple((x, 0.) for x, _ in grid)))
+        self.cache().refresh(lambda: items)
+        record = json.loads(self.cache().path.read_text())
+        self.assertEqual((record['schema'], len(record['shared'])), (3, 1))
+        self.assertLess(self.cache().path.stat().st_size, 40000)
+        _DRR_SNAPSHOTS.clear()
+        restored = self.cache().read()
+        self.assertEqual([repr(item) for item in restored], [repr(item) for item in items])
+        self.assertIs(restored[0].gate_grid, restored[29].gate_grid)
+
+    def test_snapshot_with_repeated_grids_from_an_earlier_release_is_shared_on_read(self):
+        from dataclasses import replace
+        from core.source_catalog_cache import _DRR_SNAPSHOTS, _encode
+        source = DrrSource('a', 'a.csv', 'g', '', 1., False, gate_grid=((1., 2.), (3., 4.)))
+        items = [replace(source, source=str(i)) for i in range(3)]
+        cache = self.cache()
+        cache.cache_root.mkdir()
+        cache.path.write_text(json.dumps(dict(schema=2, folder=cache._identity, namespace=cache.namespace,
+                                              inventory=[], payload=_encode(items), grids=[])))
+        restored = cache.read()
+        self.assertEqual(restored, items)
+        self.assertIs(restored[0].gate_grid, restored[2].gate_grid)
+        self.assertEqual(json.loads(cache.path.read_text())['schema'], 3)
+        _DRR_SNAPSHOTS.clear()
+        self.assertEqual(cache.read(), items)
+
+    def test_deferred_write_certifies_the_snapshot_when_the_caller_runs_it(self):
+        (self.folder / 'a.csv').write_text('data')
+        jobs = []
+        self.assertEqual(self.cache().refresh(lambda: ['new'], defer_write=jobs.append), ['new'])
+        self.assertIsNone(self.cache().read())
+        for job in jobs:
+            job()
+        self.assertEqual(self.cache().refresh(lambda: self.fail('unnecessary rebuild')), ['new'])
+
+    def test_snapshot_written_here_is_read_back_without_decoding(self):
+        source = DrrSource('a', 'a.csv', 'g', '', 1., False)
+        self.cache().refresh(lambda: [source])
+        with patch('core.source_catalog_cache.json.loads', side_effect=AssertionError('decoded own write')):
+            self.assertEqual(self.cache().read(), [source])
+
     def test_drr_memory_snapshot_does_not_hide_external_cache_replacement(self):
         source = DrrSource('a', 'a.csv', 'g', '', 1., False)
         self.cache().refresh(lambda: [source])

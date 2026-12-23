@@ -5,8 +5,10 @@ the recursive inventory before reusing a snapshot, and builds only on changes.
 """
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass
+from array import array
+from dataclasses import fields, is_dataclass, replace
 from functools import lru_cache
+from itertools import chain
 import hashlib
 import json
 import os
@@ -46,34 +48,101 @@ def _record_type(tag):
     return None
 
 
-def _encode(value, grids=None, grid_ids=None):
+_PLAIN = frozenset({str, bool, int, float, type(None)})
+_FLOATS = frozenset({float})
+_SEQUENCES = {'tuple': tuple, 'list': list, 'set': set}
+
+
+def _exact_grid_key(grid):
+    """Name a gate grid by its bits: 0.0 and -0.0 or 1 and 1.0 stay distinct."""
+    if type(grid) is not tuple or set(map(type, grid)) != {tuple}:
+        return None
+    if not _FLOATS.issuperset(map(type, chain.from_iterable(grid))):
+        return None
+    widths = set(map(len, grid))
+    if len(widths) == 1:
+        # The usual rectangular trace needs one pass over its numbers.
+        return b'u%d,%d;' % (len(grid), widths.pop()) + array('d', chain.from_iterable(grid)).tobytes()
+    parts = [b'r']
+    for row in grid:
+        parts.append(len(row).to_bytes(4, 'little'))
+        parts.append(array('d', row).tobytes())
+    return b''.join(parts)
+
+
+class _SharedGateGrids:
+    """Store a gate grid once when several sources of a snapshot repeat it.
+
+    Repeats of one acquisition share their gate trace, and the traces are most
+    of a DRR snapshot. A grid used by a single source stays in its record.
+    """
+
+    def __init__(self, payload):
+        self.values = []
+        self._keys = {}
+        self._index = {}
+        counts = {}
+        if isinstance(payload, list):
+            for item in payload:
+                if type(item).__name__ != 'DrrSource' or not is_dataclass(item):
+                    continue
+                grid = item.gate_grid
+                if not grid:
+                    continue
+                # The payload keeps every grid alive, so ids cannot repeat here.
+                if id(grid) in self._keys:
+                    key = self._keys[id(grid)]
+                else:
+                    key = self._keys[id(grid)] = _exact_grid_key(grid)
+                if key is not None:
+                    counts[key] = counts.get(key, 0) + 1
+        self._repeated = {key for key, count in counts.items() if count > 1}
+
+    def index(self, grid):
+        key = self._keys.get(id(grid))
+        if key is None or key not in self._repeated:
+            return None
+        found = self._index.get(key)
+        if found is None:
+            found = self._index[key] = len(self.values)
+            self.values.append(_encode(grid))
+        return found
+
+
+def _encode(value, grids=None, grid_ids=None, shared=None):
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     if is_dataclass(value) and type(value) is _record_type(type(value).__name__):
         encoded = {}
+        source = type(value).__name__ == 'DrrSource'
         for field in fields(value):
             item = getattr(value, field.name)
-            if type(value).__name__ == 'DrrSource' and field.name == 'spectral_grid' and item and grids is not None:
+            if source and field.name == 'spectral_grid' and item and grids is not None:
                 if item not in grid_ids:
                     grid_ids[item] = len(grids)
                     grids.append(_encode(item))
                 encoded[field.name] = {'type': 'grid', 'value': grid_ids[item]}
-            else:
-                encoded[field.name] = _encode(item, grids, grid_ids)
+                continue
+            if source and field.name == 'gate_grid' and item and shared is not None:
+                index = shared.index(item)
+                if index is not None:
+                    encoded[field.name] = {'type': 'shared', 'value': index}
+                    continue
+            encoded[field.name] = _encode(item, grids, grid_ids, shared)
         return {'type': type(value).__name__, 'value': encoded}
     if isinstance(value, dict):
-        return {'type': 'dict', 'value': [[_encode(k, grids, grid_ids), _encode(v, grids, grid_ids)] for k, v in value.items()]}
+        return {'type': 'dict', 'value': [[_encode(k, grids, grid_ids, shared), _encode(v, grids, grid_ids, shared)]
+                                          for k, v in value.items()]}
     for cls, tag in ((tuple, 'tuple'), (list, 'list'), (set, 'set')):
         if isinstance(value, cls):
-            return {'type': tag, 'value': [_encode(item, grids, grid_ids) for item in value]}
+            # Rows of plain numbers or names encode to themselves.
+            if _PLAIN.issuperset(map(type, value)):
+                return {'type': tag, 'value': list(value)}
+            return {'type': tag, 'value': [_encode(item, grids, grid_ids, shared) for item in value]}
     raise TypeError(f'Unsupported catalog value: {type(value).__name__}')
 
 
-_PLAIN = frozenset({str, bool, int, float, type(None)})
-_SEQUENCES = {'tuple': tuple, 'list': list, 'set': set}
-
-
-def _decode(value, grids=()):
+def _decode(value, grids=(), shared=()):
     if value is None or isinstance(value, (str, bool, int, float)):
         return value
     if not isinstance(value, dict) or set(value) != {'type', 'value'}:
@@ -83,21 +152,61 @@ def _decode(value, grids=()):
         if type(payload) is not int or not 0 <= payload < len(grids):
             raise ValueError('Invalid grid reference')
         return grids[payload]
+    if tag == 'shared':
+        if type(payload) is not int or not 0 <= payload < len(shared):
+            raise ValueError('Invalid shared value reference')
+        return shared[payload]
     if tag == 'dict' and isinstance(payload, list):
-        return {_decode(k, grids): _decode(v, grids) for k, v in payload}
+        return {_decode(k, grids, shared): _decode(v, grids, shared) for k, v in payload}
     if tag in _SEQUENCES and isinstance(payload, list):
         # Numeric grids are most of a snapshot; plain items decode to themselves.
         if _PLAIN.issuperset(map(type, payload)):
             return _SEQUENCES[tag](payload)
-        return _SEQUENCES[tag](_decode(v, grids) for v in payload)
+        return _SEQUENCES[tag](_decode(v, grids, shared) for v in payload)
     cls = _record_type(tag)
     if cls is not None and isinstance(payload, dict):
-        return cls(**{k: _decode(v, grids) for k, v in payload.items()})
+        return cls(**{k: _decode(v, grids, shared) for k, v in payload.items()})
     raise ValueError('Unsupported catalog type')
+
+
+def _drr_snapshot(payload) -> bool:
+    """Whether a payload is a DRR source list worth keeping decoded."""
+    if not isinstance(payload, list) or len(payload) > 10000:
+        return False
+    if not payload:
+        return True
+    # Plain catalogs (for example Slides dictionaries) do not need
+    # the numerical stack just to rule out a DRR memory snapshot.
+    if not is_dataclass(payload[0]):
+        return False
+    from core.drr_sources import DrrSource
+    return all(isinstance(item, DrrSource) for item in payload)
+
+
+def _share_gate_grids(sources: list) -> tuple[list, bool]:
+    """Give sources with bit-identical gate grids one tuple for them all.
+
+    Also tell whether any grid was repeated at all.
+    """
+    pool = {}
+    shared = []
+    repeated = False
+    for source in sources:
+        grid = source.gate_grid
+        key = _exact_grid_key(grid) if grid else None
+        if key is not None:
+            known = pool.setdefault(key, grid)
+            if known is not grid:
+                repeated = True
+                source = replace(source, gate_grid=known)
+        shared.append(source)
+    return shared, repeated
 
 
 class SourceCatalogCache:
     SCHEMA_VERSION = 2
+    # Written only when a snapshot shares gate grids between its sources.
+    SHARED_SCHEMA_VERSION = 3
     EXTENSIONS = frozenset({'.csv', '.dat', '.xlsx', '.xls', '.json', '.png',
                             '.jpg', '.jpeg', '.tif', '.tiff', '.bmp', '.tsv', '.txt'})
     IMAGE_EXTENSIONS = frozenset({'.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'})
@@ -169,7 +278,8 @@ class SourceCatalogCache:
                 if expected is not None and stale is not None and stale[0] == signature and stale[1] != expected:
                     return None
             record = json.loads(self.path.read_text(encoding='utf-8'))
-            if (record['schema'] not in (1, self.SCHEMA_VERSION) or record['folder'] != self._identity
+            if (record['schema'] not in (1, self.SCHEMA_VERSION, self.SHARED_SCHEMA_VERSION)
+                    or record['folder'] != self._identity
                     or record['namespace'] != self.namespace or not isinstance(record['inventory'], list)):
                 return None
             if expected is not None and record['inventory'] != expected:
@@ -182,30 +292,37 @@ class SourceCatalogCache:
             grids = tuple(_decode(grid) for grid in record.get('grids', ()))
             if any(not isinstance(grid, tuple) or any(type(v) not in (int, float) for v in grid) for grid in grids):
                 return None
-            payload = _decode(record['payload'], grids)
+            stored = record.get('shared', [])
+            if not isinstance(stored, list):
+                return None
+            payload = _decode(record['payload'], grids, tuple(_decode(value) for value in stored))
             if _signature(self.path) != signature:
                 return None
             # Upgrade old snapshots once; every later process reads shared grids.
             if record['schema'] == 1:
                 self._write(record['inventory'], payload)
                 return record['inventory'], payload
-            cache_snapshot = isinstance(payload, list) and len(payload) <= 10000
-            if cache_snapshot and payload:
-                # Plain catalogs (for example Slides dictionaries) do not need
-                # the numerical stack just to rule out a DRR memory snapshot.
-                cache_snapshot = is_dataclass(payload[0])
-                if cache_snapshot:
-                    from core.drr_sources import DrrSource
-                    cache_snapshot = all(isinstance(item, DrrSource) for item in payload)
-            if cache_snapshot:
-                with _SNAPSHOT_LOCK:
-                    _DRR_SNAPSHOTS[key] = (signature, [row[:] for row in record['inventory']], tuple(payload))
-                    _DRR_SNAPSHOTS.move_to_end(key)
-                    while len(_DRR_SNAPSHOTS) > 4:
-                        _DRR_SNAPSHOTS.popitem(last=False)
+            if not stored and _drr_snapshot(payload):
+                # A snapshot of an earlier release repeats each gate grid in
+                # every source; store it once more with the grids shared.
+                payload, repeated = _share_gate_grids(payload)
+                if repeated:
+                    self._write(record['inventory'], payload)
+                    return record['inventory'], payload
+            self._remember(signature, record['inventory'], payload)
             return record['inventory'], payload
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             return None
+
+    def _remember(self, signature, inventory, payload):
+        """Keep a DRR snapshot decoded for the next read of this very file."""
+        if _drr_snapshot(payload):
+            key = (self.path, self._identity, self.namespace)
+            with _SNAPSHOT_LOCK:
+                _DRR_SNAPSHOTS[key] = (signature, [row[:] for row in inventory], tuple(payload))
+                _DRR_SNAPSHOTS.move_to_end(key)
+                while len(_DRR_SNAPSHOTS) > 4:
+                    _DRR_SNAPSHOTS.popitem(last=False)
 
     def read_with_inventory(self) -> tuple[list, Any] | None:
         """Return the stored inventory and snapshot without scanning the folder."""
@@ -222,7 +339,13 @@ class SourceCatalogCache:
 
     def refresh(self, builder: Callable[[], Any], *, force: bool = False,
                 publish_cached: Callable[[Any], None] | None = None,
-                accept_cached: Callable[[Any], bool] | None = None) -> Any:
+                accept_cached: Callable[[Any], bool] | None = None,
+                defer_write: Callable[[Callable[[], None]], None] | None = None) -> Any:
+        """Return the certified snapshot, building it if the inventory changed.
+
+        ``defer_write`` receives the job that persists a new snapshot, for a
+        caller that shows the result first and saves it afterwards.
+        """
         # One decoded record supplies both immediate preview and validation.
         # Without a preview, the inventory decides whether the snapshot is read.
         deferred = publish_cached is None and accept_cached is None and not force
@@ -243,7 +366,12 @@ class SourceCatalogCache:
         try:
             # Do not certify a catalog built across a concurrent acquisition.
             if self.inventory() == before:
-                self._write(before, payload)
+                if defer_write is None:
+                    self._write(before, payload)
+                else:
+                    # The job keeps its own list; the caller may reorder its copy.
+                    certified = list(payload) if type(payload) is list else payload
+                    defer_write(lambda: self._write(before, certified))
         except OSError:
             pass
         return payload
@@ -252,9 +380,14 @@ class SourceCatalogCache:
         temporary = None
         try:
             grids = []
+            shared = _SharedGateGrids(payload)
             record = {'schema': self.SCHEMA_VERSION, 'folder': self._identity,
-                      'namespace': self.namespace, 'inventory': inventory, 'payload': _encode(payload, grids, {}),
-                      'grids': grids}
+                      'namespace': self.namespace, 'inventory': inventory,
+                      'payload': _encode(payload, grids, {}, shared), 'grids': grids}
+            if shared.values:
+                # Earlier releases reject this version and rebuild their own.
+                record['schema'] = self.SHARED_SCHEMA_VERSION
+                record['shared'] = shared.values
             self.cache_root.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.cache_root,
                                              suffix='.tmp', delete=False) as handle:
@@ -267,6 +400,8 @@ class SourceCatalogCache:
                 else:
                     handle.write(serialized)
             os.replace(temporary, self.path)
+            # The next check in this process reads what it has just written.
+            self._remember(_signature(self.path), inventory, payload)
         except (OSError, TypeError, ValueError, RecursionError):
             pass
         finally:

@@ -26,6 +26,7 @@ import numpy as np
 
 from core.drr_inventory import SUPPORTED_DRR_SUFFIXES, drr_source_paths, is_background_name, measurement_group_key
 from core.load_cancellation import check_load_cancelled, check_load_checkpoint
+from core.source_catalog_cache import _exact_grid_key
 from core.resolved_paths import resolve_path
 from core.spectral_header import parse_spectral_column_name
 from core.drr_background_regions import DrrBackgroundRegion, normalize_regions
@@ -244,6 +245,7 @@ class DrrSourceCache:
                 return
             grids = ()
             legacy_axes = set()
+            gate_grids: dict[bytes, tuple] = {}
             if payload["schema_version"] == self.SCHEMA_VERSION:
                 raw_grids = payload.get("spectral_grids", ())
                 if isinstance(raw_grids, list):
@@ -273,6 +275,11 @@ class DrrSourceCache:
                             if key != "spectral_grid"}
                 restored["spectral_grid"] = axis
                 if self._valid_metadata(restored):
+                    # Repeats of an acquisition share their gate trace; one
+                    # tuple for all lets later steps recognize it at a glance.
+                    gate_key = _exact_grid_key(restored["gate_grid"]) if restored["gate_grid"] else None
+                    if gate_key is not None:
+                        restored["gate_grid"] = gate_grids.setdefault(gate_key, restored["gate_grid"])
                     loaded_entries[identity] = (modified_ns, size_bytes, restored)
                     if payload["schema_version"] == 1 and not upgrade:
                         if self._poolable_spectral_axis(axis):
@@ -595,6 +602,13 @@ def portable_source_name(root: str | Path, source: str | Path) -> str:
 
 
 def _portable_resolved_source_name(root: Path, path: Path) -> str:
+    text, base = str(path), str(root)
+    size = len(base)
+    # A path spelled below the root is the usual case; cut the name directly.
+    if (len(text) > size + 1 and text[size] == os.sep and not base.endswith(os.sep)
+            and os.path.normcase(text[:size]) == os.path.normcase(base)):
+        name = text[size + 1:]
+        return name if os.sep == "/" else name.replace(os.sep, "/")
     try:
         return path.relative_to(root).as_posix()
     except ValueError:
@@ -802,22 +816,31 @@ _HISTORY_RECORD_TYPES = {cls.__name__: cls for cls in (DrrSavedRecipe, DrrMeasur
 _HISTORY_PLAIN = (str, bool, int, float)
 
 
+_HISTORY_SAVE_LATER: ContextVar = ContextVar('drr_history_save_later', default=None)
+
+
 @contextmanager
-def drr_history_store(directory: str | Path | None):
+def drr_history_store(directory: str | Path | None, *, defer_write=None):
     """Keep parsed saved-result history in ``directory`` between app sessions.
 
     A stored result is used under exactly the conditions that keep the
     in-memory one: every metadata file and every source it names must still
-    have the recorded file signature.
+    have the recorded file signature. ``defer_write`` receives the jobs that
+    save it, for a caller that shows its result first.
     """
     directory = Path(directory) if directory is not None else None
     token = _HISTORY_STORE.set(directory)
+    later = _HISTORY_SAVE_LATER.set(defer_write)
     known = _load_grid_digests(directory)
     try:
         yield
     finally:
         _HISTORY_STORE.reset(token)
-        _store_grid_digests(directory, known)
+        _HISTORY_SAVE_LATER.reset(later)
+        if defer_write is None:
+            _store_grid_digests(directory, known)
+        else:
+            defer_write(lambda: _store_grid_digests(directory, known))
 
 
 def _history_encode(value):
@@ -844,70 +867,141 @@ def _history_decode(value):
     raise ValueError("Invalid history value")
 
 
-def _history_store_file(root: Path, strict: bool) -> Path | None:
+def _history_store_file(root: Path) -> Path | None:
     directory = _HISTORY_STORE.get()
     if directory is None:
         return None
-    identity = f"drr-history-v1\0{os.path.normcase(str(root))}\0{int(strict)}"
+    identity = f"drr-history-v2\0{os.path.normcase(str(root))}"
     return directory / (hashlib.sha256(identity.encode("utf-8")).hexdigest() + ".json")
 
 
-def _history_stamps(rows) -> tuple:
-    result = []
-    for path, stamp in rows:
-        if type(path) is not str or not (stamp is None or (
-                type(stamp) is list and len(stamp) == 4 and all(type(item) is int for item in stamp))):
-            raise ValueError("Invalid history dependency")
-        result.append((Path(path), None if stamp is None else tuple(stamp)))
-    return tuple(result)
-
-
-def _load_stored_history(root: Path, strict: bool):
-    target = _history_store_file(root, strict)
-    if target is None:
+def _history_stamp(stamp, *, optional: bool = False):
+    if stamp is None and optional:
         return None
+    if type(stamp) is not list or len(stamp) != 4 or any(type(item) is not int for item in stamp):
+        raise ValueError("Invalid history stamp")
+    return tuple(stamp)
+
+
+_HISTORY_JSON = dict(ensure_ascii=False, separators=(",", ":"))
+# Text of each stored sidecar entry, and the entries last written per store,
+# so one saved result rewrites the store without encoding the others again.
+_HISTORY_ENTRY_TEXT: dict = {}
+_HISTORY_WRITTEN: dict = {}
+_HISTORY_SEEDED: set = set()
+
+
+def _history_entry_text(path: Path, entry) -> str | None:
+    """Serialize one sidecar's parse, or None if it would not read back equal."""
+    stamp, dependencies, roles, records, accepted = entry
     try:
-        record = json.loads(target.read_text(encoding="utf-8"))
-        if (type(record) is not dict or record.get("schema") != 1 or record.get("strict") is not strict
-                or record.get("root") != os.path.normcase(str(root))):
+        encoded = [_history_encode(item) for item in records]
+        if tuple(_history_decode(item) for item in encoded) != records:
             return None
-        roles = {}
-        for identity, values in record["roles"].items():
-            if type(values) is not list or any(type(item) is not str for item in values):
-                return None
-            roles[identity] = set(values)
-        records = tuple(_history_decode(item) for item in record["records"])
-        if any(type(item) is not DrrSavedRecipe for item in records):
-            return None
-        return _history_stamps(record["files"]), _history_stamps(record["dependencies"]), roles, records
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return json.dumps({
+            "p": str(path), "s": list(stamp), "o": accepted,
+            "d": [[str(source), str(value[0]), None if value[1] is None else list(value[1])]
+                  for source, value in dependencies.items()],
+            "r": {identity: sorted(values) for identity, values in roles.items()},
+            "c": encoded}, **_HISTORY_JSON)
+    except (TypeError, ValueError, RecursionError):
         return None
 
 
-def _store_history(root: Path, strict: bool, signature, dependencies, roles, records) -> None:
-    target = _history_store_file(root, strict)
+def _stored_history_entry(item):
+    if type(item) is not dict or type(item["p"]) is not str or item["o"] not in (0, 1, 2) or type(item["o"]) is not int:
+        raise ValueError("Invalid history entry")
+    dependencies = {}
+    for source, resolved, stamp in item["d"]:
+        if type(source) is not str or type(resolved) is not str:
+            raise ValueError("Invalid history dependency")
+        dependencies[Path(source)] = (Path(resolved), _history_stamp(stamp, optional=True))
+    roles = {}
+    for identity, values in item["r"].items():
+        if type(values) is not list or any(type(value) is not str for value in values):
+            raise ValueError("Invalid history roles")
+        roles[identity] = set(values)
+    records = tuple(_history_decode(value) for value in item["c"])
+    if any(type(record) is not DrrSavedRecipe for record in records):
+        raise ValueError("Invalid history record")
+    return Path(item["p"]), (_history_stamp(item["s"]), dependencies, roles, records, item["o"])
+
+
+def _seed_stored_history(root: Path) -> None:
+    """After a restart, offer each sidecar's last parse to the usual checks.
+
+    A stored parse is used under exactly the conditions that keep the
+    in-memory one: its sidecar and every source it names must still have the
+    recorded file signatures. Other sidecars are simply parsed again.
+    """
+    target = _history_store_file(root)
     if target is None:
         return
+    with _DRR_HISTORY_LOCK:
+        if (target, root) in _HISTORY_SEEDED:
+            return
+        _HISTORY_SEEDED.add((target, root))
+    try:
+        record = json.loads(target.read_text(encoding="utf-8"))
+        if (type(record) is not dict or record.get("schema") != 2
+                or record.get("root") != os.path.normcase(str(root)) or type(record.get("files")) is not list):
+            return
+    except (OSError, ValueError, TypeError, RecursionError):
+        return
+    for item in record["files"]:
+        try:
+            path, entry = _stored_history_entry(item)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            continue
+        with _DRR_HISTORY_LOCK:
+            # Never replace what this process has already parsed itself.
+            _DRR_METADATA_FILES.setdefault((root, path), entry)
+    with _DRR_HISTORY_LOCK:
+        while len(_DRR_METADATA_FILES) > _METADATA_FILE_LIMIT:
+            _DRR_METADATA_FILES.popitem(last=False)
+
+
+def _store_history(root: Path, files: Sequence[Path]) -> None:
+    target = _history_store_file(root)
+    if target is None:
+        return
+    later = _HISTORY_SAVE_LATER.get()
+    if later is not None:
+        later(lambda: _write_history(root, files, target))
+    else:
+        _write_history(root, files, target)
+
+
+def _write_history(root: Path, files: Sequence[Path], target: Path) -> None:
+    parts = []
+    with _DRR_HISTORY_LOCK:
+        if len(_HISTORY_ENTRY_TEXT) > 4 * _METADATA_FILE_LIMIT:
+            _HISTORY_ENTRY_TEXT.clear()
+        for path in files:
+            key = (root, path)
+            entry = _DRR_METADATA_FILES.get(key)
+            if entry is None:
+                continue
+            known = _HISTORY_ENTRY_TEXT.get(key)
+            if known is None or known[0] is not entry:
+                known = _HISTORY_ENTRY_TEXT[key] = (entry, _history_entry_text(path, entry))
+            if known[1] is not None:
+                parts.append(known[1])
+        if _HISTORY_WRITTEN.get(target) == parts:
+            return
     temporary = None
     try:
-        stamps = lambda rows: [[str(path), None if stamp is None else list(stamp)] for path, stamp in rows]
-        encoded = [_history_encode(item) for item in records]
-        # Persist only what reads back as the same records.
-        if tuple(_history_decode(item) for item in encoded) != tuple(records):
-            return
-        record = {"schema": 1, "strict": strict, "root": os.path.normcase(str(root)),
-                  "files": stamps(signature), "dependencies": stamps(dependencies),
-                  "roles": {identity: sorted(values) for identity, values in roles.items()},
-                  "records": encoded}
-        serialized = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-        if _history_stamps(json.loads(serialized)["files"]) != tuple(signature):
-            return
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
                                          suffix=".tmp", delete=False) as handle:
             temporary = Path(handle.name)
-            handle.write(serialized)
+            handle.write('{"schema":2,"root":' + json.dumps(os.path.normcase(str(root)), ensure_ascii=False)
+                         + ',"files":[' + ",".join(parts) + "]}")
         os.replace(temporary, target)
+        with _DRR_HISTORY_LOCK:
+            _HISTORY_WRITTEN[target] = parts
+            while len(_HISTORY_WRITTEN) > 16:
+                _HISTORY_WRITTEN.pop(next(iter(_HISTORY_WRITTEN)))
     except (OSError, ValueError, TypeError, RecursionError):
         pass
     finally:
@@ -926,6 +1020,49 @@ def _history_file_signature(path: Path) -> tuple | None:
         return None
 
 
+_HISTORY_STAT_WORKERS = 8
+_HISTORY_STAT_POOL = None
+
+
+def _history_stat_pool():
+    global _HISTORY_STAT_POOL
+    with _DRR_HISTORY_LOCK:
+        if _HISTORY_STAT_POOL is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _HISTORY_STAT_POOL = ThreadPoolExecutor(_HISTORY_STAT_WORKERS, thread_name_prefix="dptk-history-stat")
+        return _HISTORY_STAT_POOL
+
+
+class _HistoryRead:
+    """File signatures as one history read first observed them.
+
+    Stored parses name the same sources again and again; each is checked
+    against a single observation instead of one filesystem query per mention.
+    Whatever a read parses itself is verified against the live filesystem.
+    """
+
+    def __init__(self):
+        self._stamps: dict[Path, tuple | None] = {}
+        self.uncertain = False
+
+    def observe(self, paths: Iterable[Path]) -> None:
+        """Query many files at once; the system answers several in parallel."""
+        missing = [path for path in dict.fromkeys(paths) if path not in self._stamps]
+        if len(missing) < 256:
+            return
+        chunks = [missing[index::_HISTORY_STAT_WORKERS] for index in range(_HISTORY_STAT_WORKERS)]
+        stamps = _history_stat_pool().map(lambda chunk: [_history_file_signature(path) for path in chunk], chunks)
+        for chunk, values in zip(chunks, stamps):
+            self._stamps.update(zip(chunk, values))
+
+    def signature(self, path: Path) -> tuple | None:
+        try:
+            return self._stamps[path]
+        except KeyError:
+            stamp = self._stamps[path] = _history_file_signature(path)
+            return stamp
+
+
 def _read_drr_metadata(
     root: Path, *, require_drr_operation: bool = False
 ) -> tuple[dict[str, set[str]], list[DrrSavedRecipe]]:
@@ -937,53 +1074,55 @@ def _read_drr_metadata(
     """
     root = Path(root).resolve()
     metadata_root = root / 'Processed Data' / 'DRR'
+    read = _HistoryRead()
     try:
         files = []
         for path in metadata_root.rglob('*.metadata.json'):
             check_load_cancelled()
             files.append(path)
         files = tuple(sorted(files))
-        signature = tuple((path, _history_file_signature(path)) for path in files)
+        read.observe(files)
+        signature = tuple((path, read.signature(path)) for path in files)
     except OSError:
         return {}, []
     key = (root, require_drr_operation)
     with _DRR_HISTORY_LOCK:
         cached = _DRR_HISTORY_CACHE.get(key)
-    stored = cached is None
-    if stored:
-        # After a restart, reuse the last parse under the same conditions.
-        cached = _load_stored_history(root, require_drr_operation)
     if cached is not None:
         previous, dependencies, roles, records = cached
-        if previous == signature and all(
-            _history_file_signature(path) == stamp for path, stamp in dependencies
-        ):
-            if stored:
-                with _DRR_HISTORY_LOCK:
-                    _DRR_HISTORY_CACHE[key] = cached
-                    _DRR_HISTORY_CACHE.move_to_end(key)
-                    while len(_DRR_HISTORY_CACHE) > 8:
-                        _DRR_HISTORY_CACHE.popitem(last=False)
-            return {name: set(values) for name, values in roles.items()}, list(records)
+        if previous == signature:
+            read.observe(path for path, _stamp in dependencies)
+            if all(read.signature(path) == stamp for path, stamp in dependencies):
+                return {name: set(values) for name, values in roles.items()}, list(records)
+    _seed_stored_history(root)
+    with _DRR_HISTORY_LOCK:
+        known = [_DRR_METADATA_FILES.get((root, path)) for path in files]
+    read.observe(path for entry in known if entry is not None for path in entry[1])
     paths: dict[Path, tuple] = {}
     token = _METADATA_PATHS.set(paths)
     try:
-        roles, records = _parse_drr_metadata(root, files, require_drr_operation=require_drr_operation)
+        roles, records = _parse_drr_metadata(root, files, require_drr_operation=require_drr_operation, read=read)
     finally:
         _METADATA_PATHS.reset(token)
-    dependencies = tuple((path, value[1]) for path, value in paths.items())
-    if (all(_history_file_signature(path) == stamp for path, stamp in dependencies)
-            and signature == tuple((path, _history_file_signature(path)) for path in files)):
+    # Reused parses agree with this read's observation, and each new parse was
+    # verified after reading. A change since then gives the next read another
+    # signature, so the result is remembered for exactly these signatures.
+    if not read.uncertain:
+        dependencies = tuple((path, value[1]) for path, value in paths.items())
         with _DRR_HISTORY_LOCK:
             _DRR_HISTORY_CACHE[key] = (signature, dependencies, roles, tuple(records))
             _DRR_HISTORY_CACHE.move_to_end(key)
             while len(_DRR_HISTORY_CACHE) > 8:
                 _DRR_HISTORY_CACHE.popitem(last=False)
-        _store_history(root, require_drr_operation, signature, dependencies, roles, records)
+        _store_history(root, files)
     return {name: set(values) for name, values in roles.items()}, list(records)
 
 
+# (root, sidecar) -> (signature, dependencies, roles, records, accepted)
 _DRR_METADATA_FILES = OrderedDict()
+_METADATA_FILE_LIMIT = 16384
+# How a sidecar's operation admits it: not at all, as legacy, or as DR/R.
+_REJECTED, _LEGACY, _DRR = 0, 1, 2
 
 
 class _HistoryPathScope(dict):
@@ -1008,45 +1147,53 @@ def _history_payload(path: Path, signature: tuple):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
+def _parse_metadata_file(root: Path, path: Path, stamp, shared_paths, read: _HistoryRead):
+    """Parse one sidecar; remember the parse only if nothing moved meanwhile."""
+    try:
+        payload = _history_payload(path, stamp)
+    except (OSError, ValueError, TypeError):
+        return None
+    operation = payload.get('operation', payload.get('workflow')) if isinstance(payload, dict) else False
+    accepted = _DRR if operation == 'DR/R' else _LEGACY if operation is None else _REJECTED
+    dependencies, file_roles, file_records = {}, {}, []
+    if accepted:
+        dependencies = _HistoryPathScope(shared_paths)
+        token = _METADATA_PATHS.set(dependencies)
+        try:
+            file_roles, file_records = _parse_drr_metadata_uncached(root, [path], require_drr_operation=False)
+        finally:
+            _METADATA_PATHS.reset(token)
+    entry = (stamp, dict(dependencies), file_roles, tuple(file_records), accepted)
+    if (_history_file_signature(path) == stamp and all(
+            _history_file_signature(p) == value[1] for p, value in dependencies.items())):
+        with _DRR_HISTORY_LOCK:
+            _DRR_METADATA_FILES[(root, path)] = entry
+            _DRR_METADATA_FILES.move_to_end((root, path))
+            while len(_DRR_METADATA_FILES) > _METADATA_FILE_LIMIT:
+                _DRR_METADATA_FILES.popitem(last=False)
+    else:
+        read.uncertain = True
+    return entry
+
+
 def _parse_drr_metadata(root: Path, metadata_files: Sequence[Path], *,
-                        require_drr_operation: bool = False):
+                        require_drr_operation: bool = False, read: _HistoryRead | None = None):
     roles, records = {}, []
+    read = read if read is not None else _HistoryRead()
     parent_paths = _METADATA_PATHS.get()
     shared_paths = parent_paths if parent_paths is not None else {}
+    required = _DRR if require_drr_operation else _LEGACY
     for path in metadata_files:
         check_load_checkpoint()
-        stamp = _history_file_signature(path)
-        try:
-            payload = _history_payload(path, stamp)
-        except (OSError, ValueError, TypeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        operation = payload.get('operation', payload.get('workflow'))
-        if operation not in (None, 'DR/R') or (require_drr_operation and operation != 'DR/R'):
-            continue
-        key = (root, path)
+        stamp = read.signature(path)
         with _DRR_HISTORY_LOCK:
-            cached = _DRR_METADATA_FILES.get(key)
-        valid = (cached is not None and cached[0] == stamp and all(
-            _history_file_signature(p) == value[1] for p, value in cached[1].items()))
-        if valid:
-            _, dependencies, file_roles, file_records = cached
-        else:
-            dependencies = _HistoryPathScope(shared_paths)
-            token = _METADATA_PATHS.set(dependencies)
-            try:
-                file_roles, file_records = _parse_drr_metadata_uncached(
-                    root, [path], require_drr_operation=False)
-            finally:
-                _METADATA_PATHS.reset(token)
-            if (_history_file_signature(path) == stamp and all(
-                    _history_file_signature(p) == value[1] for p, value in dependencies.items())):
-                with _DRR_HISTORY_LOCK:
-                    _DRR_METADATA_FILES[key] = (stamp, dict(dependencies), file_roles, tuple(file_records))
-                    _DRR_METADATA_FILES.move_to_end(key)
-                    while len(_DRR_METADATA_FILES) > 2048:
-                        _DRR_METADATA_FILES.popitem(last=False)
+            entry = _DRR_METADATA_FILES.get((root, path))
+        if not (entry is not None and entry[0] == stamp and all(
+                read.signature(p) == value[1] for p, value in entry[1].items())):
+            entry = _parse_metadata_file(root, path, stamp, shared_paths, read)
+        if entry is None or entry[4] < required:
+            continue
+        _, dependencies, file_roles, file_records, _ = entry
         if parent_paths is not None:
             # Keep the earliest observation if another record observed the same
             # source before a concurrent move; the caller must reject the scan.
@@ -2385,11 +2532,19 @@ def _assemble_drr_sources(experiment_root: Path, inspected: list[dict], *, inclu
     processed_paths = {
         identity for identity, values in metadata_roles.items() if "measurement" in values
     }
+    identities: dict[object, str] = {}
+
+    def source_identity(name) -> str:
+        # Records name the same few sources many times within this assembly.
+        found = identities.get(name)
+        if found is None:
+            found = identities[name] = str(resolve_source_path(experiment_root, name)).casefold()
+        return found
+
     metadata_links: dict[str, list[DrrSavedRecipe]] = {}
     for record in metadata_records:
         for measurement in record.measurement_files:
-            identity = str(resolve_source_path(experiment_root, measurement)).casefold()
-            metadata_links.setdefault(identity, []).append(record)
+            metadata_links.setdefault(source_identity(measurement), []).append(record)
     csv_sizes = [item["size_bytes"] for item in inspected if item["path"].suffix.lower() == ".csv" and item["size_bytes"] > 0]
     frame_counts = [item["frame_count"] for item in inspected if item["frame_count"] is not None and item["frame_count"] > 0]
     median_size = float(statistics.median(csv_sizes)) if csv_sizes else 0.0
@@ -2450,8 +2605,7 @@ def _assemble_drr_sources(experiment_root: Path, inspected: list[dict], *, inclu
                 member = next(
                     (
                         assignment for assignment in record.member_assignments
-                        if str(resolve_source_path(experiment_root, assignment.measurement_file)).casefold()
-                        == item["identity"]
+                        if source_identity(assignment.measurement_file) == item["identity"]
                     ),
                     None,
                 )
@@ -2503,14 +2657,41 @@ def _same_drr_acquisition_grid(first: DrrSource, second: DrrSource) -> bool:
         label.strip().casefold() for label in second.gate_labels
     ):
         return False
-    for left, right in ((first.gate_grid, second.gate_grid),
-                        (first.spectral_grid, second.spectral_grid)):
-        left_array, right_array = np.asarray(left, float), np.asarray(right, float)
-        if left_array.shape != right_array.shape or not np.allclose(
-            left_array, right_array, rtol=1e-9, atol=1e-10,
-        ):
-            return False
-    return True
+    return (_grids_close(first.gate_grid, second.gate_grid)
+            and _grids_close(first.spectral_grid, second.spectral_grid))
+
+
+_GRID_NUMBERS = frozenset({float, int})
+_GRID_OBJECTS_LOCK = RLock()
+# Results for the very grid objects compared or named before. Catalog
+# snapshots share one tuple between the repeats of an acquisition and keep it
+# from one check to the next, so most grids are answered without their numbers.
+_GRIDS_CLOSE: dict = {}
+_GRID_OBJECT_DIGESTS: dict = {}
+
+
+def _immutable_grid(grid) -> bool:
+    return type(grid) is tuple and all(
+        type(row) in _GRID_NUMBERS
+        or (type(row) is tuple and _GRID_NUMBERS.issuperset(map(type, row)))
+        for row in grid)
+
+
+def _grids_close(left, right) -> bool:
+    key = (id(left), id(right))
+    known = _GRIDS_CLOSE.get(key)
+    # The entry keeps both grids alive, so their ids cannot name other objects.
+    if known is not None and known[0] is left and known[1] is right:
+        return known[2]
+    left_array, right_array = np.asarray(left, float), np.asarray(right, float)
+    close = left_array.shape == right_array.shape and bool(np.allclose(
+        left_array, right_array, rtol=1e-9, atol=1e-10))
+    if _immutable_grid(left) and _immutable_grid(right):
+        with _GRID_OBJECTS_LOCK:
+            if len(_GRIDS_CLOSE) >= 16384:
+                _GRIDS_CLOSE.clear()
+            _GRIDS_CLOSE[key] = (left, right, close)
+    return close
 
 
 _GRID_DIGESTS: OrderedDict = OrderedDict()
@@ -2521,6 +2702,10 @@ _GRID_DIGESTS_LOCK = RLock()
 def _drr_grid_digest(source: DrrSource) -> str:
     labels = tuple(label.strip().casefold() for label in source.gate_labels)
     identity = (labels, source.gate_grid, source.spectral_grid, source.frame_count)
+    objects = (id(source.gate_grid), id(source.spectral_grid), labels, type(source.frame_count), source.frame_count)
+    known = _GRID_OBJECT_DIGESTS.get(objects)
+    if known is not None and known[0] is source.gate_grid and known[1] is source.spectral_grid:
+        return known[2]
     # Formatting a detector axis dominates grouping, and the same grids recur
     # in every file of an acquisition. Equal numbers can print differently
     # (0.0 and -0.0, 1 and 1.0), so reuse a digest only for identical bits.
@@ -2540,18 +2725,25 @@ def _drr_grid_digest(source: DrrSource) -> str:
             key = name.hexdigest()
     except (TypeError, ValueError, OverflowError):
         key = None
+    digest = None
     if key is not None:
         with _GRID_DIGESTS_LOCK:
-            cached = _GRID_DIGESTS.get(key)
-            if cached is not None:
+            digest = _GRID_DIGESTS.get(key)
+            if digest is not None:
                 _GRID_DIGESTS.move_to_end(key)
-                return cached
-    digest = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
+    if digest is None:
+        digest = hashlib.sha256(repr(identity).encode("utf-8")).hexdigest()
+        if key is not None:
+            with _GRID_DIGESTS_LOCK:
+                _GRID_DIGESTS[key] = digest
+                while len(_GRID_DIGESTS) > 8192:
+                    _GRID_DIGESTS.popitem(last=False)
     if key is not None:
-        with _GRID_DIGESTS_LOCK:
-            _GRID_DIGESTS[key] = digest
-            while len(_GRID_DIGESTS) > 8192:
-                _GRID_DIGESTS.popitem(last=False)
+        # Only tuples of exact floats were named above; they cannot change.
+        with _GRID_OBJECTS_LOCK:
+            if len(_GRID_OBJECT_DIGESTS) >= 16384:
+                _GRID_OBJECT_DIGESTS.clear()
+            _GRID_OBJECT_DIGESTS[objects] = (source.gate_grid, source.spectral_grid, digest)
     return digest
 
 
