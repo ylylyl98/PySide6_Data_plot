@@ -17,8 +17,9 @@ def _plain_preview(request, product):
             or product.second_error or product.second is None
             or replace(product.request, background_recipe=None) != request):
         return False
-    if request.background_mode == 'self-last' and not request.backgrounds and request.background_frame == 'last':
-        draft = BackgroundDraft(kind='self', which='last')
+    if request.background_mode in ('self-last', 'self-first') and not request.backgrounds and (
+            request.background_frame == request.background_mode[5:]):
+        draft = BackgroundDraft(kind='self', which=request.background_frame)
     elif request.background_mode == 'external' and len(request.backgrounds) == 1:
         from core.drr_bn_store import is_bn_calibration_source
         from core.drr_composite_background import is_composite_background

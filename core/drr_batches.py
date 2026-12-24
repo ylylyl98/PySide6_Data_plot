@@ -94,7 +94,8 @@ def average_sets(entries):
     """
     proposals = []
     for key, entry in entries.items():
-        if entry.get("complete") and not entry.get("average") and entry.get("matches"):
+        # A group still missing one background is averaged with those it has.
+        if (entry.get("complete") or entry.get("missing")) and not entry.get("average") and entry.get("matches"):
             files = tuple(sorted({*entry["files"], *(n for m in entry["matches"] for n in m["files"])}))
             newest = max(stamp for _, stamp in entry["stamps"])
             proposals.append((len(entry["matches"]), newest, key, files))

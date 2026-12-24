@@ -161,6 +161,6 @@ def order_by_residual(items, levels, preferred=""):
 
 
 def quality(item) -> str:
-    if item.kind == "self":
+    if item.kind.startswith("self"):
         return "temporary"
     return "high_residual" if item.residual is not None and item.residual >= HIGH_RESIDUAL else "ok"

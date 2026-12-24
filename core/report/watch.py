@@ -361,12 +361,14 @@ def watch(config_path: Path, session: str, *, isolated=False) -> int:
 
     if not isinstance(session, str) or not re.fullmatch("[a-f0-9]{32}", session) or not alive():
         return 0
+    from .automatic import Enroller
     from .library import ReportLibrary
 
     library = ReportLibrary(config_path)
     nas = _NasPublisher(library, config_path, alive)
+    enroller = Enroller(library, _background)
     try:
-        return _watch(library, config_path, alive, nas, isolated)
+        return _watch(library, config_path, alive, nas, isolated, enroller)
     finally:
         nas.stopped.set()
 
@@ -409,7 +411,7 @@ def supervise(config_path: Path, session: str) -> int:
     return 0
 
 
-def _watch(library, config_path, alive, nas, isolated):
+def _watch(library, config_path, alive, nas, isolated, enroller):
     bindings = {}
     config_stamp = None
     status_path = config_path.with_name(STATUS_NAME)
@@ -426,9 +428,11 @@ def _watch(library, config_path, alive, nas, isolated):
                 return 0
             stamp = _file_stamp(info)
             if stamp != config_stamp:
-                reports = library.reports()
+                config = library.config()
+                reports = config.get("reports", {})
                 bindings = _bindings(reports, bindings)
                 nas.configure(reports)
+                enroller.configure(config)
                 config_stamp = stamp
         except (OSError, ValueError, AttributeError, TypeError, RecursionError):
             # A temporarily unavailable config must not authorize stale work.
@@ -449,6 +453,7 @@ def _watch(library, config_path, alive, nas, isolated):
                     # One offline folder or conflicting sync must not stop the
                     # other reports, nor force a large import on every poll.
                     state.failed(exc)
+            enroller.poll(time.monotonic())
             nas.poll()
             status = {rid: dict(last_scan_utc=s.last_scan_utc, last_success_utc=s.last_success_utc,
                                 error=s.error) for rid, s in bindings.items() if s.last_scan_utc}

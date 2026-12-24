@@ -270,6 +270,9 @@ class ReportLibrary:
                 if entries is None:
                     entries = collect(root, paths, workflow=payload.get("workflow", ""),
                                       every_background=report.data.get("drr_backgrounds") == 1)
+                if report.data.get("automatic"):
+                    from .automatic import same_sample
+                    same_sample(entries, report.device)
                 # A shared experiment root must never route unidentified exports
                 # to every device. A dedicated root is itself a manual assignment.
                 devices = {r.get("sample_id", r["device"]).casefold() for k, r in reports.items()

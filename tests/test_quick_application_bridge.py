@@ -619,6 +619,18 @@ def _run_isolated():
                 QMetaObject.invokeMethod(folder_dialog, "reject")
                 settle()
 
+        def test_refresh_reads_the_catalog_of_an_ordinary_sample_folder(self):
+            folder = self.root / "YZ900"
+            folder.mkdir()
+            for workflow in ("pl", "drr"):
+                self.bridge.selectWorkflow(workflow)
+                self.bridge.setSourcePath(str(folder))
+                for action, force in (("refresh", False), ("rebuild-catalog", True)):
+                    with self.subTest(workflow=workflow, action=action), \
+                            patch.object(type(self.bridge), "_pl_refresh_catalog_explicit") as refresh:
+                        self.bridge.invoke(action)
+                        refresh.assert_called_once_with(force=force)
+
         def test_background_file_picker_resets_saved_filename_to_current_folder(self):
             from PySide6.QtCore import QMetaObject
             _source, background, dialog = self.open_drr_background()

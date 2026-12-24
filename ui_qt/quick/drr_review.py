@@ -18,16 +18,22 @@ class _Navigation:
 
 def _default_ranking():
     from core.drr_reference_score import D2eChoice
-    return D2eChoice(), "auto", ""
+    return D2eChoice(), "auto", "", ()
+
+
+def _choice_key(item):
+    """What identifies a choice in the reference list. Both frames have no source."""
+    return item.source or item.kind
 
 
 def _preview_product(request, choice, manual, cache, *, verify=True):
     from core.drr_quick_review import recommend_backgrounds
     from ui_qt.quick.drr_background_workflow import BackgroundDraft, prepare_application
     from ui_qt.quick.drr_workflow import background_context, load_drr
+    which = "first" if choice.kind == "self-first" else "last"
     draft = (BackgroundDraft(kind=choice.kind, files=(choice.source,), which="all")
-             if choice.source else BackgroundDraft(kind="self", which="last"))
-    request = replace(request, background_mode="external" if choice.source else "self-last",
+             if choice.source else BackgroundDraft(kind="self", which=which))
+    request = replace(request, background_mode="external" if choice.source else "self-" + which,
                       backgrounds=draft.files, background_frame=draft.which, background_recipe=None)
     product = cache.get(request) if cache is not None else None
     if product is None:
@@ -83,7 +89,7 @@ def _load_fixed(request, previous_recipe):
 
 
 def _scan(folder, files, follow, suggest, previous=None, *, ranking=None, executor=None):
-    from core.drr_quick_review import (NoCompleteGroup, Recommendation, navigate_group, pending_backgrounds,
+    from core.drr_quick_review import (NoCompleteGroup, navigate_group, pending_backgrounds,
                                        read_review_catalog, recommend_backgrounds, review_inventory)
     inventory = review_inventory(folder)
     # The legacy no-log settling interval can end without another filesystem event.
@@ -112,12 +118,13 @@ def _scan(folder, files, follow, suggest, previous=None, *, ranking=None, execut
         if len(items) > 1:
             from core.drr_reference_score import rank_references
             from ui_qt.quick.drr_auto_process import last_kind
-            choice, y_axis, preferred = ranking or _default_ranking()
+            choice, y_axis, preferred, _ = ranking or _default_ranking()
             items = rank_references(folder, files, items, choice=choice, y_axis=y_axis,
                                     preferred=preferred or last_kind(folder))
         if not items:
-            items = (Recommendation("", "self", "Self Last · temporary, no external reference",
-                                    ("The last frame may contain sample signal.",), True),)
+            from ui_qt.quick.drr_auto_process import frame_choice, temporary_choice
+            frame = frame_choice(folder, files, dict((ranking or _default_ranking())[3]))[1][0]
+            items = tuple(temporary_choice(k) for k in (frame, "self-first" if frame == "self" else "self"))
         return token, (), items, pending_backgrounds(folder, files, snapshot=snapshot)
     return token, (), (), ()
 
@@ -157,6 +164,7 @@ class DrrReviewMixin:
         if root.name.casefold() in ("ref", "pl"):
             paths.add(root.parent)
         paths.update(path.parent for path, *_ in csvs)
+        logs = [item for item in logs if not item[0].name.lower().endswith("_pairs.jsonl")]
         for path, *_ in sorted(logs, key=lambda item: item[2], reverse=True)[:12]:
             paths.update((path, path.parent))
         wanted = {p.as_posix() for p in paths}
@@ -199,7 +207,7 @@ class DrrReviewMixin:
         from core.drr_reference_score import D2eChoice
         request = self._drr_request()
         return (D2eChoice(request.d2e_mode, request.gaussian_sigma_mev, request.window, request.polyorder),
-                request.y_axis, self._auto_preferred(self._folder))
+                request.y_axis, self._auto_preferred(self._folder), tuple(sorted(self._auto_frames().items())))
 
     def _review_available(self):
         return (not self._closed and self._workflow == "drr" and bool(self._folder) and not self._review_switching()
@@ -225,17 +233,18 @@ class DrrReviewMixin:
         entry = self._auto_entry()
         items = self._auto_items(entry) if entry is not None else self._review_items
         if entry is not None and current is None:
-            applied = self._drr_backgrounds[0] if self._drr_backgrounds else ""
-            current = next((x for x in items if x.source == applied), None)
+            applied = self._drr_backgrounds[0] if self._drr_backgrounds else (
+                "self-first" if self._drr_processing["backgroundMode"] == "self-first" else "self")
+            current = next((x for x in items if _choice_key(x) == applied), None)
         index = next((i for i, x in enumerate(items) if x == current), -1)
         focus = current or (items[0] if items else None)
         message = ""
+        from core.drr_auto_ledger import FRAMES
         if entry is not None:
-            label = {"self": "Self Last"}
             default = items[0] if items else None
             message = f"Saved {len(items)} background{'s' * (len(items) != 1)}"
             if default is not None and default.kind == entry["default"]:
-                message += " · Default " + label.get(default.kind, default.kind.upper())
+                message += " · Default " + FRAMES.get(default.kind, default.kind.upper())
                 message += " · " + default.reason if default.reason else ""
             if current is not None and (current.residual or 0) >= 1.5:
                 message += f" · {current.kind.upper()} D2E residual {current.residual:.1f}×, compare before use"
@@ -271,17 +280,14 @@ class DrrReviewMixin:
                     message=message, details="\n".join(details),
                     warning=bool(not self._review_saved and (self._review_error or self._review_pending
                                  or (focus and (focus.needs_review or focus.uncertain)))),
-                    choices=[dict(source=x.source, text=(f"{i+1} · {x.kind.upper()} · {Path(x.source).stem[-14:]}"
-                                  if x.source else "Self Last · temporary")
+                    choices=[dict(source=_choice_key(x), text=(f"{i+1} · {x.kind.upper()} · {Path(x.source).stem[-14:]}"
+                                  if x.source else FRAMES.get(x.kind, x.kind)
+                                  + (" · temporary" if "temporary" in x.summary else ""))
                                   + (f" · D2E {x.residual:.2f}×" if x.residual is not None else ""),
                                   detail="\n".join((x.source, x.summary, *x.warnings)))
                              for i, x in enumerate(items)] if entry is not None or not self._review_saved else [])
 
     def _review_parameter(self, key, value):
-        if key == "autoSave":
-            self._auto_parameter(value)
-            self._publish()
-            return True
         if key not in {"autoPreview", "reviewReference"}:
             return False
         if self._busy or self._ppt_record is not None or self._background_open:
@@ -299,11 +305,11 @@ class DrrReviewMixin:
                     self._review_token = None
                     self._review_poll()
         elif self._review_available() and (entry := self._auto_entry()) is not None:
-            choice = next((x for x in self._auto_items(entry) if x.source == value), None)
+            choice = next((x for x in self._auto_items(entry) if _choice_key(x) == value), None)
             if choice is not None:
                 self._review_preview(choice, manual=True, saved=True)
         elif self._review_available() and self._review_watch:
-            choice = next((x for x in self._review_items if x.source == value), None)
+            choice = next((x for x in self._review_items if _choice_key(x) == value), None)
             if choice is not None:
                 self._review_preview(choice, manual=True)
         self._publish()
@@ -518,7 +524,8 @@ class DrrReviewMixin:
             # Let the interactive path validate the full retained view once.
             return
         current = self._review_current
-        reference = current.kind.upper() if current.source else "Self Last (temporary)"
+        from core.drr_auto_ledger import FRAMES
+        reference = current.kind.upper() if current.source else FRAMES[current.kind] + " (temporary)"
         try:
             image = preview_frame(cube, self._drr_display.heatmap_params(cube, "second"),
                                   self._canvas.get_width_height(), self.colors, self._values, reference)

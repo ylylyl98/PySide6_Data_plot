@@ -74,6 +74,8 @@ def main(argv=None, *, production=False):
         settings = QSettings("DPTK", "PySide6_Data_Plot")
     else:
         settings = QSettings(str(Path(temporary.name) / "preview.ini"), QSettings.IniFormat)
+        # Checks, demos and the DeckCraft companion never save measurements unattended.
+        settings.setValue("drr/auto_save", False)
     if args.theme is not None:
         settings.setValue("quick/appearance", args.theme)
     old_cache = os.environ.get("MPLCONFIGDIR")

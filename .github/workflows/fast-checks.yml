@@ -55,6 +55,9 @@ jobs:
           tests.test_report_averages
           tests.test_report_background
           tests.test_report_watch
+          tests.test_report_automatic
+          tests.test_quick_automatic_report
+          tests.test_quick_sample_chain
           tests.test_report_measurement
           tests.test_report_startup
           tests.test_report_peak_plot
@@ -168,6 +171,7 @@ jobs:
           tests.test_drr_review_cache
           tests.test_quick_drr_restart_ranges
           tests.test_drr_auto_process
+          tests.test_drr_run_records
           tests.test_drr_series
           tests.test_drr_group_grids
           tests.test_drr_d2e

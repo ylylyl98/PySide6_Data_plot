@@ -13,7 +13,12 @@ from .library import locked, read_configuration
 from .project import Report, encode, read_json, write
 from .public import check_history, check_publishable, public_report
 from . import nas_data, publication
+from .automatic import require_folder
 from .render import render_html
+
+
+class ForeignReport(ValueError):
+    """The NAS folder belongs to another report. It is never replaced."""
 
 
 def report_id(config_path, device):
@@ -61,6 +66,7 @@ def configure(config_path, rid, directory):
             _check_source(report, rid)
             _destination(target, report, info)
             info["nas"] = dict(info.get("nas", {}), directory=str(target))
+            info["nas"].pop("automatic", None)  # Now chosen for this report, independent of the common folder.
         write(config_path, encode(cfg))
 
 
@@ -128,7 +134,7 @@ def _remote_index(path, model):
     except FileNotFoundError:
         return None
     if any(previous.get(k) != model[k] for k in ("format", "schema", "device", "report_id")):
-        raise ValueError("The NAS folder already contains a different report.")
+        raise ForeignReport("The NAS folder already contains a different report.")
     revision = previous.get("revision")
     if type(revision) is not int or revision > model["revision"] or (
             revision == model["revision"] and previous != model):
@@ -165,7 +171,7 @@ def _publish_html(report, destination, model, check):
     # External editors do not share our writer lock.
     if prior_page is not None and page.read_bytes() != prior_page:
         return "skipped"
-    write(page, rendered, create=prior_page is None)
+    write(page, rendered, create=prior_page is None, before=lambda: check(final=True))
     return "updated"
 
 
@@ -210,7 +216,7 @@ def _publish(report, destination, model, cache_path, check, *, background, publi
             data = report.image(src).read_bytes()
             _validate(data, path.stem)
             check()
-            write(path, data, create=True)
+            write(path, data, create=True, before=check)
             copied = len(data)
         _validate(path.read_bytes(), path.stem)
         return path.name, _stamp(path.lstat()), copied
@@ -229,7 +235,7 @@ def _publish(report, destination, model, cache_path, check, *, background, publi
         gate.confirm()
     check(final=True)
     if previous != model:
-        write(index, encode(model), create=previous is None)
+        write(index, encode(model), create=previous is None, before=lambda: check(final=True))
     publication.record(ledger, model)
     ledger["revision"] = model["revision"]
     ledger["review"] = publication.review(ledger, report, model)
@@ -260,6 +266,7 @@ def sync_report(config_path, rid, *, alive=None):
     nas = info.get("nas")
     if not isinstance(nas, dict) or not isinstance(nas.get("directory"), str):
         raise ValueError("This report is not enrolled for NAS publishing.")
+    require_folder(cfg, info)
     report = Report(info["output"], info["device"])
     _check_source(report, rid)
     destination = _destination(nas["directory"], report, info)
@@ -278,9 +285,10 @@ def sync_report(config_path, rid, *, alive=None):
         if alive is not None and not alive():
             raise RuntimeError("NAS publishing session stopped.")
         if final or config_path.stat() != signature:
-            current = read_configuration(config_path).get("reports", {}).get(rid)
-            if current != info:
+            current = read_configuration(config_path)
+            if current.get("reports", {}).get(rid) != info:
                 raise ValueError("The NAS publication settings changed.")
+            require_folder(current, info)
         if final:
             _check_source(report, rid)
 
@@ -291,6 +299,10 @@ def sync_report(config_path, rid, *, alive=None):
         gate = nas_data.Gate(config_path, rid, report, Path(info["root"]).resolve(), data,
                              upload=nas.get("data_upload", True) is True, check=check)
         gate.prepare(model, known)
+    if report.data.get("automatic") and not destination.parent.is_dir():
+        # An unmounted share must not be replaced by a new local folder.
+        raise FileNotFoundError("NAS reports folder unavailable")
+    check(final=True)
     destination.mkdir(parents=True, exist_ok=True)
     guard = destination / ".publish.writer.lock"
     if guard.is_symlink():

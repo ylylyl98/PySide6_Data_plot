@@ -10,8 +10,10 @@ from PySide6.QtCore import QObject, Property, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
 from core.report.project import SyncConflict
+from core.sample_folder import sample_root
 from ui_qt.quick.report_library import ReportLibrary
 from ui_qt.quick.report_links import ReportLinks
+from ui_qt.quick.sample_reports import SampleReports
 
 
 def _url(path):
@@ -71,6 +73,7 @@ class ReportBridge(QObject):
         self.editing = None
         self._state = {}
         self.registry = {}
+        self.samples = SampleReports(self)
         self._reset("")
 
     @Property("QVariantMap", notify=snapshotChanged)
@@ -95,6 +98,8 @@ class ReportBridge(QObject):
             status = read_json(self.library.path.with_name(STATUS_NAME))["reports"][rid]["nas"]
             if status.get("running"):
                 return "Publishing to NAS…"
+            if status.get("error") == "ForeignReport":
+                return "NAS already has a report of this sample. It was not replaced."
             if status.get("error"):
                 return "NAS update failed. Check the share. DPTK will retry."
             if status.get("pending"):
@@ -200,13 +205,15 @@ class ReportBridge(QObject):
     def outputs(self, folder, workflow, paths):
         if not folder or not paths or self._closed:
             return
-        if self._linking:
+        if self._linking or self.samples.busy(folder):
             # An export may finish while the first history import is scanning.
             self._deferred.append((folder, workflow, tuple(paths)))
             return
-        root = Path(folder)
+        root = sample_root(folder) if workflow == "drr" else Path(folder)
         reports = self.registry
         matches = [(k, r) for k, r in reports.items() if Path(r["root"]) == root]
+        if not matches and workflow == "drr" and self.samples.consider(root):
+            return  # The new report collects every saved result, this one included.
         if not matches and reports and root not in self._unassigned:
             self._unassigned.add(root)
             self.owner._message(f"No report linked for {root.name}. Use Link report… to choose a folder.")
@@ -217,6 +224,18 @@ class ReportBridge(QObject):
                     payload["editing"] = self.editing[2]
                     self.editing = None
                 self._submit("auto", key, payload, tuple(Path(v) for v in paths))
+
+    def release(self, folder):
+        """Repeat exports that finished while the report of this folder was being created."""
+        if self._linking:
+            return
+        waiting = [item for item in self._deferred if str(item[0]) == folder]
+        self._deferred = [item for item in self._deferred if str(item[0]) != folder]
+        if any(Path(info["root"]) == Path(folder) for info in self.registry.values()):
+            for item in waiting:
+                self.outputs(*item)
+        elif waiting:
+            self.samples.consider(folder)
 
     def _submit(self, action, rid, payload, paths=None):
         if action == "startup":
@@ -390,5 +409,6 @@ class ReportBridge(QObject):
     def close(self):
         self._closed = True
         self._retry.stop()
+        self.samples.stop()
         self._startup_queue.clear()
         self._executor.shutdown(wait=True)

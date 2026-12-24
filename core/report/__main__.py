@@ -26,6 +26,11 @@ def main(argv=None):
                         help="Record which versions the website registered. Nothing is published")
     action.add_argument("--all-backgrounds", metavar="DEVICE",
                         help="Add every saved DRR background to this report from now on. Ask the website first")
+    action.add_argument("--nas-folder", metavar="DIRECTORY",
+                        help="NAS folder that holds the reports of all samples, for reports created "
+                             "automatically. Use - to clear it")
+    action.add_argument("--data-folders", nargs="+", metavar="DIRECTORY",
+                        help="Create automatic reports only for samples directly in these folders. Use - to clear them")
     parser.add_argument("--wait-for-backup", action="store_true",
                         help="With --nas-data: only check. Another program uploads the files")
     args = parser.parse_args(argv)
@@ -35,6 +40,18 @@ def main(argv=None):
     if args.watch is not None:
         from .watch import supervise
         return supervise(config, args.watch)
+    if args.nas_folder or args.data_folders:
+        from .automatic import set_folders
+        try:
+            if args.nas_folder:
+                set_folders(ReportLibrary(config), nas="" if args.nas_folder == "-" else args.nas_folder)
+            else:
+                set_folders(ReportLibrary(config), data=[] if args.data_folders == ["-"] else args.data_folders)
+            print("Saved. DPTK applies it within a minute.")
+        except (OSError, ValueError) as error:
+            print(f"The setting was not changed. {error}", file=sys.stderr)
+            return 1
+        return 0
     if args.nas_history or args.nas_registrations:
         from .nas import report_id
         from .publication import add_history, add_registrations

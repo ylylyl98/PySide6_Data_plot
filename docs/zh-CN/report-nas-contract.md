@@ -185,6 +185,27 @@ python -m core.report --nas-data DEVICE "NAS 上的实验目录"
 - 缺少来源证据的旧图不带这些字段。
 - `drr_residual`、`drr_quality`、`drr_gap_minutes` 仍暂缓。
 
+## 自动建立的报告
+
+DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目录>/<样品>/`，并启用全背景发布。
+只有这类报告会多出下列可选字段，手动建立的报告输出不变。旧读取端忽略它们即可。
+
+| 字段 | 位置 | 含义 |
+|---|---|---|
+| `map_placeholder` | 顶层，可省略 | `true` 表示 `map` 是“器件结构图未登记”的占位图。登记真实结构图后省略 |
+| `detector` | 图，可省略 | `PIXIS`、`Andor InGaAs`、`InGaAs` 或 `Andor`，按开放字符串处理 |
+| `center_wavelength_nm` | 图，可省略 | 中心波长，单位 nm |
+| `integration_seconds` | 图，可省略 | 单次积分时间，单位 s |
+| `accumulations` | 图，可省略 | 累计次数，整数 |
+
+- 数值只取自来源文件名，且全部来源一致时才写。缺少的键表示未登记，不能推断。
+- 同一次扫描的两个探测器是两份 DAT，各有独立的图 ID、`card` 和 `drr_group`，不要合并。
+- 没有实测背景时，Self First 和 Self Last 是同一 `drr_group` 里的两张图，`drr_background` 分别为 `First` 和 `Last`。
+- 首次登记前，DPTK 按样品编号检查总目录：`YZ900`、`YZD900` 和 `D900` 视为同一样品。已有报告、无法读取的
+  `report.json` 或来历不明的文件都会使 DPTK 停止发布，不改动该目录。
+- 写入顺序是 `images/`，然后 `report.json`，最后可选的 `index.html`。`report.json` 原子替换，它出现或 `revision`
+  增大才表示一次发布完成。以 `.` 开头的文件是临时文件或锁。
+
 ### 最小示例
 
 ```json

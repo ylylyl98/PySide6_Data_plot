@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .render import render_html
 from . import unified
+from .acquisition import label
 
 
 JOURNAL_NAME = "report-publish.json"
@@ -37,8 +38,11 @@ def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
 
 
-def write(path, data, *, create=False):
-    """Publish complete files only. Never truncate existing images or a user's layout."""
+def write(path, data, *, create=False, before=None):
+    """Publish complete files only. Never truncate existing images or a user's layout.
+
+    ``before`` can still stop the commit by raising, once the bytes are complete.
+    """
     if path.is_symlink():
         raise ValueError(f"Cannot replace a linked file: {path.name}")
     with NamedTemporaryFile(dir=path.parent, prefix=".dptk-", delete=False) as fp:
@@ -52,6 +56,8 @@ def write(path, data, *, create=False):
             temp.unlink(missing_ok=True)
             raise
     try:
+        if before is not None:
+            before()
         if create:
             if os.name == "nt":
                 temp.rename(path)  # Windows refuses to replace an existing file.
@@ -67,6 +73,8 @@ def write(path, data, *, create=False):
                     if delay is None:
                         raise
                     time.sleep(delay)
+                    if before is not None:
+                        before()
     finally:
         temp.unlink(missing_ok=True)
 
@@ -152,7 +160,8 @@ def _titles(rows, written):
         held = "".join(("" if _number(factor, "1") == 1 else f"{_number(factor, '1'):g}") + gate
                        for factor, gate in ((top, "TG" + sign), (bottom, "BG")))
         held = f"{held} = {_number(volts, '0') + 0.0:g} V".replace("-", "−")
-        row["title"] = " · ".join(filter(None, (row.get("position") or row.get("point"), row.get("angle"), held)))
+        row["title"] = " · ".join(filter(None, (row.get("position") or row.get("point"), row.get("angle"), held,
+                                              label(row.get("acquisition") or {}))))
 
 
 def _series(rows):
@@ -387,6 +396,10 @@ class Report:
         expected = self.data.get("sample_id", self.device).casefold()
         eligible = [dict(f) for f in entries if not f.get("mixed_device")
                     and (not f["device"] or f["device"].casefold() == expected)]
+        for entry in eligible:
+            # Only automatic reports publish these fields. Others stay exactly as they were.
+            if (fields := entry.pop("_acquisition", None)) and self.data.get("automatic"):
+                entry["acquisition"] = fields
         previews = {}
         for entry in eligible:
             if settings := entry.pop("_drr_preview", None):
@@ -457,10 +470,11 @@ class Report:
             accepted.append(entry)
         self.data["figures"] = list(figures.values())
         for entry in accepted:
-            if entry.get("drr_background"):
-                row = figures[entry["id"]]
-                if row["png_sha256"] == entry["png_sha256"] and row["dat_sha256"] == entry["dat_sha256"]:
-                    row["drr_background"] = entry["drr_background"]
+            for name in ("drr_background", "acquisition"):
+                if entry.get(name):
+                    row = figures[entry["id"]]
+                    if row["png_sha256"] == entry["png_sha256"] and row["dat_sha256"] == entry["dat_sha256"]:
+                        row[name] = entry[name]
         if backgrounds.enabled(self):
             backgrounds.assign(figures, eligible, accepted)
         if previews:

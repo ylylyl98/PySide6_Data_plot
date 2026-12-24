@@ -45,7 +45,9 @@ Rectangle {
         ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: 12
-            spacing: 6
+            Layout.topMargin: 8
+            Layout.bottomMargin: 8
+            spacing: 5
             RowLayout {
                 Layout.fillWidth: true
                 Text { text: "Data"; color: root.colors.text; font.weight: Font.DemiBold; Layout.fillWidth: true }
@@ -105,30 +107,42 @@ Rectangle {
                     onClicked: root.bridge.invoke("drr-next")
                 }
             }
+            // Always one thin line, so a changing text does not move the controls below.
             RowLayout {
+                id: autoRow
+                readonly property bool offer: !!root.review.autoRunning || (!!root.review.autoSave && root.review.autoBacklog > 0)
                 Layout.fillWidth: true
-                visible: !!root.review.autoRunning || (!!root.review.autoSave && root.review.autoBacklog > 0)
+                Layout.preferredHeight: offer ? 30 : 14
+                Layout.maximumHeight: offer ? 30 : 14
+                visible: root.review.autoSave !== undefined
+                spacing: 6
+                Text {
+                    objectName: "drr_auto_message"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    text: root.review.autoMessage || ""
+                    color: root.review.autoWarning ? root.colors.accentText : root.colors.muted
+                    wrapMode: Text.Wrap
+                    maximumLineCount: autoRow.offer ? 2 : 1
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                    font.pointSize: 8
+                    Basic.ToolTip.visible: autoHover.hovered && truncated
+                    Basic.ToolTip.text: text
+                    HoverHandler { id: autoHover }
+                }
                 AppButton {
                     objectName: "drr_process_unsaved"
-                    Layout.fillWidth: true
+                    visible: autoRow.offer
                     colors: root.colors
                     compact: true
                     text: root.review.autoRunning ? "Stop · " + root.review.autoBacklog + " left"
                                                   : "Process unsaved (" + root.review.autoBacklog + ")"
-                    description: "Calculate and save all backgrounds for older groups without a saved result"
+                    description: root.review.autoRunning
+                        ? "Stop saving older groups until the next app start. Finished groups are kept."
+                        : "Calculate and save all backgrounds for older groups without a saved result"
                     onClicked: root.bridge.invoke("drr-process-unsaved")
                 }
-            }
-            Text {
-                objectName: "drr_auto_message"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: root.review.autoMessage || ""
-                color: root.review.autoWarning ? root.colors.accentText : root.colors.muted
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                font.pointSize: 8
             }
             Text {
                 objectName: "drr_measurement_summary"
@@ -269,24 +283,27 @@ Rectangle {
                 Basic.ToolTip.text: root.review.details || ""
                 HoverHandler { id: reviewHover }
             }
-            AppButton {
-                objectName: "drr_auto_regions"
-                Layout.fillWidth: true
-                visible: !!root.review.canSplit && !root.review.auto
-                enabled: !!root.review.available
-                colors: root.colors
-                compact: true
-                text: "Auto regions · D2E"
-                description: "Split a single region at clear gaps between strong and weak features. Keeps fixed or remembered ranges."
-                onClicked: root.bridge.invoke("drr-auto-regions")
-            }
             RowLayout {
                 Layout.fillWidth: true
-                visible: !!root.review.autoSave && !!root.review.canSplit
+                visible: !!root.review.canSplit && (!!root.review.autoSave || !root.review.auto)
                 spacing: 4
                 AppButton {
-                    objectName: "drr_confirm_regions"
+                    objectName: "drr_auto_regions"
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: !root.review.auto
+                    enabled: !!root.review.available
+                    colors: root.colors
+                    compact: true
+                    text: root.review.autoSave ? "Auto regions" : "Auto regions · D2E"
+                    description: "Split a single D2E region at clear gaps between strong and weak features. Keeps fixed or remembered ranges."
+                    onClicked: root.bridge.invoke("drr-auto-regions")
+                }
+                AppButton {
+                    objectName: "drr_confirm_regions"
+                    visible: !!root.review.autoSave
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     enabled: !!root.review.available
                     colors: root.colors
                     compact: true
@@ -297,7 +314,7 @@ Rectangle {
                 }
                 AppButton {
                     objectName: "drr_clear_regions"
-                    visible: !!root.review.autoRegions
+                    visible: !!root.review.autoSave && !!root.review.autoRegions
                     enabled: !!root.review.available
                     colors: root.colors
                     compact: true

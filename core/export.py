@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import shutil
 import textwrap
 from functools import lru_cache
 from pathlib import Path
@@ -163,7 +164,9 @@ def write_export_metadata(
     dataset_type: str = "processed_2d",
     output_manifest: Iterable[tuple[str, Path]] | None = None,
     source_descriptors: Iterable[dict] | None = None,
+    exclusive: bool = False,
 ) -> Path:
+    """Write the sidecar of these outputs. ``exclusive`` never replaces one that exists."""
     paths = [Path(path) for path in output_paths]
     if not paths:
         raise ValueError("At least one output path is required for metadata.")
@@ -201,7 +204,7 @@ def write_export_metadata(
             json.dumps(payload, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-        temporary_path.replace(metadata_path)
+        _promote(temporary_path, metadata_path, exclusive)
     finally:
         temporary_path.unlink(missing_ok=True)
     return metadata_path
@@ -345,9 +348,10 @@ def _unique_result_stem(out_dir: Path, base: str, suffixes: Iterable[str]) -> st
     suffixes = tuple(str(suffix) for suffix in suffixes)
     for idx in range(1000):
         stem = base if idx == 0 else f"{base}_{idx:02d}"
-        if not any((out_dir / f"{stem}{suffix}").exists() for suffix in suffixes):
+        # Also a link to a missing file takes its name.
+        if not any(os.path.lexists(out_dir / f"{stem}{suffix}") for suffix in suffixes):
             return stem
-    raise FileExistsError(f"Could not allocate a collision-safe output stem for {base!r}.")
+    raise OSError(f"Could not allocate a collision-safe output stem for {base!r}.")
 
 
 def create_unique_package_dir(root: str | Path, base: str) -> Path:
@@ -1001,6 +1005,27 @@ def _existing_drr_result(
     return None
 
 
+def _promote(temporary: Path, path: Path, exclusive: bool) -> None:
+    """Give a finished file its name. ``exclusive`` raises FileExistsError if that name is taken.
+
+    The system checks and creates in one step, so no other program can write between the two.
+    """
+    if not exclusive:
+        temporary.replace(path)
+    elif os.name == "nt":
+        os.rename(temporary, path)  # Never replaces on Windows.
+    else:
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            # This drive has no hard links.
+            with temporary.open("rb") as source, path.open("xb") as target:
+                shutil.copyfileobj(source, target)
+        temporary.unlink()
+
+
 def _save_heatmap_png_atomic(
     path: Path,
     cube: DataCube,
@@ -1008,6 +1033,7 @@ def _save_heatmap_png_atomic(
     *,
     drr: bool,
     png_title: str | None = None,
+    exclusive: bool = False,
 ) -> None:
     temporary = path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
     try:
@@ -1015,7 +1041,7 @@ def _save_heatmap_png_atomic(
         # Unit tests may replace the renderer with a no-op. Production renders
         # the temporary file and atomically promotes it here.
         if temporary.exists():
-            temporary.replace(path)
+            _promote(temporary, path, exclusive)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1026,6 +1052,7 @@ def _save_drr_dat_atomic(
     *,
     folder: str,
     processed_name: str,
+    exclusive: bool = False,
 ) -> None:
     temporary_stem = f".{path.stem}.{uuid4().hex}.tmp"
     temporary = Path(
@@ -1045,7 +1072,7 @@ def _save_drr_dat_atomic(
         )
     )
     try:
-        temporary.replace(path)
+        _promote(temporary, path, exclusive)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1062,6 +1089,8 @@ def export_drr_png_and_dat(
     metadata_processing: dict | None = None,
     metadata_extra: dict | None = None,
     reuse_existing_analysis: bool = False,
+    fresh: bool = False,
+    announce=None,
     export_progress=None,
     _history_index: dict | None = None,
     include_original_png: bool = False,
@@ -1075,26 +1104,53 @@ def export_drr_png_and_dat(
     ``False`` while still sharing the same data-export path.
     ``include_original_png`` adds a 1.0× view when a wider PNG is selected,
     sharing one DAT and history. At 1.0× it saves only the original image.
+    ``fresh`` writes under a new name even if an equal result exists.
+    ``announce`` receives the metadata name of a new result right before that
+    file appears. Every new file is only created, never put over an existing
+    one. If its name was taken meanwhile, the result gets another name.
     ``png_background`` overrides the short reference label for imported maps;
     otherwise the label comes from the applied processing metadata.
     """
+    shared = dict(cube=cube, export_base=export_base, processed_name=processed_name, drr_style=drr_style,
+                  metadata_input_files=tuple(metadata_input_files), metadata_processing=metadata_processing,
+                  metadata_extra=metadata_extra, reuse_existing_analysis=reuse_existing_analysis,
+                  fresh=fresh, announce=announce, export_progress=export_progress, png_background=png_background)
+
+    def export(**changes):
+        for _ in range(20):
+            try:
+                return _export_drr_result(folder, **{**shared, "_history_index": _history_index,
+                                                     "_png_suffix": _png_suffix, "params": params, **changes})
+            except FileExistsError as exc:
+                taken = exc  # Another save was faster. Choose the next name.
+        raise OSError(f"No free name was found for {export_base}: other files keep appearing there.") from taken
+
     if include_original_png and params.png_width_scale > 1.0:
         if not drr_style:
             raise ValueError("Paired PNG widths require DRR artifact history.")
-        shared = dict(folder=folder, cube=cube, export_base=export_base,
-                      processed_name=processed_name, metadata_input_files=tuple(metadata_input_files),
-                      metadata_processing=metadata_processing, metadata_extra=metadata_extra,
-                      reuse_existing_analysis=reuse_existing_analysis, export_progress=export_progress,
-                      _history_index=_history_index if _history_index is not None else {},
-                      png_background=png_background)
-        original = export_drr_png_and_dat(params=replace(params, png_width_scale=1.0), **shared)
-        wide = export_drr_png_and_dat(params=params,
-                                      _png_suffix=f"_{float(params.png_width_scale)}x", **shared)
+        original, suffix = replace(params, png_width_scale=1.0), f"_{float(params.png_width_scale)}x"
+        if fresh:
+            return export(_png_suffix=suffix, _original=original)
+        index = _history_index if _history_index is not None else {}
+        original = export(params=original, _png_suffix="", _history_index=index)
+        wide = export(_png_suffix=suffix, _history_index=index)
         # The second width shares the first result's DAT and metadata. Adding
         # it to a newly created analysis should still report a new result.
         status = ("created" if original.save_status == "created" else
                   "updated" if "updated" in (original.save_status, wide.save_status) else "reused")
         return ExportPathResult({**original, "png_wide": wide["png"]}, save_status=status)
+    return export()
+
+
+def _export_drr_result(
+    folder, *, cube, params, export_base, processed_name, drr_style, metadata_input_files, metadata_processing,
+    metadata_extra, reuse_existing_analysis, fresh, announce, export_progress, png_background, _history_index,
+    _png_suffix, _original=None,
+) -> ExportPathResult:
+    """One attempt of :func:`export_drr_png_and_dat`. FileExistsError means a name was taken meanwhile.
+
+    ``_original`` adds the same map in its normal width to a ``fresh`` result.
+    """
     out_dir = ensure_processed_dir(folder, processed_name)
     def run_step(label, function, *args, **kwargs):
         if export_progress is not None:
@@ -1128,14 +1184,16 @@ def export_drr_png_and_dat(
     )
     png_background = background_label(processing) if png_background is None else png_background
     png_title = display_title(params.title, background=png_background) if drr_style else None
-    plot_fingerprint = _fingerprint_json(
-        {
-            "render_version": 8 if drr_style else HEATMAP_PNG_RENDER_VERSION,
-            **({"title_policy_version": TITLE_POLICY_VERSION, "display_title": png_title} if drr_style else {}),
-            **({"wide_header_version": 2} if params.png_width_scale > 1.0 else {}),
-            "params": params,
-        }
-    )
+    def fingerprint(params):
+        return _fingerprint_json(
+            {
+                "render_version": 8 if drr_style else HEATMAP_PNG_RENDER_VERSION,
+                **({"title_policy_version": TITLE_POLICY_VERSION, "display_title": png_title} if drr_style else {}),
+                **({"wide_header_version": 2} if params.png_width_scale > 1.0 else {}),
+                "params": params,
+            }
+        )
+    plot_fingerprint = fingerprint(params)
     prior = (
         run_step('Finding saved result', _existing_drr_result,
             out_dir,
@@ -1145,14 +1203,14 @@ def export_drr_png_and_dat(
             history_index=_history_index,
             restrict_to_preferred_family=drr_style,
         )
-        if drr_style or reuse_existing_analysis
+        if not fresh and (drr_style or reuse_existing_analysis)
         else None
     )
     if prior is None:
         safe = _unique_result_stem(
             out_dir,
             export_base,
-            (f"{_png_suffix}.png", ".dat", ".metadata.json"),
+            (f"{_png_suffix}.png", *((".png",) if _original else ()), ".dat", ".metadata.json"),
         )
         prior_payload: dict = {}
         save_status = "created"
@@ -1180,55 +1238,67 @@ def export_drr_png_and_dat(
         if matching_name is not None:
             png_path = out_dir / matching_name
             plot_matches = True
-        elif prior and (png_path.is_file() or png_path.name in figures):
+        elif prior and (os.path.lexists(png_path) or png_path.name in figures):
             # Changing a view never overwrites a previous PNG, including a
             # legacy image whose render fingerprint is unknown.
             for number in range(1, 10000):
                 candidate = out_dir / f"{safe}{_png_suffix}_view_{number:03d}.png"
-                if candidate.name not in figures and not candidate.exists():
+                if candidate.name not in figures and not os.path.lexists(candidate):
                     png_path = candidate
                     break
             else:
-                raise FileExistsError(f"No free PNG view name for {safe!r}.")
-    needs_dat = not dat_path.is_file()
-    needs_png = not png_path.is_file() or not plot_matches
+                raise OSError(f"No free PNG view name for {safe!r}.")
+    # A new result never takes over a file that appeared since its name was chosen.
+    needs_dat = prior is None or not dat_path.is_file()
+    needs_png = prior is None or not png_path.is_file() or not plot_matches
     if needs_dat:
         run_step('Writing DAT', _save_drr_dat_atomic,
             dat_path,
             cube,
             folder=folder,
             processed_name=processed_name,
+            exclusive=True,
         )
+    original_path = out_dir / f"{safe}.png"
+    if _original:
+        run_step('Rendering PNG', _save_heatmap_png_atomic, original_path, cube, _original, drr=True, exclusive=True,
+                 png_title=png_title)
     if needs_png:
         with collect_png_timings(export_progress) as png_times:
             with time_png_stage('total'):
                 run_step('Rendering PNG', _save_heatmap_png_atomic, png_path, cube, params, drr=drr_style,
-                         **({"png_title": png_title} if drr_style else {}))
+                         exclusive=prior is None or drr_style, **({"png_title": png_title} if drr_style else {}))
         if export_progress is not None:
             details = ', '.join(f'{name}={png_times.get(name, 0.):.3f} s'
                                 for name in ('build', 'title', 'draw', 'encode_write', 'total'))
             export_progress(f'PNG stages: {details} (title included in build)')
     if prior and (needs_dat or needs_png):
         save_status = "updated"
-    paths = ExportPathResult({"png": png_path, "dat": dat_path}, save_status=save_status)
+    paths = ExportPathResult({"png": png_path, "dat": dat_path} if not _original else
+                             {"png": original_path, "dat": dat_path, "png_wide": png_path}, save_status=save_status)
     ui_state_changed = (metadata_extra or {}).get('ui_state') is not None and (
         _metadata_jsonable(metadata_extra['ui_state']) != prior_payload.get('ui_state'))
     if save_status == "reused" and (not drr_style or figures == prior_payload.get("figures")) and not ui_state_changed:
         return paths
-    if drr_style:
-        figures[png_path.name] = {
-            "plot": _metadata_jsonable(params),
+    for path, view in ((original_path, _original), (png_path, params)) if drr_style else ():
+        if view is None:
+            continue
+        figures[path.name] = {
+            "plot": _metadata_jsonable(view),
             "display_title": png_title,
             "png_background": png_background,
             "title_policy_version": TITLE_POLICY_VERSION,
-            "plot_fingerprint": plot_fingerprint,
-            "created_utc": figures.get(png_path.name, {}).get("created_utc") or datetime.now(timezone.utc).isoformat(),
+            "plot_fingerprint": fingerprint(view),
+            "created_utc": figures.get(path.name, {}).get("created_utc") or datetime.now(timezone.utc).isoformat(),
             "data_file": dat_path.name,
         }
     figure_paths = [out_dir / name for name in figures] if drr_style else [png_path]
+    if announce is not None and prior is None:
+        announce(f"{safe}.metadata.json")
     run_step('Writing metadata', write_export_metadata,
         folder,
         [dat_path],
+        exclusive=prior is None,
         operation=operation,
         dataset_type="processed_2d" if drr_style else "derived_analysis_2d",
         input_files=input_files,

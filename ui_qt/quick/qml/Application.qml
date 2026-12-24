@@ -340,6 +340,14 @@ Controls.ApplicationWindow {
         onAccepted: window.appBridge.linkReportFolder(experiment, selectedFolder)
     }
     AppFolderDialog {
+        id: nasReportsFolder
+        objectName: "app_nas_reports_folder_dialog"
+        title: "Choose the NAS folder that holds the reports of all samples"
+        parentWindow: window
+        colors: window.colors
+        onAccepted: window.appBridge.setNasReportsFolder(selectedFolder)
+    }
+    AppFolderDialog {
         colors: window.colors
         parentWindow: window
         id: folderDialog
@@ -421,6 +429,23 @@ Controls.ApplicationWindow {
                 visible: window.state.reportAvailable === true
                 enabled: !!window.state.sourcePath
                 onTriggered: window.appBridge.chooseReportFolder()
+            }
+            Controls.MenuItem {
+                objectName: "app_automatic_reports_menu_item"
+                text: qsTr("Create reports for new samples automatically")
+                checkable: true
+                checked: window.appBridge.automaticReports === true
+                onTriggered: window.appBridge.setAutomaticReports(checked)
+            }
+            Controls.MenuItem {
+                objectName: "app_unlink_report_menu_item"
+                text: qsTr("Unlink this sample's report")
+                enabled: window.state.reportLinked === true
+                onTriggered: window.appBridge.unlinkSampleReport()
+            }
+            Controls.MenuItem {
+                text: qsTr("NAS reports folder…")
+                onTriggered: nasReportsFolder.open()
             }
             Controls.MenuItem {
                 id: backgroundReportsMenu
@@ -844,6 +869,13 @@ Controls.ApplicationWindow {
             spacing: 8
             AppButton { objectName: "app_toggle_results"; colors: window.colors; text: "Results"; description: "Show or hide analysis results (Ctrl+J)"; checkable: true; checked: window.resultsVisible; onClicked: resultsAction.trigger() }
             AppButton { objectName: "app_toggle_log"; colors: window.colors; text: "Log"; description: "Show or hide run log (Ctrl+Shift+J)"; checkable: true; checked: window.logVisible; onClicked: logAction.trigger() }
+            AutoSaveStatus {
+                objectName: "app_auto_save"
+                bridge: window.appBridge
+                colors: window.colors
+                auto: window.state.drrAuto || ({})
+                narrow: window.compact
+            }
             Text {
                 objectName: "app_status_text"
                 Layout.fillWidth: true
@@ -852,6 +884,31 @@ Controls.ApplicationWindow {
                 elide: Text.ElideRight
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
+            }
+            Text {
+                id: sampleReportNote
+                objectName: "app_sample_report_note"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 60
+                Layout.preferredWidth: Math.ceil(implicitWidth) + 8
+                Layout.maximumWidth: Layout.preferredWidth
+                visible: !!window.state.reportNote
+                text: window.state.reportNote || ""
+                color: window.colors.text
+                elide: Text.ElideRight
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+                HoverHandler { id: sampleReportHover }
+                Basic.ToolTip.visible: sampleReportHover.hovered && truncated
+                Basic.ToolTip.text: text
+            }
+            AppButton {
+                objectName: "app_sample_report_action"
+                colors: window.colors
+                visible: !!window.state.reportAction
+                text: window.state.reportAction || ""
+                description: window.state.reportNote || ""
+                onClicked: window.appBridge.createSampleReport()
             }
             Basic.ProgressBar {
                 objectName: "app_progress"

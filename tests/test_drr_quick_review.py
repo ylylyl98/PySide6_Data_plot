@@ -45,6 +45,29 @@ class QuickReviewTests(unittest.TestCase):
                             finished_utc=f'2026-01-01T00:{finish or minute:02d}:00Z')
                 stream.write(json.dumps(done) + '\n')
 
+    def test_every_file_left_out_has_a_reason(self):
+        from core.drr_quick_review import review_catalog
+        names = {}
+        for minute, (label, options) in enumerate(dict(done={}, rows=dict(rows=2), failed=dict(end="file_failed"),
+                                                       repeat=dict(total=2)).items(), 1):
+            names[label] = self.source("TGonly_" + label)
+            self.capture(names[label], minute, **options)
+        names["open"] = self.source("BGonly_open")
+        self.capture(names["open"], 8)
+        lines = self.log.read_text(encoding="utf-8").splitlines()
+        lines[-1] = lines[-1].replace('"csv_closed": true', '"csv_closed": false')
+        self.log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        names["unlisted"] = self.source("BGonly_unlisted")
+        names["unknown"] = self.source("background_somewhere", background=True)
+        self.capture(names["unknown"], 9)
+        names["last"] = self.source("TGonly_last")
+        self.capture(names["last"], 20)
+        reasons = {Path(name).name: reason for name, reason in review_catalog(str(self.folder)).skipped}
+        self.assertEqual(set(reasons), {names[k] for k in ("rows", "failed", "repeat", "open", "unlisted", "unknown")})
+        for label, word in dict(rows="rows", failed="failed", repeat="Only 1 of 2 repeats", open="closed",
+                                unlisted="Not listed", unknown="reads as a background").items():
+            self.assertIn(word, reasons[names[label]], label)
+
     def test_complete_groups_and_midpoint_ranking_across_repeats(self):
         old = self.source('TGonly', stamp=9000)
         first = self.source('TG−1.2BG=0_rep01_001')

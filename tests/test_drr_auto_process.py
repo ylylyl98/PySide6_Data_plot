@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 import numpy as np
 
+from PySide6.QtCore import QSettings
+
 from core import drr_auto_ledger as ledger
 from core.drr_quick_review import Recommendation, recommend_backgrounds
 from core.drr_reference_score import D2eChoice, order_by_residual, quality, rank_references, residuals
@@ -153,6 +155,9 @@ class AutoSaveTests(unittest.TestCase):
     base_csv = workflow.QuickDrrWorkflowTests.review_csv
 
     def setUp(self):
+        trash = patch("PySide6.QtCore.QFile.moveToTrash", side_effect=AssertionError("Nothing may be recycled."))
+        trash.start()
+        self.addCleanup(trash.stop)
         fonts = os.environ.get("MPLCONFIGDIR")
         workflow.QuickDrrWorkflowTests.setUp(self)
         # Rebuilding the font cache for every test takes longer than the test.
@@ -204,6 +209,603 @@ class AutoSaveTests(unittest.TestCase):
 
     def entry(self, *paths):
         return ledger.read(self.root).get(ledger.group_id([p.name for p in paths]))
+
+    def restarted(self, folder=None, *, since=0., **values):
+        """A new session on the PL page that reopens the last folder, as after a start."""
+        from ui_qt.quick.application_bridge import QuickApplicationBridge
+        settings = QSettings(str(self.root / "settings.ini"), QSettings.IniFormat)
+        for key, value in {"data/last_folder": str(folder or self.root), "drr/auto_save": True,
+                           "drr/auto_save_since": since,
+                           **{"drr/" + k: v for k, v in values.items()}}.items():
+            settings.setValue(key, value)
+        bridge = QuickApplicationBridge(settings=settings)
+
+        def close():
+            bridge.close()
+            self.app.processEvents()
+        self.addCleanup(close)
+        bridge.restoreSourceFolder()
+        return bridge
+
+    def test_restored_folder_is_processed_without_opening_drr(self):
+        group = self.base_csv("TGonly", 14)
+        self.reference("n_background", 15)
+        bridge = self.restarted()
+        self.wait(lambda: bridge._auto_folder == str(self.root))
+        self.assertIsNone(bridge._drr_display)
+        self.settle(bridge)
+        self.assertEqual(bridge._workflow, "pl")
+        self.assertEqual(self.entry(group)["default"], "n", bridge._auto_error)
+        self.assertTrue(list((self.root / "Processed Data/DRR").glob("*d2E.png")))
+        # Opening DR/R keeps the folder. Selecting another one there moves on.
+        bridge.selectWorkflow("drr")
+        self.settle(bridge)
+        self.assertEqual((bridge._auto_folder, bridge._auto_restored), (str(self.root), ""))
+        other = self.root / "other"
+        other.mkdir()
+        bridge.setSourcePath(str(other))
+        self.settle(bridge)
+        self.assertEqual(bridge._auto_folder, str(other))
+
+    def test_an_unavailable_last_folder_is_explained_and_checked_again(self):
+        missing = self.root / "share" / "REF"
+        with patch("ui_qt.quick.shell_services._RESTORE_RETRY_MS", 50):
+            bridge = self.restarted(missing)
+            self.wait(lambda: "not available" in bridge._auto_snapshot()["autoMessage"])
+            bridge._auto_tick()
+            self.assertIsNone(bridge._auto_job)
+            self.assertEqual((bridge._folder, bridge._auto_folder), ("", ""))
+            self.assertEqual(sum("not available" in line for line in bridge._log), 1)
+            missing.mkdir(parents=True)
+            self.wait(lambda: bridge._auto_folder == str(missing))
+        self.assertEqual(bridge._folder, str(missing))
+        self.assertEqual(bridge._auto_restore_notice, "")
+
+    def test_a_share_that_does_not_answer_blocks_neither_start_nor_closing(self):
+        from threading import Event
+        answer = Event()
+        self.addCleanup(answer.set)
+        with patch("ui_qt.quick.shell_services._folder_available", lambda _: answer.wait(30)):
+            started = monotonic()
+            bridge = self.restarted()
+            self.assertLess(monotonic() - started, 5)
+            self.assertIn("Checking the last folder", bridge._auto_snapshot()["autoMessage"])
+            other = self.root / "other"
+            other.mkdir()
+            bridge.setSourcePath(str(other))
+            answer.set()
+            # The other page keeps its new folder. DR/R still has its last sample.
+            self.wait(lambda: not bridge._auto_restore_notice)
+            self.assertEqual((bridge._folder, bridge._auto_folder), (str(other), str(self.root)))
+            started = monotonic()
+            bridge.close()
+            self.assertLess(monotonic() - started, 5)
+
+    def test_other_pages_never_replace_the_last_drr_sample(self):
+        old, new = self.root / "YZ365", self.root / "YZ900"
+        for folder in (old, new):
+            folder.mkdir()
+        for page in ("pl", "cmp", "power", "mcd", "shg", "megasweep"):
+            with self.subTest(page):
+                (self.root / "settings.ini").unlink(missing_ok=True)
+                bridge = self.session()
+                last = lambda key: bridge.settings.value(key)
+                bridge.setSourcePath(str(old))
+                bridge.selectWorkflow(page)
+                bridge.selectWorkflow("drr")
+                bridge.setSourcePath(str(new))
+                bridge.selectWorkflow(page)
+                self.app.processEvents()
+                # Looking at another page is no choice of a folder.
+                self.assertEqual((last("data/last_folder"), last("drr/last_folder")), (str(new),) * 2)
+                bridge.close()
+                bridge = self.session()
+                bridge.restoreSourceFolder()
+                self.assertEqual((bridge._folder, bridge._auto_folder), (str(new),) * 2)
+                # Choosing a folder on that page is one, but not for DR/R.
+                bridge.selectWorkflow(page)
+                bridge.setSourcePath(str(old))
+                self.app.processEvents()
+                self.assertEqual((last("data/last_folder"), last("drr/last_folder")), (str(old), str(new)))
+                bridge.close()
+                bridge = self.session()
+                bridge.restoreSourceFolder()
+                self.assertEqual((bridge._folder, bridge._auto_folder), (str(old), str(new)))
+                bridge.selectWorkflow("drr")
+                self.assertEqual(bridge._folder, str(new))
+                bridge.close()
+
+    def test_a_folder_chosen_before_opening_drr_is_used_there(self):
+        old, new = self.root / "YZ365", self.root / "YZ900"
+        for folder in (old, new):
+            folder.mkdir()
+        bridge = self.restarted(old, last_folder=str(old))
+        bridge.setSourcePath(str(new))
+        bridge.selectWorkflow("drr")
+        bridge._auto_tick()
+        self.assertEqual((bridge._folder, bridge._auto_folder), (str(new),) * 2)
+        self.assertEqual(bridge.settings.value("drr/last_folder"), str(new))
+
+    def test_a_file_opened_directly_makes_its_sample_the_last_one(self):
+        from PySide6.QtCore import QUrl
+        old = self.root / "YZ365"
+        old.mkdir()
+        bridge = self.session()
+        bridge.selectWorkflow("drr")
+        bridge.setSourcePath(str(old))
+        from tests.drr_dual_detector_helpers import dual_run
+        sample = self.root / "YZ900"
+        sample.mkdir()
+        path = dual_run(sample, "run-a", ["TGonly"])["TGonly", "pixis"]
+        bridge.selectFiles([QUrl.fromLocalFile(str(path))])
+        self.review_wait(bridge)
+        self.assertEqual(bridge.settings.value("drr/last_folder"), str(sample))
+
+    def test_a_restored_parent_folder_is_not_processed(self):
+        self.base_csv("TGonly", 14)
+        self.reference("n_background", 15)
+        (self.root / "YZ900" / "REF").mkdir(parents=True)
+        bridge = self.restarted()
+        self.wait(lambda: bridge._auto_folder)
+        self.settle(bridge)
+        self.assertIn("parent folder", bridge._auto_snapshot()["autoMessage"])
+        self.assertFalse((self.root / "Processed Data").exists())
+        # Opening the folder in DR/R is a decision of the user and works as before.
+        bridge.selectWorkflow("drr")
+        self.settle(bridge)
+        self.assertTrue(list(self.root.rglob("*.dat")), bridge._auto_error)
+
+    def test_measurements_of_other_workflows_in_a_restored_folder_are_left_alone(self):
+        path = self.base_csv("TGonly", 14)
+        log = self.root / "sample.experiment.events.jsonl"
+        for old, new in (("3.6KREF", "3.6KPL"), ("3.6KPL", "3.6K")):
+            renamed = path.with_name(path.name.replace(old, new))
+            log.write_text(log.read_text(encoding="utf-8").replace(path.name, renamed.name), encoding="utf-8")
+            path = path.rename(renamed)
+            with self.subTest(name=path.name):
+                bridge = self.restarted()
+                self.wait(lambda: bridge._auto_folder)
+                self.settle(bridge)
+                self.assertIn("No reflection", bridge._auto_snapshot()["autoMessage"])
+                self.assertFalse((self.root / "Processed Data").exists())
+
+    def test_dual_detector_scans_without_file_events_are_saved_with_both_frames(self):
+        from tests.drr_dual_detector_helpers import dual_run
+        paths = {**dual_run(self.root, "run-a", ["TG−1BG=0"], points=31),
+                 **dual_run(self.root, "run-b", ["TGonly", "BGonly"])}
+        before = {p: p.read_bytes() for p in (self.root / "Initial Data").rglob("*") if p.is_file()}
+        # A scan the user already saved is left alone.
+        bridge = self.bridge()
+        bridge.setSourcePath(str(self.root))
+        bridge.setParameter("autoPreview", True)
+        done = paths["TGonly", "pixis"]
+        bridge._review_select((str(done),))
+        self.review_wait(bridge)
+        bridge.invoke("export")
+        self.review_wait(bridge)
+        exports = self.root / "Processed Data/DRR"
+        saved = {p: p.read_bytes() for p in exports.iterdir() if not p.name.startswith(".")}
+        self.assertTrue(any(p.suffix == ".dat" for p in saved), bridge.snapshot["status"])
+        bridge._auto_enabled = True
+        bridge.settings.setValue("drr/auto_save_since", 0.)
+        self.settle(bridge)
+        entries = {tuple(e["files"]): e for e in ledger.read(self.root).values()}
+        wanted = {(p.relative_to(self.root).as_posix(),) for p in paths.values()}
+        self.assertEqual(set(entries), wanted, bridge._auto_error)
+        for entry in entries.values():
+            self.assertEqual((entry["default"], set(entry["results"]), entry["complete"]), ("self", {"self", "self-first"}, True))
+        self.assertEqual(len(list(exports.glob("*d2E*.png"))), 12)
+        # One frame of this group was saved by hand. Only the other one is added.
+        entry = entries[(done.relative_to(self.root).as_posix(),)]
+        self.assertEqual(set(entry["own"]), {p.name for p in saved if p.name.endswith(".metadata.json")})
+        self.assertEqual(saved, {p: p.read_bytes() for p in saved})
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def session(self, **values):
+        from ui_qt.quick.application_bridge import QuickApplicationBridge
+        settings = QSettings(str(self.root / "settings.ini"), QSettings.IniFormat)
+        for key, value in values.items():
+            settings.setValue("drr/" + key, value)
+        bridge = QuickApplicationBridge(settings=settings)
+        self.addCleanup(bridge.close)
+        return bridge
+
+    def test_auto_save_starts_on_and_every_choice_is_kept(self):
+        from time import time
+        before = time()
+        bridge = self.session()
+        self.assertTrue(bridge._auto_enabled and bridge._auto_timer.isActive())
+        since = bridge._auto_since()
+        self.assertTrue(before <= since <= time())
+        bridge.close()
+        # A restart keeps the moment, so work finished in between is caught up.
+        sleep(.02)
+        bridge = self.session()
+        self.assertEqual((bridge._auto_enabled, bridge._auto_since()), (True, since))
+        bridge.selectWorkflow("drr")
+        bridge.setParameter("autoSave", False)
+        bridge.close()
+        for _ in range(2):
+            bridge = self.session()
+            self.assertFalse(bridge._auto_enabled or bridge._auto_timer.isActive())
+            self.assertEqual(bridge._auto_since(), since)
+            bridge.close()
+
+    def test_a_missing_or_damaged_moment_means_now_and_never_everything(self):
+        from time import time
+        for value in (None, "damaged"):
+            before = time()
+            bridge = self.session(auto_save=True, **({} if value is None else dict(auto_save_since=value)))
+            self.assertGreaterEqual(bridge._auto_since(), before)
+            bridge.settings.remove("drr/auto_save_since")
+            bridge.close()
+
+    def test_work_finished_while_closed_is_saved_after_a_restart(self):
+        bridge = self.session()
+        since = bridge._auto_since()
+        bridge.close()
+        group = self.base_csv("TGonly", 14)
+        (self.root / "sample.experiment.events.jsonl").unlink()  # Then the file time counts.
+        os.utime(group, (since + 60,) * 2)
+        with patch("core.drr_quick_review.time.time", lambda: since + 600):
+            bridge = self.restarted(since=since)
+            self.wait(lambda: bridge._auto_folder)
+            self.settle(bridge)
+        self.assertTrue(self.entry(group), bridge._auto_error)
+
+    def test_two_windows_never_save_the_same_group_twice(self):
+        groups = [self.base_csv(name, minute) for name, minute in (("TGonly", 14), ("BGonly", 16))]
+        self.reference("n_background", 15)
+        first, second = self.restarted(), self.restarted()
+        self.wait(lambda: first._auto_folder and second._auto_folder)
+        saves, waits = [], []
+        for bridge in (first, second):
+            real = bridge._auto_saved
+            bridge._auto_saved = lambda files, *a, real=real: (saves.append(files), real(files, *a))
+        deadline = monotonic() + 60
+        while monotonic() < deadline:
+            for bridge in (first, second):
+                bridge._auto_tick()
+                waits.append("Another DPTK window" in bridge._auto_message)
+            self.app.processEvents()
+            if first._auto_token and second._auto_token and first._auto_job is second._auto_job is None:
+                break
+            sleep(.01)
+        self.assertEqual(sorted(saves), sorted((g.name,) for g in groups), (first._auto_error, second._auto_error))
+        self.assertTrue(any(waits))
+        self.assertEqual(len(list(self.root.rglob("*.dat"))), 4)
+
+    def test_the_folder_lock_ends_with_its_process(self):
+        import subprocess
+        import sys
+        code = ("import os, sys; from core.drr_auto_ledger import FolderLease; "
+                "print(FolderLease().hold(sys.argv[1], create=True), flush=True); os._exit(9)")
+        lease = ledger.FolderLease()
+        self.assertIsNone(lease.hold(str(self.root)))
+        result = subprocess.run([sys.executable, "-c", code, str(self.root)], capture_output=True, text=True,
+                                cwd=Path(__file__).resolve().parents[1])
+        self.assertEqual(result.stdout.strip(), "True", result.stderr)
+        self.assertTrue(lease.hold(str(self.root)))
+        self.assertFalse(ledger.FolderLease().hold(str(self.root)))
+        lease.release()
+
+    def catch_up_samples(self, hours_ago=2., **kwargs):
+        from time import time
+        from tests.drr_dual_detector_helpers import dual_run
+        paths = {**dual_run(self.root, "run-a", ["TG−1BG=0"], hours_ago=hours_ago + 1, **kwargs),
+                 **dual_run(self.root, "run-b", ["TGonly", "BGonly"], hours_ago=hours_ago, **kwargs)}
+        return paths, time()
+
+    def test_recent_older_groups_are_saved_newest_first_without_asking(self):
+        paths, now = self.catch_up_samples()
+        bridge = self.restarted(since=now)
+        self.wait(lambda: bridge._auto_folder)
+        order, running = [], []
+        real = bridge._auto_saved
+
+        def saved(files, *args):
+            order.append(files[0])
+            running.append((bridge._auto_snapshot()["autoRunning"], bridge._auto_count))
+            real(files, *args)
+        bridge._auto_saved = saved
+        self.settle(bridge)
+        self.assertEqual(len(order), 6, bridge._auto_error)
+        self.assertEqual({"TG−1BG=0" in name for name in order[:4]}, {False})
+        self.assertEqual(running, [(True, n) for n in range(6, 0, -1)])
+        self.assertEqual((bridge._auto_snapshot()["autoRunning"], bridge._auto_count), (False, 0))
+
+    def test_groups_of_an_older_sample_wait_for_the_button(self):
+        paths, now = self.catch_up_samples(hours_ago=8 * 24)
+        bridge = self.restarted(since=now)
+        self.wait(lambda: bridge._auto_folder)
+        self.settle(bridge)
+        self.assertEqual(bridge._auto_count, 6)
+        self.assertFalse(list(self.root.rglob("*.dat")))
+        bridge._auto_process_unsaved()
+        self.wait(lambda: not bridge._auto_backlog and bridge._auto_job is None, timeout=90)
+        self.assertEqual(len(ledger.read(self.root)), 6, bridge._auto_error)
+
+    def test_older_groups_wait_while_a_measurement_runs(self):
+        from ui_qt.quick.drr_auto_process import survey
+        from tests.drr_dual_detector_helpers import dual_run
+        paths, now = self.catch_up_samples()
+        look = lambda **kwargs: survey(str(self.root), since=now, skipped={}, waited={},
+                                       **{"backlog": False, "catch_up": True, **kwargs})
+        self.assertTrue(look().old)
+        running = dual_run(self.root, "run-c", ["BNbackground"], status="running", hours_ago=.02)
+        found = look()
+        self.assertEqual((found.files, found.backlog, found.paused), ((), 6, True))
+        self.assertLessEqual(found.recheck, now + 90)
+        self.assertTrue(look(backlog=True).old)  # An explicit request does not wait.
+        for path in running.values():
+            os.utime(path, (now - 3600,) * 2)
+        with patch("ui_qt.quick.drr_auto_process.time", lambda: now + 3600):
+            self.assertTrue(look().old)
+
+    def test_stopping_ends_the_catch_up_for_the_session_but_not_new_work(self):
+        from time import time
+        paths, now = self.catch_up_samples()
+        bridge = self.restarted(since=now)
+        self.wait(lambda: bridge._auto_folder)
+        bridge._auto_tick()
+        self.wait(lambda: bridge._auto_catching and bridge._auto_stage == "save" and bridge._auto_job is not None)
+        bridge._auto_process_unsaved()
+        self.settle(bridge)
+        self.assertEqual(len(ledger.read(self.root)), 1)
+        self.assertTrue(all(e["complete"] for e in ledger.read(self.root).values()))
+        self.assertEqual((bridge._auto_count, bridge._auto_catching), (5, False))
+        bridge._auto_parameter(False)
+        bridge._auto_parameter(True)
+        bridge.settings.setValue("drr/auto_save_since", now)
+        self.settle(bridge)
+        self.assertEqual(len(ledger.read(self.root)), 1)
+        from tests.drr_dual_detector_helpers import dual_run
+        dual_run(self.root, "run-c", ["TGonly"], sample="YZ900_p2", hours_ago=-1)
+        for path in self.root.rglob("*_p2_*"):
+            os.utime(path, (time() + 5,) * 2)
+        self.settle(bridge)
+        self.assertEqual(len(ledger.read(self.root)), 3, bridge._auto_error)
+
+    def save_by_hand(self, bridge, path, frame):
+        """Choose one frame as background and press Save, as a person does."""
+        enabled, bridge._auto_enabled = bridge._auto_enabled, False
+        bridge.selectWorkflow("drr")
+        bridge.setSourcePath(str(self.root))
+        bridge._review_select((str(path),))
+        self.review_wait(bridge)
+        from ui_qt.quick.drr_auto_process import temporary_choice
+        bridge._review_preview(temporary_choice(frame), manual=True)
+        self.review_wait(bridge)
+        bridge.invoke("export")
+        self.review_wait(bridge)
+        bridge._auto_enabled = enabled
+        self.assertIn("Export completed", bridge.snapshot["status"])
+
+    def payloads(self, entry):
+        base = self.root / "Processed Data/DRR"
+        return {kind: [json.loads((base / n).read_text(encoding="utf-8")) for n in row["metadata"]]
+                for kind, row in entry["results"].items()}
+
+    def test_both_frames_are_saved_with_their_gates_and_can_be_switched(self):
+        group = self.base_csv("TGonly", 14)
+        bridge = self.auto()
+        entry = self.entry(group)
+        self.assertEqual((entry["default"], set(entry["results"])), ("self", {"self", "self-first"}), bridge._auto_error)
+        self.assertIn("Self Last", bridge._auto_message)
+        self.assertIn("Self First", bridge._auto_message)
+        for kind, label, row in (("self", "Last", -1), ("self-first", "First", 0)):
+            for payload in self.payloads(entry)[kind]:
+                self.assertEqual(payload["png_background"], label)
+                self.assertTrue(payload["display_title"].endswith(label))
+                frame = payload["reference_frame"]
+                self.assertEqual((frame["frame"], frame["TG"] > 0, frame["BG"]), (label.lower(), row < 0, 0))
+        from core.loader import load_dat
+        for kind, row in (("self", -1), ("self-first", 0)):
+            name = next(n for n in entry["results"][kind]["metadata"] if "d2E" not in n)
+            cube = load_dat(self.root / "Processed Data/DRR" / name.replace(".metadata.json", ".dat"))
+            zero = np.abs(cube.Z).max(axis=1) < 1e-9
+            self.assertEqual(np.flatnonzero(zero).tolist(), [len(cube.gate) - 1 if row else 0])
+        # A report shows both frames as backgrounds of one measurement.
+        from core.report.catalog import collect
+        maps = [m for m in collect(self.root, every_background=True) if m["workflow"] == "DRR"]
+        self.assertEqual(sorted((m["drr_background"], m["product"]) for m in maps),
+                         sorted((b, p) for b in ("First", "Last") for p in {m["product"] for m in maps}))
+        self.assertEqual((len(maps), len({m["drr_measurement"] for m in maps}), {m["drr_recommended"] for m in maps}),
+                         (4, 1, {"Last"}))
+        self.assertEqual({m["drr_background"] for m in collect(self.root)}, {"Last"})
+        bridge._review_select((str(group),))
+        self.review_wait(bridge)
+        review = bridge.snapshot["drrReview"]
+        self.assertEqual([c["text"] for c in review["choices"]], ["Self Last · temporary", "Self First · temporary"])
+        bridge.setParameter("reviewReference", review["choices"][1]["source"])
+        self.review_wait(bridge)
+        self.assertEqual(bridge._drr_products.request.background_mode, "self-first")
+        self.assertEqual((self.entry(group)["default"], bool(self.entry(group).get("manual"))), ("self-first", False))
+        self.assertEqual(bridge.snapshot["drrReview"]["choices"][bridge.snapshot["drrReview"]["selected"]]["text"],
+                         "Self First · temporary")
+        # Comparing the frames does not keep a measured reference from taking over.
+        self.reference("n_background", 15)
+        self.settle(bridge)
+        self.assertEqual((self.entry(group)["default"], set(self.entry(group)["results"])),
+                         ("n", {"n", "self", "self-first"}))
+
+    def check_missing_frame(self, frame, other):
+        from tests.drr_dual_detector_helpers import dual_run
+        path = dual_run(self.root, "run-" + frame, ["TGonly"], sample=f"YZ_{frame}")["TGonly", "andor_ingaas"]
+        bridge = self.bridge()
+        bridge._auto_enabled = False
+        exports = self.root / "Processed Data/DRR"
+        before = set(exports.iterdir()) if exports.is_dir() else set()
+        self.save_by_hand(bridge, path, frame)
+        saved = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in set(exports.iterdir()) - before
+                 if not p.name.startswith(".")}
+        names = {p.name for p in saved if p.name.endswith(".metadata.json")}
+        self.assertTrue(names)
+        bridge._auto_enabled = True
+        bridge.settings.setValue("drr/auto_save_since", 0.)
+        self.settle(bridge)
+        key = ledger.group_id([path.relative_to(self.root).as_posix()])
+        entry = ledger.read(self.root)[key]
+        self.assertEqual((entry["default"], set(entry["results"]), set(entry["own"])),
+                         (frame, {"self", "self-first"}, names), bridge._auto_error)
+        self.assertEqual(set(entry["results"][frame]["metadata"]), names)
+        self.assertFalse(names & set(entry["results"][other]["metadata"]))
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in saved}, saved)
+        files = set(exports.iterdir())
+        self.settle(bridge)
+        self.assertEqual(set(exports.iterdir()), files)
+        # A reference measured later is added. Every file stays, automatic or not.
+        everything = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files if not p.name.startswith(".")}
+        dual_run(self.root, "ref-" + frame, ["BNbackground"], sample=f"YZ_{frame}")
+        self.settle(bridge)
+        entry = ledger.read(self.root)[key]
+        self.assertEqual((entry["default"], set(entry["results"])), (frame, {frame, other, "bn"}), bridge._auto_error)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in everything}, everything)
+
+    def test_first_saved_by_hand_gets_only_last(self):
+        self.check_missing_frame("self-first", "self")
+
+    def test_last_saved_by_hand_gets_only_first(self):
+        self.check_missing_frame("self", "self-first")
+
+    def test_the_yz900_folder_gets_one_more_frame_in_each_of_six_groups(self):
+        from tests.drr_dual_detector_helpers import dual_run
+        paths = {**dual_run(self.root, "run-p1-c", ["TG−1BG=0"], points=31, hours_ago=3),
+                 **dual_run(self.root, "run-p1-ab", ["TGonly", "BGonly"], hours_ago=2)}
+        raw = {p: p.read_bytes() for p in (self.root / "Initial Data").rglob("*") if p.is_file()}
+        bridge = self.bridge()
+        bridge._auto_enabled = False
+        for (_, detector), path in paths.items():
+            self.save_by_hand(bridge, path, "self-first" if detector == "andor_ingaas" else "self")
+        bridge.close()
+        exports = self.root / "Processed Data/DRR"
+        saved = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in exports.iterdir()
+                 if p.suffix in (".png", ".dat") or p.name.endswith(".metadata.json")}
+        # The updated app starts for the first time: Auto Save is on, everything here is older.
+        settings = QSettings(str(self.root / "settings.ini"), QSettings.IniFormat)
+        from time import time
+        bridge = self.restarted(since=time())
+        self.wait(lambda: bridge._auto_folder)
+        self.settle(bridge)
+        entries = {e["files"][0]: e for e in ledger.read(self.root).values()}
+        self.assertEqual(len(entries), 6, bridge._auto_error)
+        for (_, detector), path in paths.items():
+            entry = entries[path.relative_to(self.root).as_posix()]
+            self.assertEqual((entry["default"], set(entry["results"])),
+                             ("self-first" if detector == "andor_ingaas" else "self", {"self", "self-first"}))
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in saved}, saved)
+        self.assertEqual({p: p.read_bytes() for p in raw}, raw)
+        new = [p for p in exports.iterdir() if p not in saved and not p.name.startswith(".")]
+        self.assertEqual([len([p for p in new if p.suffix == s]) for s in (".png", ".dat")], [12, 12])
+        self.assertEqual(bridge.snapshot["drrAuto"]["skipped"], 0)
+
+    def test_groups_with_both_frames_or_a_reference_saved_by_hand_are_skipped(self):
+        group, other = self.base_csv("TGonly", 14), self.base_csv("BGonly", 13)
+        bridge = self.bridge()
+        bridge._auto_enabled = False
+        for frame in "self", "self-first":
+            self.save_by_hand(bridge, group, frame)
+        self.save_by_hand(bridge, other, "self")
+        bridge._auto_enabled = True
+        bridge.settings.setValue("drr/auto_save_since", 0.)
+        self.reference("n_background", 15)
+        self.settle(bridge)
+        self.assertEqual((ledger.read(self.root), bridge._auto_count), ({}, 0), bridge._auto_error)
+
+    def test_default_frame_follows_the_last_choice_for_each_detector(self):
+        from tests.drr_dual_detector_helpers import dual_run
+        first = dual_run(self.root, "run-a", ["TGonly"])
+        bridge = self.bridge()
+        bridge._auto_enabled = False
+        self.save_by_hand(bridge, first["TGonly", "andor_ingaas"], "self-first")
+        self.save_by_hand(bridge, first["TGonly", "pixis"], "self")
+        self.assertEqual({d: k for d, (k, _) in bridge._auto_frames().items()},
+                         {"andor_ingaas": "self-first", "lightfield": "self"})
+        second = dual_run(self.root, "run-b", ["BGonly"])
+        plain = self.base_csv("BGonly", 14)
+        # Saves made before this version are read from their metadata.
+        bridge.settings.remove("drr/self_frames")
+        bridge._auto_enabled = True
+        bridge.settings.setValue("drr/auto_save_since", 0.)
+        self.settle(bridge)
+        entries = {e["files"][0]: e for e in ledger.read(self.root).values()}
+        default = lambda path: entries[path.relative_to(self.root).as_posix()]["default"]
+        self.assertEqual((default(second["BGonly", "andor_ingaas"]), default(second["BGonly", "pixis"]), default(plain)),
+                         ("self-first", "self", "self"), bridge._auto_error)
+        self.assertEqual(bridge._auto_frames()["andor_ingaas"][0], "self-first")
+        # Another sample starts with the remembered choice.
+        from ui_qt.quick.drr_auto_process import frame_choice
+        other = self.root / "elsewhere"
+        path = dual_run(other, "run-c", ["TGonly"])["TGonly", "andor_ingaas"]
+        self.assertEqual(frame_choice(other, (path.relative_to(other).as_posix(),), bridge._auto_frames())[1][0],
+                         "self-first")
+
+    def test_a_record_of_an_earlier_version_gets_the_missing_frame_once(self):
+        group = self.base_csv("TGonly", 14)
+        bridge = self.auto()
+        key, entry = next(iter(ledger.read(self.root).items()))
+        for name in entry["results"].pop("self-first")["metadata"]:
+            for path in ledger.outputs_of(self.root, name):
+                path.unlink()
+        del entry["frames"]
+        ledger.update(self.root, key, lambda _: entry)
+        files = {p: p.read_bytes() for p in (self.root / "Processed Data/DRR").iterdir() if not p.name.startswith(".")}
+        self.settle(bridge)
+        self.assertEqual(set(self.entry(group)["results"]), {"self", "self-first"}, bridge._auto_error)
+        self.assertEqual({p: p.read_bytes() for p in files}, files)
+        self.assertTrue(self.entry(group)["frames"])
+
+    def test_every_page_shows_the_state_of_auto_save(self):
+        self.base_csv("TGonly", 14)
+        self.reference("n_background", 15)
+        bridge = self.restarted()
+        status = lambda: bridge.snapshot["drrAuto"]
+        self.wait(lambda: bridge._auto_folder)
+        self.assertEqual((status()["text"], status()["folder"]), ("Checking this folder…", self.root.name))
+        self.settle(bridge)
+        for page in "pl", "cmp", "report", "drr":
+            bridge.selectWorkflow(page)
+            self.assertEqual((status()["enabled"], status()["path"]), (True, str(self.root)), page)
+        bridge._auto_message = ""
+        self.assertEqual(status()["text"], "Checked. No older data to process.")
+        self.settle(bridge)
+        bridge.selectWorkflow("pl")
+        bridge.setParameter("autoSave", False)
+        self.assertEqual((status()["enabled"], status()["tone"]), (False, "off"))
+        self.assertFalse(bridge.settings.value("drr/auto_save", type=bool))
+        bridge.setParameter("autoSave", True)
+        self.assertTrue(bridge._auto_enabled and bridge._auto_timer.isActive())
+
+    def test_skipped_files_are_listed_with_reasons_and_logged_once(self):
+        from tests.drr_dual_detector_helpers import dual_run
+        dual_run(self.root, "run-short", ["TGonly"], drop=3)
+        dual_run(self.root, "run-odd", ["BGonly"], sample="YZ900_p2", status="failed")
+        bridge = self.restarted()
+        self.wait(lambda: bridge._auto_folder)
+        with self.assertLogs("dptk", "WARNING") as log:
+            self.settle(bridge)
+        status = bridge.snapshot["drrAuto"]
+        rows = bridge.autoSaveDetails()
+        self.assertEqual((status["skipped"], len(rows), status["tone"]), (4, 4, "warning"))
+        self.assertTrue(all(r["reason"] for r in rows))
+        self.assertEqual(status["first"], f"{Path(rows[0]['file']).name}: {rows[0]['reason']}")
+        text = "\n".join(log.output)
+        for row in rows:
+            self.assertEqual(text.count(row["file"]), 1)
+        with self.assertNoLogs("dptk", "WARNING"):
+            self.settle(bridge)
+
+    def test_a_failed_group_is_logged_and_listed(self):
+        from ui_qt.quick import drr_auto_process as auto
+        group = self.base_csv("TGonly", 14)
+        self.reference("n_background", 15)
+        bridge = self.restarted()
+        self.wait(lambda: bridge._auto_folder)
+        with patch.object(auto, "save", side_effect=OSError("disk full")), self.assertLogs("dptk", "WARNING") as log:
+            self.settle(bridge)
+        self.assertEqual(bridge.autoSaveDetails(), [dict(file=group.name, reason="Processing failed: disk full")])
+        self.assertEqual("\n".join(log.output).count("disk full"), 1)
+        self.assertEqual(bridge.snapshot["drrAuto"]["skipped"], 1)
 
     def test_saves_every_background_and_restores_the_quietest_default(self):
         group = self.base_csv("TGonly", 14)
@@ -284,52 +886,31 @@ class AutoSaveTests(unittest.TestCase):
                          ("n", {"n", "bn"}))
 
     def test_a_new_reference_is_compared_before_anything_is_replaced(self):
-        from ui_qt.quick import drr_auto_process as auto
         group = self.base_csv("TGonly", 14)
         old = self.reference("n_background_a", 40)
         bridge = self.auto()
-        exports, trash = self.root / "Processed Data/DRR", []
-
-        def recycle(path):
-            trash.append(Path(path).name)
-            Path(path).unlink()
-            return True
+        exports = self.root / "Processed Data/DRR"
 
         def state():
             return {p.name: p.stat().st_mtime_ns for p in exports.iterdir() if not p.name.startswith(".")}
         before, first = state(), self.entry(group)
         self.assertEqual(first["results"]["n"]["source"], old.name)
-        with patch("PySide6.QtCore.QFile.moveToTrash", side_effect=recycle), \
-                patch.object(auto, "_reported", return_value=False):
-            # Farther away: compared in memory, nothing is written.
-            self.reference("n_background_b", 58)
-            self.settle(bridge)
-            self.assertEqual(bridge._auto_error, "")
-            self.assertEqual(before, state())
-            self.assertGreater(len(self.entry(group)["seen"]), len(first["seen"]))
-            self.assertEqual(self.entry(group)["results"]["n"]["source"], old.name)
-            # Nearer: becomes the choice and replaces the old files.
-            near = self.reference("n_background_c", 15)
-            self.settle(bridge)
+        # Farther away: compared in memory, nothing is written.
+        self.reference("n_background_b", 58)
+        self.settle(bridge)
+        self.assertEqual(bridge._auto_error, "")
+        self.assertEqual(before, state())
+        self.assertGreater(len(self.entry(group)["seen"]), len(first["seen"]))
+        self.assertEqual(self.entry(group)["results"]["n"]["source"], old.name)
+        # Nearer: becomes the choice under new names. The old files stay, hidden from the history.
+        near = self.reference("n_background_c", 15)
+        self.settle(bridge)
         entry = self.entry(group)
         self.assertEqual(entry["results"]["n"]["source"], near.name, bridge._auto_error)
-        self.assertEqual(len(list(exports.glob("*_d2E*.dat"))), 1)
-        self.assertEqual(len(list(exports.glob("*.dat"))), 2)
-        self.assertTrue(trash)
-        self.assertFalse(entry["superseded"])
-
-    def test_a_reported_default_keeps_its_replaced_files(self):
-        from ui_qt.quick import drr_auto_process as auto
-        group = self.base_csv("TGonly", 14)
-        self.reference("n_background_a", 40)
-        bridge = self.auto()
-        old = self.entry(group)["results"]["n"]["metadata"]
-        with patch.object(auto, "_reported", return_value=True), \
-                patch("PySide6.QtCore.QFile.moveToTrash", return_value=False):
-            self.reference("n_background_c", 15)
-            self.settle(bridge)
-        self.assertEqual(self.entry(group)["superseded"], old)
-        self.assertTrue(all((self.root / "Processed Data/DRR" / n).is_file() for n in old))
+        self.assertEqual(before, {k: v for k, v in state().items() if k in before})
+        self.assertEqual(len(list(exports.glob("*.dat"))), 4)
+        self.assertEqual(entry["superseded"], first["results"]["n"]["metadata"])
+        self.assertTrue(set(entry["superseded"]) <= ledger.alternates(self.root, every=True))
 
     def test_self_last_is_only_a_temporary_default(self):
         group = self.base_csv("TGonly", 14)
@@ -337,21 +918,15 @@ class AutoSaveTests(unittest.TestCase):
         entry = self.entry(group)
         self.assertEqual(entry["default"], "self", bridge._auto_error)
         self.assertEqual(entry["results"]["self"]["quality"], "temporary")
-        exports, trash = self.root / "Processed Data/DRR", []
-        temporary = entry["results"]["self"]["metadata"]
-
-        def recycle(path):
-            trash.append(Path(path).name)
-            Path(path).unlink()
-            return True
-        with patch("PySide6.QtCore.QFile.moveToTrash", side_effect=recycle), \
-                patch("ui_qt.quick.drr_auto_process._reported", return_value=False):
-            self.reference("n_background", 15)
-            self.settle(bridge)
+        exports = self.root / "Processed Data/DRR"
+        self.assertEqual(set(entry["results"]), {"self", "self-first"})
+        temporary = {n for r in entry["results"].values() for n in r["metadata"]}
+        self.reference("n_background", 15)
+        self.settle(bridge)
         entry = self.entry(group)
-        self.assertEqual((entry["default"], set(entry["results"])), ("n", {"n"}))
-        self.assertTrue(set(temporary) <= set(trash))
-        self.assertEqual(len(list(exports.glob("*.dat"))), 2)
+        self.assertEqual((entry["default"], set(entry["results"])), ("n", {"n", "self", "self-first"}))
+        self.assertEqual(len(list(exports.glob("*.dat"))), 6)
+        self.assertTrue(temporary <= ledger.alternates(self.root, every=True))
 
     def test_repeated_measurement_with_the_same_name_is_saved_again(self):
         group = self.base_csv("TGonly", 14)
@@ -464,9 +1039,8 @@ class AutoSaveTests(unittest.TestCase):
         manual = {p: p.read_bytes() for p in exports.iterdir() if not p.name.startswith(".")}
         self.assertEqual(automatic, {p: manual[p] for p in automatic})
         # A nearer reference later changes neither of them.
-        with patch("PySide6.QtCore.QFile.moveToTrash", side_effect=AssertionError):
-            self.reference("n_background_near", 15)
-            self.settle(bridge)
+        self.reference("n_background_near", 15)
+        self.settle(bridge)
         self.assertEqual(manual, {p: p.read_bytes() for p in exports.iterdir() if not p.name.startswith(".")})
 
     def test_remembered_colors_never_saturate_a_new_map(self):
@@ -497,7 +1071,7 @@ class AutoSaveTests(unittest.TestCase):
         from types import SimpleNamespace
         group = self.base_csv("TGonly", 14)
         self.reference("n_background", 15)
-        average = SimpleNamespace(measurement_files=(group.name, "another_repeat.csv"))
+        average = SimpleNamespace(measurement_files=(group.name, "another_repeat.csv"), saved_time=4e9, metadata_path="a")
         with patch("core.drr_sources._read_all_drr_metadata", return_value=({}, [average])):
             bridge = self.auto()
             self.assertEqual(bridge.snapshot["drrReview"]["autoBacklog"], 0)
@@ -509,7 +1083,7 @@ class AutoSaveTests(unittest.TestCase):
         self.reference("n_background", 15)
         old = group.stat().st_mtime - 10 * 3600
         os.utime(other, (old, old))
-        average = SimpleNamespace(measurement_files=(group.name, other.name))
+        average = SimpleNamespace(measurement_files=(group.name, other.name), saved_time=4e9, metadata_path="a")
         with patch("core.drr_sources._read_all_drr_metadata", return_value=({}, [average])), \
                 patch("ui_qt.quick.drr_auto_process.last_kind", return_value=""):
             bridge = self.auto()
@@ -526,34 +1100,52 @@ class AutoSaveTests(unittest.TestCase):
         first, second = self.aged("TGonly", 14, 30), self.aged("TGonly_001", 16, 10)
         self.reference("n_background", 15)
         self.reference("BNbackground", 13, ripple=.02)
-        exports, trash = self.root / "Processed Data/DRR", []
-
-        def recycle(path):
-            trash.append(Path(path).name)
-            Path(path).unlink()
-            return True
-        with patch("core.drr_batches._SHIFT", 1), patch("ui_qt.quick.drr_auto_process._reported", return_value=False), \
-                patch("PySide6.QtCore.QFile.moveToTrash", side_effect=recycle):
+        exports = self.root / "Processed Data/DRR"
+        with patch("core.drr_batches._SHIFT", 1):
             bridge = self.auto()
             old = self.entry(first, second)
             self.assertTrue(old and old["average"], bridge._auto_error)
             self.assertEqual((old["default"], set(old["results"])), ("n", {"n", "bn"}))
             self.assertEqual(len(ledger.read(self.root)), 3)
-            self.assertFalse(trash)
+            before = {p: p.read_bytes() for p in exports.iterdir() if not p.name.startswith(".")}
             third = self.aged("TGonly_002", 18, 1)
             self.settle(bridge)
         new = self.entry(first, second, third)
         self.assertTrue(new and new["average"], bridge._auto_error)
         self.assertIsNone(self.entry(first, second))
         for row in old["results"].values():
-            self.assertTrue(set(row["metadata"]) <= set(trash))
+            self.assertTrue(set(row["metadata"]) <= set(new["superseded"]))
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
         self.assertEqual(sum(bool(e.get("average")) for e in ledger.read(self.root).values()), 1)
-        # Every batch keeps its own result: three groups and one average.
-        self.assertEqual(len(list(exports.glob("*.dat"))), 16)
+        # Every batch keeps its own result: three groups, one average and the one it replaced.
+        self.assertEqual(len(list(exports.glob("*.dat"))), 20)
         stamps = {p: p.stat().st_mtime_ns for p in exports.iterdir()}
         with patch("core.drr_batches._SHIFT", 1):
             self.settle(bridge)
         self.assertEqual(stamps, {p: p.stat().st_mtime_ns for p in exports.iterdir()})
+
+    def test_an_average_continues_with_the_map_that_failed(self):
+        from core import export
+        first, second = self.aged("TGonly", 14, 30), self.aged("TGonly_001", 16, 10)
+        self.reference("n_background", 15)
+        self.reference("BNbackground", 13, ripple=.02)
+        real, failed = export._promote, []
+
+        def promote(temporary, path, exclusive):
+            if "avg2" in path.name and path.name.endswith("d2E.dat") and not failed:
+                failed.append(path)
+                raise PermissionError("busy")
+            real(temporary, path, exclusive)
+        with patch("core.drr_batches._SHIFT", 1):
+            with patch.object(export, "_promote", promote):
+                bridge = self.auto()
+            self.assertEqual((self.entry(first, second)["missing"], self.entry(first, second)["default"]), (["n"], "bn"))
+            bridge._auto_skipped.clear()
+            self.settle(bridge)
+        entry = self.entry(first, second)
+        self.assertEqual((entry["complete"], entry["average"], entry["default"], set(entry["results"])),
+                         (True, True, "n", {"n", "bn"}))
+        self.assertEqual(len(list((self.root / "Processed Data/DRR").glob("*avg2*.dat"))), 4)
 
     def test_reported_average_keeps_its_figure_and_its_files(self):
         from core.report.catalog import collect
@@ -561,8 +1153,7 @@ class AutoSaveTests(unittest.TestCase):
         first, second = self.aged("TGonly", 14, 30), self.aged("TGonly_001", 16, 10)
         self.reference("n_background", 15)
         exports = self.root / "Processed Data/DRR"
-        with TemporaryDirectory() as folder, patch("core.drr_batches._SHIFT", 1), \
-                patch("ui_qt.quick.drr_auto_process._reported", return_value=True):
+        with TemporaryDirectory() as folder, patch("core.drr_batches._SHIFT", 1):
             bridge = self.auto()
             report = Report(folder, "YZ396")
             report.ingest(self.root, collect(self.root))

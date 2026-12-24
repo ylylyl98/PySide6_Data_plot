@@ -3,7 +3,7 @@
 import math
 import re
 
-from . import backgrounds
+from . import acquisition, backgrounds
 from .render import _page_data
 
 
@@ -84,6 +84,8 @@ def _projection(report, published=(), withheld=()) -> dict:
         result["synced_utc"] = _text(data["synced_utc"])
     result.update(format="dptk-report", schema=1, revision=_number(data["revision"], 0),
                   map=_image(data["map"]) if data["map"] else "", figures=[])
+    if data["map"] and data["map"] == report.data.get("map_placeholder"):
+        result["map_placeholder"] = True
     result["sections"] = [{k: _text(v) for k, v in s.items()} for s in data["sections"]]
     result["points"] = [
         dict(name=_text(p.get("name")), x=_number(p.get("x")), y=_number(p.get("y")),
@@ -111,6 +113,8 @@ def _projection(report, published=(), withheld=()) -> dict:
             figure["earlier_for"] = earlier
         if item.get("drr_background") in ("BN", "N", "P", "P+N", "First", "Last", "Fitted"):
             figure["drr_background"] = item["drr_background"]
+        # Present only in automatic reports. An unknown value has no key.
+        figure.update({k: v for k, v in (row.get("acquisition") or {}).items() if k in acquisition.FIELDS})
         if "gate" in item:
             figure["gate"] = item["gate"]
         if backgrounds.enabled(report):

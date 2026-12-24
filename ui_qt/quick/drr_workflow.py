@@ -6,6 +6,8 @@ run in the application's cancellable worker pool; no widget owns this state.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 
@@ -228,16 +230,46 @@ def _export_mode_label(request):
     return "DR/R " + tag
 
 
+def _reference_frame(products):
+    """The gates of the frame a Self background really used.
+
+    Frames are counted along the loaded gate axis, which always increases.
+    """
+    mode = products.request.background_mode
+    if mode not in ("self-first", "self-last"):
+        return {}
+    from core import processing_run as P
+    first, files = mode == "self-first", products.request.files
+    frame, gates = dict(frame="first" if first else "last"), []
+    y_axis = P.resolve_shared_y_axis_request(files, products.request.y_axis)
+    for name in files:
+        # Parsed spectra are cached, so this normally reads nothing again.
+        found = P._load_canonical(str(Path(name).parent), Path(name).name, y_axis=y_axis)["gate_coordinates"]
+        gates.append({k: float(found[k][0 if first else -1]) for k in ("TG", "BG")})
+    for key in ("TG", "BG"):
+        values = [g[key] for g in gates]
+        if all(map(isfinite, values)):
+            # Repeats normally agree. Otherwise list the value of every file.
+            frame[key] = values[0] if max(values) - min(values) < 1e-6 else values
+    return {"reference_frame": frame}
+
+
 # Unattended saves run beside the user's own; pyplot figures are not thread-safe.
 _EXPORT_LOCK = Lock()
 
 
 def export_drr(products: DrrProducts, **kwargs):
+    """Save one loaded product. ``fresh`` never reuses or extends an existing result.
+
+    ``announce`` receives the map ("raw" or "second") and the metadata name right
+    before that result appears. Maps in ``done`` were saved before and are left out.
+    """
     with _EXPORT_LOCK:
         return _export_drr(products, **kwargs)
 
 
-def _export_drr(products: DrrProducts, *, folder, raw_params, second_params, view, display_state=None):
+def _export_drr(products: DrrProducts, *, folder, raw_params, second_params, view, display_state=None, fresh=False,
+                announce=None, done=()):
     from core.export import build_drr_export_base, export_drr_png_and_dat, _validate_drr_pair_product
     from core.drr_export_title import imported_background_label
     request = products.request
@@ -312,7 +344,10 @@ def _export_drr(products: DrrProducts, *, folder, raw_params, second_params, vie
                 fitted_background_diagnostics=[item.metadata() for item in products.background_references],
                 fitted_background_files=references)
             outputs.update({f"background_{index}": Path(folder) / name for index, name in enumerate(references)})
-    for name in selections:
+    extra = _reference_frame(products)
+    if display_state is not None:
+        extra.update(ui_state=display_state, display_save_pending=True)
+    for name in (x for x in selections if x not in done):
         cube = products.raw if name == "raw" else products.second
         if cube is None:
             raise ValueError(products.second_error or "The derivative is not available.")
@@ -356,8 +391,9 @@ def _export_drr(products: DrrProducts, *, folder, raw_params, second_params, vie
             metadata_input_files=inputs,
             metadata_processing=processing,
             png_background=png_background,
-            include_original_png=True,
-            metadata_extra={"ui_state": display_state, "display_save_pending": True} if display_state is not None else None)
+            include_original_png=True, fresh=fresh,
+            announce=partial(announce, name) if announce is not None else None,
+            metadata_extra=extra or None)
         outputs.update({f"{name}_{key}": value for key, value in result.items()})
     if display_state is not None:
         from core.drr_display_settings import save_snapshot, complete_metadata_snapshots

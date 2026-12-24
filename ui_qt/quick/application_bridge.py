@@ -20,6 +20,7 @@ from time import perf_counter
 from PySide6.QtCore import QObject, Property, QSettings, QTimer, QUrl, Qt, Signal, Slot
 
 from core.drr_d2e_settings import DEFAULT_SIGMA_MEV
+from core.sample_folder import sample_root
 from ui_qt.feature_registry import QUICK_FEATURES as FEATURES
 from ui_qt.quick.peak_application import PeakApplicationMixin
 from ui_qt.quick.maintenance_application import MaintenanceApplicationMixin
@@ -50,6 +51,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
     requestFinished = Signal(int, str, object, str, float)
     reviewReady = Signal(object, object, object, str)
     autoReady = Signal(object, str, object, object, str)
+    sourceFolderProbed = Signal(str, bool)
     operationCompleted = Signal(str, float)
     fileDialogRequested = Signal(str, bool)
     drrBackgroundBridgeChanged = Signal()
@@ -200,6 +202,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
                     sourceSummary=self._source_summary(),
                     backgroundSummary=self._background_summary(),
                     drrReview=self._review_snapshot(),
+                    drrAuto=self._auto_status(),
                     drrSwitching=self._review_switching(),
                     bnReferenceChoice=self._bn_reference_choice(),
                     backgroundRequired=self._workflow == "drr" and self._drr_background_required,
@@ -258,6 +261,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             state["reportRoot"] = (child_state or {}).get("experimentRoot") or state["sourcePath"]
             link = self._report_bridge.target(state["reportRoot"]) if self._report_bridge else None
             state.update(reportAvailable=True, reportLinked=bool(link), reportDevice=link["device"] if link else "")
+            if self._report_bridge is not None:
+                state.update(self._report_bridge.samples.describe(state["reportRoot"]))
         update_state = self._update_bridge.snapshot if self._update_bridge is not None else {}
         state.update(autoUpdateCheck=update_state.get("automaticChecksEnabled",
             str(self.settings.value("updates/check_automatically", True)).lower() in {"true", "1", "yes", "on"}),
@@ -405,6 +410,31 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             # A listener is optional. A busy port must not prevent local catch-up.
             if not self.reportBackground.start():
                 reports.startup()
+        self._reports().samples.start()
+
+    @Property(bool, notify=snapshotChanged)
+    def automaticReports(self):
+        return str(self.settings.value("reports/auto_create", True)).casefold() in {"true", "1", "yes", "on"}
+
+    @Slot(bool)
+    def setAutomaticReports(self, enabled):
+        if not self._closed:
+            self._reports().samples.set_enabled(enabled)
+
+    @Slot()
+    def createSampleReport(self):
+        if not self._closed and (root := self.snapshot.get("reportRoot")):
+            self._reports().samples.create(root)
+
+    @Slot()
+    def unlinkSampleReport(self):
+        if not self._closed and (root := self.snapshot.get("reportRoot")):
+            self._reports().samples.unlink(root)
+
+    @Slot(QUrl)
+    def setNasReportsFolder(self, url):
+        if not self._closed and url.isLocalFile():
+            self._reports().samples.set_nas_folder(url.toLocalFile())
 
     @Slot(QUrl)
     def openInDeckCraft(self, value):
@@ -827,7 +857,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         self._catalog_child_busy = bool(state.get("busy", False))
         self._folder = state.get("sourcePath", self._folder)
         if key != 'megasweep' or not self._ppt_megasweep_active():
-            self._remember_folder(self._folder)
+            self._remember_child_folder(key, self._folder)
         paired = self._child_side_by_side(state)
         if paired != self._child_paired:
             if paired:
@@ -1007,6 +1037,10 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             self._export_valid = state["export_valid"]
         else:
             self._values["sideBySide"] = False
+            if key == "drr" and self._auto_folder and not self._folder_chosen:
+                self._folder = self._auto_folder  # The sample last used here, not on the start page.
+        if key == "drr" and "initial data" in self._folder.casefold():
+            self._folder = str(sample_root(self._folder))
         draw_pending = self._restore_workflow_plot(key)
         if self._values["sideBySide"]:
             self._rail_restore = self._rail_visible
@@ -1158,6 +1192,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         """Handle explicit user folder selection, never automatic restoration."""
         self.setSourcePath(value)
         path = _local_path(value)
+        if self._workflow == "drr" and path.is_dir():
+            path = sample_root(path)
         if (value and self._workflow not in {"slides", "tools", "report"} and path.is_dir()
                 and not self._reports().target(path.resolve())):
             self._request_report_folder(str(path.resolve()))
@@ -1170,6 +1206,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         if path.is_file():
             self.openFile(QUrl.fromLocalFile(str(path)))
         elif path.is_dir():
+            if self._workflow == "drr":
+                path = sample_root(path)  # Results of Initial Data/REF belong to its sample.
             changed = self._workflow == "drr" and str(path.resolve()) != self._folder
             if changed:
                 self._review_cache.clear()
@@ -1260,6 +1298,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
                 and all(Path(name).suffix.lower() == ".csv" for name in paths))
             self._clear_files(keep_background=keep_background)
             self._sources = paths
+            if "initial data" in self._folder.casefold():
+                self._folder = str(sample_root(self._folder))
             if not self._folder or not all(Path(name).is_relative_to(self._folder) for name in paths):
                 first = Path(paths[0])
                 initial = next((parent for parent in first.parents if parent.name.casefold() == "initial data"
@@ -1677,7 +1717,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             swapping = preview and (self._review_current is not None or self._auto_entry() is not None)
             # A temporary self-reference can have very different structure.
             # Re-evaluate its automatic layout when the measured BN/P/N arrives.
-            replace_temporary = (swapping and self._review_current is not None and self._review_current.kind == "self"
+            replace_temporary = (swapping and self._review_current is not None and self._review_current.kind.startswith("self")
                                  and not result[1] and not self._review_edited)
             keep_layout = swapping and not replace_temporary
             if preview:
@@ -1727,7 +1767,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             self._export_valid = True
             self._source_catalog.recordLoaded("drr", self._folder, list(result.request.files))
             self._message(f"Loaded DRR in {elapsed:.3f} s." +
-                (f" Updated preview · {self._review_current.source or 'Self Last'}." if swapping else "") +
+                (f" Updated preview · {self._review_current.source or self._review_current.summary.split(' · ')[0]}." if swapping else "") +
                 (f" Current background: {self._current_background_label()}." if background_applied else "") +
                 (f" Derivative unavailable: {result.second_error}" if result.second_error else ""))
             if preview and self._review_auto and self._drr_processing["drrView"] == "second":
@@ -1898,7 +1938,10 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             return
         if hasattr(value, "toVariant"):
             value = value.toVariant()
-        if self._workflow == "drr" and self._review_parameter(key, value):
+        if key == "autoSave" or self._workflow == "drr" and self._review_parameter(key, value):
+            if key == "autoSave" and bool(value) != self._auto_enabled:
+                self._auto_parameter(value)
+                self._publish()
             return
         if key == "bnReference" and self._workflow == "drr":
             if isinstance(value, int) and not isinstance(value, bool):
@@ -2046,6 +2089,11 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         elif key != "scale" or not self._values["sideBySide"]:
             self._schedule_plot(colors_only=key in {"cmap", "vmin", "vmax"})
         self._publish()
+
+    @Slot(result="QVariantList")
+    def autoSaveDetails(self):
+        """Files Auto Save skipped, read only while their list is open."""
+        return self._auto_details()
 
     @Slot(str)
     def invoke(self, action):

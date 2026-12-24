@@ -108,6 +108,8 @@ class QuickDrrWorkflowTests(unittest.TestCase):
     def bridge(self):
         from ui_qt.quick.application_bridge import QuickApplicationBridge
         settings = QSettings(str(self.root / "settings.ini"), QSettings.IniFormat)
+        if not settings.contains("drr/auto_save"):
+            settings.setValue("drr/auto_save", False)  # Unattended saving has its own tests.
         bridge = QuickApplicationBridge(settings=settings)
         def close():
             bridge.close()

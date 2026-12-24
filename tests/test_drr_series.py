@@ -579,6 +579,23 @@ class EveryBackgroundTests(SeriesReportTests):
         self.assertEqual({after["N3"]["drr_group"], after["P3"]["drr_group"]}, {groups["N2"]})
         self.assertTrue(after["N3"]["versions"][-1]["drr_is_average"])
 
+    def test_both_frames_reach_a_report_only_without_a_reference(self):
+        results = {k: dict(metadata=[k]) for k in ("self", "self-first")}
+        for name in results:
+            (self.root / "Processed Data/DRR" / name).touch()
+        ledger.update(self.root, "g", lambda _: dict(files=["a"], results=results, default="self-first"))
+        self.assertEqual(ledger.alternates(self.root), {"self"})
+        self.assertEqual(ledger.alternates(self.root, every=True), frozenset())
+        shown = {n: (r["group"], r["default"]) for n, r in ledger.results(self.root).items()}
+        self.assertEqual(shown, {"self": ("g", "self-first"), "self-first": ("g", "self-first")})
+
+    def test_first_and_last_share_one_group_with_one_default(self):
+        self.report.ingest(self.root, [self.entry(name, day, background=name, drr_measurement="m", drr_recommended="First")
+                                       for day, name in enumerate(("First", "Last"), 1)])
+        first, last = (self.public()[name] for name in ("First", "Last"))
+        self.assertEqual(first["drr_group"], last["drr_group"])
+        self.assertEqual((first["drr_default"], last["drr_default"]), (True, False))
+
     def test_record_lists_every_current_result(self):
         results = {k: dict(metadata=[k]) for k in ("n", "p", "self")}
         for name in "n", "p", "self", "old":

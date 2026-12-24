@@ -195,6 +195,7 @@ def _upload(path, item, check):
                 if delay is None or getattr(error, "winerror", None) not in _BUSY:
                     raise
                 time.sleep(delay)
+                check()
     finally:
         temp.unlink(missing_ok=True)
 
