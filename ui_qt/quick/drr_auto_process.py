@@ -17,7 +17,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from time import monotonic, time
+from time import time
 
 from PySide6.QtCore import QTimer, Qt
 
@@ -25,7 +25,6 @@ from core.drr_auto_ledger import FolderLease
 from core.measurement_activity import measured_recently
 from core.sample_folder import sample_root
 
-_WAIT_FOR_REFERENCE = 1800
 _QUIET_SECONDS = 60      # Leave the disk to a running measurement: older groups wait for this pause.
 _MEASURING_SECONDS = 600  # A started file without any activity for this long is no longer measured.
 _RETRY_AFTER = 60, 300, 1800  # Seconds until a failed group is tried again. The last one repeats.
@@ -38,7 +37,7 @@ class Survey:
     files: tuple[str, ...] = ()
     snapshot: object = None
     backlog: int = 0
-    waiting: tuple[str, ...] = ()
+    progress: str = ""  # what is measured now and how much of its run is saved
     fresh: bool = False
     anchor: str = ""  # set for an average: the group whose reference is used
     restored: str = ""  # surveyed under the stricter rules for a restored folder
@@ -136,6 +135,46 @@ def _unseen(references, entry):
     return {r for r in references if r not in seen and r.split("|", 1)[0] not in seen}
 
 
+def _change(entry, candidates, new):
+    """(whether a saved group is saved again, {kind: newer reference it is only told about}).
+
+    ``candidates`` are ordered, ``new`` are the sources not looked at before.
+    A saved background gives way only to one of its own run within an hour, and
+    only if it is not such a one itself.
+    """
+    first, saved = {}, {x.source: x for x in candidates}
+    for item in candidates:
+        first.setdefault(item.kind, item)
+    change, newer = False, {}
+    for kind, item in first.items():
+        row = entry["results"].get(kind)
+        if row is None:
+            change = True
+        elif item.source in new and item.source != row.get("source"):
+            old = saved.get(row.get("source"))
+            if old is not None and not old.near and item.near:
+                change = True
+            else:
+                newer[kind] = item.source
+    return change, newer
+
+
+def _held(entry, items, new):
+    """The references to compare: a saved one keeps its place unless ``_change`` replaces it."""
+    wanted = entry.get("wanted") or {}
+    keep = {kind: wanted.get(kind, entry["results"][kind].get("source")) for kind in entry["results"]}
+    first = {}
+    for item in items:
+        first.setdefault(item.kind, item)
+    old = {x.source: x for x in items}
+    for kind, item in first.items():
+        if kind in keep and kind not in wanted and item.source in new and item.near and (
+                saved := old.get(keep[kind])) is not None and not saved.near:
+            del keep[kind]
+    found = {x.source for x in items}
+    return tuple(x for x in items if keep.get(x.kind) not in found or x.source == keep[x.kind])
+
+
 def _subfolders(folder, limit=200):
     try:
         with os.scandir(folder) as entries:
@@ -166,6 +205,17 @@ def _holds_samples(folder, *, empty):
             except OSError:
                 pass
     return False
+
+
+def _last_reflection(sample):
+    """When a reflection file was last started in a sample folder. Lists nothing."""
+    newest = 0.
+    for name in ("Initial Data/REF", "REF"):
+        try:
+            newest = max(newest, (Path(sample) / name).stat().st_mtime)
+        except OSError:
+            pass
+    return newest
 
 
 def temporary_choice(kind):
@@ -323,7 +373,30 @@ def _last_activity(path, capture):
         return capture.start
 
 
-def survey(folder, *, since, backlog, skipped, waited, restored="", catch_up=False, inventory=None):
+def _progress(root, snapshot, entries, saved, now):
+    """The scan being measured, and how many of its run already have saved maps. Empty without one."""
+    from core.drr_quick_review import _kind
+    _, catalog, active = snapshot
+    path = max((p for p, c in active.items() if _last_activity(p, c) > now - _MEASURING_SECONDS),
+               key=lambda p: active[p].start, default=None)
+    if path is None:
+        return ""
+    current = active[path]
+    if not current.label:
+        return f"Measuring {path.stem}"
+    done = {_identity(root, e["files"]) for e in entries.values() if e.get("complete")} | set(saved)
+    # Two detectors measure one scan. Backgrounds have no maps of their own.
+    scans = {}
+    for path, capture in catalog.items():
+        if capture.run == current.run and not _kind(path):
+            scans.setdefault(capture.proof.run if capture.proof else path, []).append(path)
+    finished = {p for group in done for p in group}
+    count = sum(all(str(p).casefold() in finished for p in paths) for paths in scans.values())
+    total = sum(not _kind(Path(label)) for label in current.planned)
+    return f"Saved {count} of {total} scans · Measuring {current.label}"
+
+
+def survey(folder, *, since, backlog, skipped, restored="", catch_up=False, inventory=None):
     """Find one group to process. Newest completed work comes first.
 
     ``restored`` marks a folder reopened at startup: "drr" if DR/R used it last,
@@ -335,10 +408,9 @@ def survey(folder, *, since, backlog, skipped, waited, restored="", catch_up=Fal
     ``inventory`` is a listing that was made just now.
     """
     from core import drr_auto_ledger as ledger
-    from core.drr_quick_review import (_complete, _groups, pending_backgrounds, recommend_backgrounds,
+    from core.drr_quick_review import (_complete, _groups, recommend_backgrounds,
                                        review_catalog, review_inventory, unused_references)
     from core.drr_batches import average_sets
-    from core.drr_reference_score import compared
     from core.drr_sources import _read_all_drr_metadata, split_by_time
     from core.load_cancellation import check_load_cancelled
     from core.pl_sources import classify_pl_source
@@ -392,7 +464,7 @@ def survey(folder, *, since, backlog, skipped, waited, restored="", catch_up=Fal
         return (sizes == [size for size, _ in _stamps(folder, files)]
                 and all(catalog[p].proof is not None and catalog[p].proof.evidence for p in paths)
                 and all(present.get(n, 0.) >= _finished(paths, catalog) for n in names))
-    ready, earlier, extend, waiting, excluded = [], [], [], [], 0
+    ready, earlier, extend, excluded = [], [], [], 0
     active_runs = set()
     for paths in reversed(_groups(catalog)):
         check_load_cancelled()
@@ -419,6 +491,8 @@ def survey(folder, *, since, backlog, skipped, waited, restored="", catch_up=Fal
                 entry = ledger.update(folder, key, lambda e: {**e, "stamps": _stamps(folder, files)})
             # A repeated acquisition can reuse the same filename.
             if not finished_before or entry.get("stamps") != _stamps(folder, files):
+                ready.append(files)
+            elif entry.get("wanted"):
                 ready.append(files)
             elif not entry.get("manual") or ledger.temporary(entry.get("default")):
                 if not entry.get("frames") and all(map(ledger.temporary, entry["results"])):
@@ -477,34 +551,30 @@ def survey(folder, *, since, backlog, skipped, waited, restored="", catch_up=Fal
         named = [*skipped_files, *((source, f"Not used as a background for {groups[0]}"
                                     + (f" and {len(groups) - 1} more" if len(groups) > 1 else "") + f": {reason}.")
                                    for (source, reason), groups in without.items())]
-        return Survey(inventory, files, snapshot, len(old), tuple(waiting), fresh, restored=restored, notice=notice,
+        return Survey(inventory, files, snapshot, len(old), _progress(root, snapshot, entries, saved, now), fresh, restored=restored, notice=notice,
                       recent=recent, paused=paused, recheck=recheck, skipped=tuple(named), others=excluded,
                       signature=_signature(folder, files, snapshot, references) if files else (), **flags)
-    for files in ready:
-        try:
-            pending = pending_backgrounds(folder, files, snapshot=snapshot)
-        except (OSError, ValueError):
-            pending = ()  # Processing reports the actual problem once.
-        key = ledger.group_id(files)
-        if pending and monotonic() - waited.setdefault(key, monotonic()) < _WAIT_FOR_REFERENCE:
-            waiting.extend(pending)
-            continue
-        return result(files)
+    if ready:
+        return result(ready[0])  # The first maps never wait, also not for a reference.
     for key, files, entry in extend:
         check_load_cancelled()
         try:
-            candidates = compared(recommend_backgrounds(folder, files, snapshot=snapshot, strict=True))
+            candidates = recommend_backgrounds(folder, files, snapshot=snapshot, strict=True)
         except OSError:
             recheck = min(now + 60, recheck or now + 60)  # A reference is in use. It was not compared yet.
             continue
         except ValueError:
             continue
-        new = {r.split("|", 1)[0] for r in _unseen(references, entry)}
-        if any(x.source in new or x.kind not in entry["results"] for x in candidates):
+        change, newer = _change(entry, candidates, {r.split("|", 1)[0] for r in _unseen(references, entry)})
+        newer = {**entry.get("newer", {}), **newer}
+        if change:
+            if measuring and any(catalog[root / name].open or not catalog[root / name].run for name in files):
+                recheck = min(now + _QUIET_SECONDS, recheck or now + _QUIET_SECONDS)
+                continue  # Once for everything that this run still measures.
             return result(files)
-        # Nothing new applies to this group. Remember that these were checked.
+        # Nothing is replaced here. Remember that these were checked.
         unused = [list(x) for x in unused_references(folder, files, {x.kind for x in candidates}, snapshot)]
-        ledger.update(folder, key, lambda e: {**e, "seen": list(references), "unused": unused} if e else None)
+        ledger.update(folder, key, lambda e: {**e, "seen": list(references), "unused": unused, "newer": newer} if e else None)
         entries[key] = {**entry, "unused": unused}
     if old and (backlog or catch_up and recent and not measuring):
         return result(old[0], old=True)
@@ -631,6 +701,9 @@ def prepare(folder, request, files, snapshot, *, preferred="", forced=None, reme
     root, catalog, _ = snapshot
     records, automatic, entry, known = _saved_for(folder, files, catalog)
     items = recommend_backgrounds(folder, files, snapshot=snapshot, strict=True)
+    if forced is None and entry and entry.get("complete") and entry.get("stamps") == stamps and (
+            entry.get("wanted") or not entry.get("manual")):
+        items = _held(entry, items, {r.split("|", 1)[0] for r in _unseen(_references(root, catalog), entry)})
     ranked = rank_references(folder, files, items, preferred=preferred, y_axis=request.y_axis,
         choice=D2eChoice(request.d2e_mode, request.gaussian_sigma_mev, request.window, request.polyorder))
     unused = unused_references(folder, files, {x.kind for x in items}, snapshot)
@@ -922,6 +995,12 @@ def _save(prepared, params):
                      frames=set(entry["results"]) == set(ledger.FRAMES))
         if not missing:
             entry["seen"] = list(prepared.seen)
+            # The others were left as they are. They are looked at again only for a newer reference.
+            entry["newer"] = {k: s for k, s in entry.get("newer", {}).items() if k not in entry.get("wanted", {})
+                              and s != entry["results"].get(k, {}).get("source")}
+            if entry.pop("wanted", None):  # A person asked for it. Nothing replaces it unasked.
+                entry.setdefault("own", [])
+                entry["manual"] = True
         if prepared.results:
             entry["matches"] = list(prepared.matches)
         entry.setdefault("matches", [])
@@ -968,6 +1047,7 @@ class DrrAutoMixin:
         self._auto_folder = ""  # always the sample folder, also if its raw data were selected
         self._auto_source = ""  # the DR/R selection it was taken from
         self._auto_restored = ""  # see survey(). Empty once the folder was opened in DR/R
+        self._auto_other = ""  # the sample last chosen on another page
         self._auto_restore_notice = ""
         self._auto_entries = {}
         self._auto_picks = {}
@@ -996,7 +1076,7 @@ class DrrAutoMixin:
         self._auto_excluded = ()  # ((file, reason), ...) from the last survey
         self._auto_others = 0
         self._auto_checked = self._auto_paused = False
-        self._auto_waited = {}
+        self._auto_progress = ""
         self._auto_message = ""
         self._auto_error = ""
         self._auto_survey_failed = False
@@ -1029,6 +1109,20 @@ class DrrAutoMixin:
         self._auto_restored = "drr" if drr else "any"
         self._publish()
 
+    def _auto_consider(self, folder):
+        """A sample chosen on another page is followed once its reflection is the one being measured."""
+        root = str(sample_root(folder))
+        if root != self._auto_folder:
+            self._auto_other = root
+
+    def _auto_switch(self, folder):
+        """Follow the sample measured last. The one left can become the newest again."""
+        self._auto_other, self._auto_source = self._auto_folder, ""
+        self._auto_cancel()
+        self._auto_forget()
+        self._auto_folder, self._auto_restored = folder, "any"
+        self._publish()
+
     def _auto_follow(self, folder):
         """Move to the sample accepted in DR/R at once, not only at the next tick."""
         if folder != self._auto_source:
@@ -1037,7 +1131,7 @@ class DrrAutoMixin:
                 self._auto_cancel()
                 self._auto_forget()
                 self._auto_folder = root
-                self._auto_restore_notice = ""
+                self._auto_restore_notice = self._auto_other = ""
         self._auto_restored = ""
 
     def _auto_close(self):
@@ -1095,18 +1189,21 @@ class DrrAutoMixin:
             return
         folder, backlog = self._auto_folder, self._auto_backlog
         since = self._auto_since() if self._auto_enabled else float("inf")
-        token, skipped, waited = self._auto_token, dict(self._auto_skipped), self._auto_waited
+        token, skipped = self._auto_token, dict(self._auto_skipped)
         restored, lease, recheck = self._auto_restored, self._auto_lease, self._auto_recheck
         catch_up = self._auto_enabled and self._auto_catch_up
+        other = self._auto_other if self._workflow != "drr" and not backlog else ""
 
         def look():
             from core.drr_quick_review import review_inventory
+            if other and _last_reflection(other) > max(_last_reflection(folder), time() - _QUIET_SECONDS * 60):
+                return other
             inventory = None
             if token is not None and (recheck is None or time() < recheck):
                 inventory = review_inventory(folder)
                 if token == (restored, inventory):
                     return None
-            found = _leased_survey(lease, folder, inventory=inventory, since=since, backlog=backlog, skipped=skipped, waited=waited,
+            found = _leased_survey(lease, folder, inventory=inventory, since=since, backlog=backlog, skipped=skipped,
                                    restored=restored, catch_up=catch_up)
             if found.files:
                 # The GUI thread needs these next. Import them here instead.
@@ -1145,7 +1242,10 @@ class DrrAutoMixin:
             if stage != "survey":
                 self._auto_tick()
             return
-        if stage == "survey":
+        if isinstance(result, str):
+            self._auto_switch(result)
+            self._auto_tick()
+        elif stage == "survey":
             if self._auto_survey_failed:
                 self._auto_error, self._auto_survey_failed = "", False
                 self._publish()
@@ -1195,16 +1295,14 @@ class DrrAutoMixin:
         previous = self._auto_status()
         self._auto_count, self._auto_notice, self._auto_recheck = found.backlog, found.notice, found.recheck
         self._auto_catching = found.old and not self._auto_backlog
-        self._auto_checked, self._auto_paused = True, found.paused
+        self._auto_checked, self._auto_paused, self._auto_progress = True, found.paused, found.progress
         self._auto_excluded, self._auto_others = found.skipped, found.others
         self._auto_log(found.skipped)
         if not found.files:
             # Poll again only after a change, a settling file or a finished wait.
-            self._auto_token = None if found.fresh or found.waiting else (found.restored, found.token)
+            self._auto_token = None if found.fresh else (found.restored, found.token)
             self._auto_backlog = False
-            if found.waiting:
-                self._auto_message = "Waiting for " + Path(found.waiting[0]).name
-            elif self._auto_message.startswith(("Waiting", "Processing", _BUSY)):
+            if self._auto_message.startswith(("Processing", _BUSY)):
                 self._auto_message = ""
             if previous != self._auto_status():
                 self._publish()
@@ -1260,12 +1358,14 @@ class DrrAutoMixin:
             text = self._auto_restore_notice
         elif not self._auto_folder:
             text = "Choose a sample folder in DR/R to start."
-        elif self._auto_message == _BUSY or self._auto_message.startswith(("Processing", "Waiting", "Stopping")):
+        elif self._auto_message == _BUSY or self._auto_message.startswith(("Processing", "Stopping")):
             text = self._auto_message
         elif not self._auto_checked:
             text = "Checking this folder…"
         elif self._auto_notice:
             text, tone = self._auto_notice, "warning"
+        elif self._auto_progress:
+            text = self._auto_progress + (f" · {older} wait until the measurement pauses." if self._auto_paused else "")
         elif self._auto_paused:
             text = f"{older} wait until the measurement pauses."
         elif self._auto_count:
@@ -1472,6 +1572,22 @@ class DrrAutoMixin:
             self._auto_backlog = self._auto_catching = False
             self._auto_cancel()
             self._auto_message = ""
+
+    def _auto_newer(self, entry):
+        """The newer references this group is only told about, as text."""
+        return ", ".join(f"{kind.upper()} {Path(source).name}" for kind, source in (entry or {}).get("newer", {}).items())
+
+    def _auto_use_newer(self):
+        """Save the displayed group again with them. What it has now stays on disk."""
+        from core import drr_auto_ledger as ledger
+        entry = self._auto_entry()
+        if not entry or not entry.get("newer") or not self._auto_enabled:
+            return
+        ledger.update(self._folder, ledger.group_id(entry["files"]),
+                      lambda e: {**e, "wanted": e.get("newer", {}), "newer": {}} if e else None)
+        self._auto_entries.clear()
+        self._auto_token = None
+        self._auto_tick()
 
     def _auto_process_unsaved(self):
         self._auto_backlog = not (self._auto_backlog or self._auto_catching)

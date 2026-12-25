@@ -15,7 +15,7 @@ import numpy as np
 
 from core.drr_baseline_candidates import spectral_grids_match
 from core.drr_inventory import drr_source_paths, is_background_name, measurement_group_key
-from core.drr_reference_match import compare, name_conditions
+from core.drr_reference_match import averages, compare, name_conditions
 from core.drr_sources import (
     SAME_BATCH_SECONDS, inspect_csv_gate_profile, inspect_csv_spectral_grid,
 )
@@ -37,6 +37,12 @@ class Recommendation:
     residual: float | None = field(default=None, compare=False)
     reason: str = field(default="", compare=False)
     uncertain: bool = field(default=False, compare=False)
+    same_run: bool = field(default=False, compare=False)
+
+    @property
+    def near(self):
+        """Measured in the run of the scan and within an hour of it."""
+        return self.same_run and self.gap_minutes is not None and self.gap_minutes <= 60
 
 
 IN_PROGRESS = run_records.IN_PROGRESS
@@ -73,6 +79,10 @@ class _Capture:
     pending: bool = False
     problem: str = ""  # why ``rows`` is zero
     proof: _Proof | None = None
+    open: bool = False  # its run still measures other scans
+    label: str = ""  # condition in the plan of a run that is not complete
+    planned: tuple = ()  # every condition of that plan
+    due: float = 0.  # when an unchanged file may count as complete
 
 
 def _stamp(path):
@@ -238,9 +248,7 @@ def _paired_capture(path, changed, head, run, runs, pair_files, others, unreadab
         return "The points of this scan are split over several CSV files. Process them by hand."
     if pairs.files and not pairs.holds(path):
         return f"The pair record {name} does not list this CSV."
-    partners = [(p, *stamp) for p, h, *stamp in others if p.parent == path.parent and h.run == head.run
-                and h.identified and h.detector != head.detector and run_records.file_key(p) in run.files
-                and (pairs.holds(p) if pairs.files else run_records.same_scan(p, file[0]))]
+    partners = _partners(path, head, file, pairs, others, run.files)
     if len(partners) != 1:
         return "The CSV of the other detector is missing or not listed by the experiment record."
     # Each scan counts once, although two detectors measured it.
@@ -260,6 +268,52 @@ def _paired_capture(path, changed, head, run, runs, pair_files, others, unreadab
         return f"The run record reports {run.points} points, its pair records hold {total}."
     return _Proof(head.run, pairs.complete, partners=(partners[0][0],), span=(run.started, run.finished),
                   evidence=(run.record, *scans, *partners))
+
+
+def _partners(path, head, file, pairs, others, listed=None):
+    """(path, size, mtime_ns) of the other detector's CSVs of the same scan."""
+    return [(p, *stamp) for p, h, *stamp in others if p.parent == path.parent and h.run == head.run
+            and h.identified and h.detector != head.detector and (listed is None or run_records.file_key(p) in listed)
+            and (pairs.holds(p) if pairs.files else run_records.same_scan(p, file[0]))]
+
+
+def _planned_capture(path, capture, head, run, runs, scans, others):
+    """One scan of a run that still measures or was cancelled, judged by itself.
+
+    It is complete with every planned point confirmed for both detectors, once
+    the next scan has begun or the run has ended. Without a plan that names this
+    scan and its points, it waits for the end of the run.
+    """
+    waiting = replace(capture, rows=0, pending=True, problem="The run record still says it is running.")
+    unknown = waiting if run.running else (
+        f"The run record does not confirm completion (status: {run.status}), and its plan does not tell the points of this scan.")
+    if run.stopped and run_records.file_key(path) not in run.files:
+        return "The run was cancelled and its record does not list this file."
+    index = next((i for i, (_, pairs) in enumerate(scans) if pairs is not None and pairs.run == head.run
+                  and pairs.holds(path)), None)
+    if index is None or index >= len(run.plan) or not run.plan[index].names(scans[index][0][0]):
+        return unknown
+    (file, pairs), planned = scans[index], run.plan[index]
+    done = len(pairs.complete)
+    capture = replace(capture, label=planned.label, planned=tuple(p.label for p in run.plan))
+    waiting = replace(waiting, label=capture.label, planned=capture.planned)
+    if any(len(names) > 1 for names in pairs.files):
+        return waiting if run.running else "The points of this scan are split over several CSV files. Process them by hand."
+    if done < planned.points:
+        return waiting if run.running else f"Stopped after {done} of {planned.points} points."
+    if pairs.unfinished or done > planned.points or not pairs.dual or not head.identified:
+        return unknown
+    partners = _partners(path, head, file, pairs, others, None if run.running else run.files)
+    if len(partners) != 1:
+        return waiting if run.running else "The CSV of the other detector is missing or not listed by the experiment record."
+    changed = max(file[2], partners[0][2]) / 1e9
+    if (run.running and index + 1 == len(scans) and not any((r.started or 0.) > run.started for r in runs)
+            and time.time() - changed < run_records.STABLE_SECONDS):
+        return replace(waiting, due=changed + run_records.STABLE_SECONDS)  # The program may have ended without a record.
+    proof = _Proof(head.run, pairs.complete, partners=(partners[0][0],),
+                   span=(run.started, run.finished if run.finished is not None else float("inf")),
+                   evidence=(file, *partners))  # The run record changes at the end of the run, this scan does not.
+    return replace(capture, rows=planned.points, proof=proof, open=run.running)
 
 
 def _of_experiment(pairs, run):
@@ -285,7 +339,7 @@ def _recorded_captures(paths, records, logged_runs, scoped):
                 unreadable = path
             else:
                 runs.append(run)
-    found, heads, owners, same = {}, {}, {}, {}
+    found, heads, owners, same, scans = {}, {}, {}, {}, {}
     listed = frozenset().union(*(r.files for r in runs if r.done))
     for path, size, mtime in paths:
         check_load_cancelled()
@@ -316,7 +370,14 @@ def _recorded_captures(paths, records, logged_runs, scoped):
         capture = _Capture(start, (start + finish) / 2, name, 1, '', 1, 1, None,
                            head.settings if head is not None else ())
         if run is not None and not run.done:
-            if run.running:
+            if head is not None and head.paired and run.plan and (run.running or run.stopped):
+                try:
+                    if run.id not in scans:
+                        scans[run.id] = run_records.scans_of(run, runs, pair_files)
+                    found[path] = _planned_capture(path, capture, head, run, runs, scans[run.id], others)
+                except OSError as exc:
+                    found[path] = _unreadable(Path(exc.filename) if exc.filename else path)
+            elif run.running:
                 found[path] = replace(capture, rows=0, pending=True, problem="The run record still says it is running.")
             else:
                 found[path] = ("The run record has no completion time." if run.status in ("completed", "complete")
@@ -479,6 +540,8 @@ def review_catalog(folder, inventory=None) -> CatalogReview:
                 last_start[capture.run] = max(capture.start, last_start.get(capture.run, capture.start))
             if capture.pending:
                 captures[path] = capture
+                if capture.due:
+                    recheck = min(capture.due, recheck or capture.due)
         elif capture is None:
             stamp = mtime / 1e9
             # Legacy exports without logs: avoid files that may still be growing.
@@ -721,7 +784,7 @@ def _priority(entry, measurements, match, *, short=False, unstable=False):
     logged = bool(entry.run and all(c.run for c in measurements))
     same_run = logged and all(entry.run == c.run for c in measurements)
     gap = max(abs(entry.midpoint - c.midpoint) for c in measurements)
-    return bool(match.different_counts), not same_run, not logged, short, unstable, gap > 3600, gap
+    return bool(match.different_counts), not (same_run and gap <= 3600), not logged, short, unstable, gap
 
 
 def _rank(path, entry, measurements, quality, match):
@@ -738,8 +801,8 @@ def _rank(path, entry, measurements, quality, match):
     if missing:
         warnings.append('Unknown: ' + ', '.join(missing))
     priority = _priority(entry, measurements, match, short=frames < 3, unstable=scatter > 1 or drift > 2)
-    _, different_run, unlogged, _, _, _, gap = priority
-    same_run, logged = not different_run, not unlogged
+    gap, logged = priority[-1], not priority[2]
+    same_run = logged and all(entry.run == c.run for c in measurements)
     if not logged:
         warnings.append('Unverified completion and timing (file modification time).')
     elif not same_run:
@@ -812,7 +875,7 @@ def _differences(path, entry, first, sample):
             there, here = (f'{x:g}{unit}' if isinstance(x, (int, float)) else str(x) for x in (a[i], b[i]))
         elif there != here and i == 0:
             there, here = (f'{x:g} nm' if x is not None else 'unknown' for x in (there, here))
-        if there != here and not (bn and i == 2):
+        if there != here and not (i == 2 and (bn or averages(path.name) and averages(first.name))):
             apart.append(f'{name} {there or "unknown"} instead of {here or "unknown"}')
     return conditions, apart
 
@@ -900,7 +963,8 @@ def recommend_backgrounds(folder: str, files: tuple[str, ...], *, snapshot=None,
         if best is None or priority < best:
             best = priority
         recommendation = Recommendation(path.relative_to(root).as_posix(), kind, summary, warnings, review,
-                                        gap_minutes=round(priority[-1] / 60, 1))
+                                        gap_minutes=round(priority[-1] / 60, 1),
+                                        same_run=bool(entry.run) and all(entry.run == c.run and c.run for c in measurements))
         ranked.append((priority, noise, path.name, recommendation))
     ranked.sort(key=lambda row: row[:3])
     tied = len(ranked) >= 2 and ranked[1][0] == best

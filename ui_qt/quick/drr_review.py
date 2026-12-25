@@ -272,7 +272,8 @@ class DrrReviewMixin:
         if focus:
             details.extend([focus.source, *focus.warnings])
         details.extend("In progress: " + name for name in self._review_pending)
-        return dict(**self._auto_snapshot(), auto=self._review_auto, following=self._review_follow,
+        newer = self._auto_newer(entry) if self._auto_enabled else ""
+        return dict(**self._auto_snapshot(), newer=newer, auto=self._review_auto, following=self._review_follow,
                     available=self._review_available(), selected=index,
                     canSuggest=self._drr_background_required and not self._drr_restore_pending,
                     canSplit=self._drr_products is not None and self._drr_products.second is not None
@@ -318,8 +319,12 @@ class DrrReviewMixin:
     def _review_invoke(self, action):
         if action not in {"drr-previous", "drr-next", "drr-latest", "drr-pause", "drr-suggest",
                           "drr-use-best", "drr-auto-regions", "drr-process-unsaved",
-                          "drr-confirm-regions", "drr-clear-regions"}:
+                          "drr-confirm-regions", "drr-clear-regions", "drr-use-newer"}:
             return False
+        if action == "drr-use-newer":
+            self._auto_use_newer()
+            self._publish()
+            return True
         if action == "drr-process-unsaved":
             self._auto_process_unsaved()
             self._publish()

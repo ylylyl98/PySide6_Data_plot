@@ -1,0 +1,286 @@
+"""Each scan of a run is saved once it is complete. Backgrounds are replaced only as agreed. Synthetic sources only."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from time import time
+import unittest
+from unittest.mock import patch
+
+from core import drr_auto_ledger as ledger
+from core.drr_quick_review import IN_PROGRESS, recommend_backgrounds, review_catalog
+from core.drr_reference_match import rank
+from tests.drr_dual_detector_helpers import dual_run
+from tests import test_drr_auto_process as process
+from tests.test_drr_auto_safety import Case
+from ui_qt.quick import drr_auto_process as auto
+
+LINE = "TG−1.25BG={}".format
+FIFTEEN = [(LINE(-12), 5), (LINE(-10), 7), (LINE(-8), 9), (LINE(-6), 11), (LINE(-4), 13), (LINE(-2), 14),
+           ("pBackground", 5), ("nBackground", 5), (LINE(0), 14), (LINE(2), 13), (LINE(4), 11), (LINE(6), 9),
+           (LINE(8), 8), (LINE(10), 7), (LINE(12), 5)]
+
+
+class Stages(Case):
+    """One finished run, shown as it was on disk at an earlier moment. Names and file times never change."""
+
+    def measure(self, plan=FIFTEEN, run="run", hours_ago=.12, **kwargs):
+        before = set(self.root.rglob("*"))
+        paths = dual_run(self.root, run, [label for label, _ in plan], points=dict(plan), hours_ago=hours_ago,
+                         plan=plan, **kwargs)
+        found = [p for p in self.root.rglob("*") if p.is_file() and p not in before]
+        self.whole = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in found}
+        self.plan, self.name = plan, run
+        self.scans = [(label, [paths[label, "pixis"], paths[label, "andor_ingaas"],
+                               next(p for p in found if p.name.endswith("_pairs.jsonl") and f"_{label}_" in p.name)])
+                      for label, _ in plan]
+        return paths
+
+    def show(self, complete, partial=0, *, status="running", stopped=False):
+        """The first ``complete`` scans and ``partial`` points of the next one."""
+        kept = complete + bool(partial)
+        for path, (data, stamp) in self.whole.items():
+            index = next((i for i, (_, files) in enumerate(self.scans) if path in files), None)
+            if index is not None and index >= kept:
+                path.unlink(missing_ok=True)
+                continue
+            if index == complete:
+                lines = data.decode("utf-8").splitlines(True)
+                data = "".join(lines[:partial * 2 if path.suffix == ".jsonl" else partial + 1]).encode("utf-8")
+                if stopped and path.suffix == ".jsonl":
+                    line = json.loads(lines[partial * 2])
+                    data += "".join(json.dumps(dict(line, status=s)) + "\n" for s in ("writing", "incomplete")).encode()
+            elif path.name.endswith(".metadata.json"):
+                record = json.loads(data)
+                files = [dict(path="REF/" + p.name, role="raw") for _, group in self.scans[:kept] for p in group]
+                record.update(status=status, files=record["files"][:2] + (files if status != "running" else []))
+                points = sum(n for _, n in self.plan[:complete]) + partial
+                if status == "running":
+                    record.update(completed_utc=None, result={}, summary={})
+                else:
+                    record["summary"] = dict(completed_points=points)
+                    record["result"] = dict(status=status, summary=record["summary"])
+                data = json.dumps(record, ensure_ascii=False).encode("utf-8")
+            if not path.exists() or path.read_bytes() != data:
+                path.write_bytes(data)
+            os.utime(path, ns=(stamp, stamp))
+
+    def accepted(self):
+        root, catalog, _ = review_catalog(str(self.root)).snapshot
+        return {p.name for p in catalog}
+
+    def names(self, *labels):
+        return {p.name for label, files in self.scans if label in labels for p in files if p.suffix == ".csv"}
+
+    def saved(self):
+        return {name for entry in ledger.read(self.root).values() if entry["complete"]
+                for name in (Path(n).name for n in entry["files"])}
+
+
+class PerScanTests(Stages):
+    def test_fifteen_scans_share_a_run_and_the_fifth_is_being_measured(self):
+        self.measure()
+        self.show(4, partial=6)
+        done = self.names(*(label for label, _ in FIFTEEN[:4]))
+        self.assertEqual(self.accepted(), done)
+        found = self.drain()
+        self.assertEqual(self.saved(), done)
+        self.assertEqual(found.progress, f"Saved 4 of 13 scans · Measuring {LINE(-4)}")
+        self.assertEqual({r for _, r in found.skipped}, {IN_PROGRESS})
+        # The fifth has all its points, but the sixth has not begun.
+        before = self.files()
+        self.show(5)
+        self.assertEqual(self.accepted(), done)
+        self.show(5, partial=1)
+        self.drain()
+        self.assertEqual(self.saved(), done | self.names(LINE(-4)))
+        self.assert_kept(before)
+        # The end of the run adds the rest and saves nothing a second time.
+        self.show(6, partial=2)
+        self.drain()
+        self.show(8, partial=2)
+        self.drain()
+        before, entries = self.files(), ledger.read(self.root)
+        self.assertEqual((len(entries), {k for e in entries.values() for k in e["results"]}), (12, {"self", "self-first"}))
+        self.show(15, status="completed")
+        self.drain(60)
+        self.assert_kept(before)
+        entries = ledger.read(self.root)
+        self.assertEqual(len(entries), 26)
+        for entry in entries.values():
+            self.assertLessEqual({"n", "p"}, set(entry["results"]))
+            self.assertEqual({len(r["metadata"]) for r in entry["results"].values()},
+                             {len(entry["results"]["n"]["metadata"])})
+        before = self.files()
+        self.drain(1)
+        self.assertEqual(self.files(), before)
+
+    def test_a_background_measured_later_is_added_once_after_the_run(self):
+        plan = [(LINE(-2), 7), ("pBackground", 5), ("nBackground", 5), (LINE(0), 7)]
+        self.measure(plan)
+        self.show(1, partial=2)
+        self.drain()
+        self.show(3, partial=3)
+        self.drain()  # Both are measured now, but the run goes on.
+        self.assertEqual({k for e in ledger.read(self.root).values() for k in e["results"]}, {"self", "self-first"})
+        real, done = auto.save, []
+        with patch.object(auto, "save", lambda prepared, params: done.append(prepared.files) or real(prepared, params)):
+            self.show(4, status="completed")
+            self.drain()
+        self.assertEqual(sorted(done), sorted((p.relative_to(self.root).as_posix(),)
+                                              for label in (LINE(-2), LINE(0)) for p in self.root.rglob(f"*_{label}_*.csv")))
+        self.assertEqual({frozenset(e["results"]) for e in ledger.read(self.root).values() if "BG=-2" in e["files"][0]},
+                         {frozenset({"p", "n", "self", "self-first"})})
+
+    def test_a_run_cancelled_in_its_second_scan(self):
+        plan = [(LINE(-10), 9), ("pBackground", 7), ("nBackground", 7)]
+        paths = self.measure(plan)
+        self.show(1, partial=5, status="cancelled", stopped=True)
+        self.assertEqual(self.accepted(), self.names(LINE(-10)))
+        found = self.drain()
+        self.assertEqual({r for _, r in found.skipped}, {"Stopped after 5 of 7 points."})
+        self.assertEqual(found.progress, "")
+        for entry in ledger.read(self.root).values():
+            self.assertEqual(set(entry["results"]), {"self", "self-first"})
+        reference = str(paths["pBackground", "pixis"])
+        *_, fits = rank(str(self.root), [(reference, "P")], [str(paths[LINE(-10), "pixis"])])
+        self.assertFalse(fits[reference].usable)
+        self.assertIn("5 of 7", fits[reference].note)
+
+    def test_a_finished_background_of_a_cancelled_run_is_used(self):
+        self.measure([("pBackground", 5), (LINE(2), 9)], run="stopped", hours_ago=.5)
+        self.show(1, partial=4, status="cancelled", stopped=True)
+        dual_run(self.root, "later", ["TGonly"], points=9)
+        self.drain()
+        self.assertEqual({frozenset(e["results"]) for e in ledger.read(self.root).values()},
+                         {frozenset({"p"})})
+
+    def test_without_a_usable_plan_nothing_is_guessed(self):
+        plan = [(LINE(-1), 7), (LINE(-12), 7), (LINE(2), 9)]
+        self.measure(plan)
+        record = next(p for p in self.whole if p.name.endswith(".metadata.json"))
+
+        def changed(change):
+            self.show(1, partial=3)
+            data = json.loads(record.read_text(encoding="utf-8"))
+            change(data["settings"]["requested"]["executed_plan"]["acquisition_schedule"]["$table"]["columns"])
+            record.write_text(json.dumps(data), encoding="utf-8")
+            return self.accepted()
+        self.assertEqual(changed(lambda c: None), self.names(LINE(-1)))
+        for change in (lambda c: c.pop("row_i"), lambda c: c["row_i"].update(kind="other"),
+                       lambda c: c["row_i"].update(runs=[[4, 3], [7, 4], [3, 3], [9, 5]]),  # in turns
+                       lambda c: c["gate_point"]["columns"]["point_total"].update(runs=[[23, 23]]),
+                       lambda c: c["row"]["columns"]["condition_label"].update(runs=[[7, LINE(-12)], [7, LINE(-1)], [9, LINE(2)]])):
+            self.assertEqual(changed(change), set())
+
+    def test_missing_evidence_stops_only_its_own_scan(self):
+        self.measure([(LINE(n), 7) for n in (0, 2, 4)])
+        self.show(2, partial=2)
+        both = self.names(LINE(0), LINE(2))
+        self.assertEqual(self.accepted(), both)
+        (_, andor, pairs) = self.scans[1][1]
+        text = pairs.read_text(encoding="utf-8")
+        pairs.write_text("".join(text.splitlines(True)[:-1]), encoding="utf-8")
+        self.assertEqual(self.accepted(), self.names(LINE(0)))
+        pairs.write_text(text, encoding="utf-8")
+        andor.unlink()
+        self.assertEqual(self.accepted(), self.names(LINE(0)))
+        # A row that is missing in one CSV is found before anything is written.
+        self.show(1, partial=2)
+        for path in self.scans[0][1][:2]:
+            path.write_text("".join(path.read_text(encoding="utf-8").splitlines(True)[:-1]), encoding="utf-8")
+        found = self.survey()
+        with self.assertRaises(ValueError):
+            self.prepare(found)
+
+    def test_a_program_that_ended_without_a_record_releases_its_last_scan(self):
+        self.measure([(LINE(0), 7), (LINE(2), 7)])
+        self.show(2)
+        review = review_catalog(str(self.root))
+        self.assertEqual({p.name for p in review.snapshot[1]}, self.names(LINE(0)))
+        self.assertGreater(review.recheck, time())
+        now = time()
+        with patch("core.drr_quick_review.time.time", lambda: now + 900):
+            self.assertEqual(self.accepted(), self.names(LINE(0), LINE(2)))
+            self.show(1, partial=5)
+            self.assertEqual(self.accepted(), self.names(LINE(0)))
+
+
+class ReplacementTests(Stages):
+    def results(self):
+        return {Path(e["files"][0]).name: {k: r.get("source", "") for k, r in e["results"].items()}
+                for e in ledger.read(self.root).values()}
+
+    def test_a_background_of_another_run_gives_way_once_after_the_run(self):
+        old = dual_run(self.root, "earlier", ["nBackground"], points=5, hours_ago=5, sample="YZ900_p1", repeat="_001")
+        plan = [(LINE(-2), 7), ("nBackground", 5), (LINE(0), 7)]
+        paths = self.measure(plan)
+        self.show(1, partial=2)
+        self.drain()
+        first = paths[LINE(-2), "pixis"].name
+        self.assertEqual(Path(self.results()[first]["n"]).name, old["nBackground", "pixis"].name)
+        before = self.files()
+        self.show(2, partial=2)
+        self.drain()
+        self.assertEqual(Path(self.results()[first]["n"]).name, old["nBackground", "pixis"].name)
+        self.show(3, status="completed")
+        self.drain()
+        self.assertEqual(Path(self.results()[first]["n"]).name, paths["nBackground", "pixis"].name)
+        self.assert_kept(before)
+
+    def test_a_group_a_person_chose_for_is_left_alone(self):
+        dual_run(self.root, "earlier", ["nBackground"], points=5, hours_ago=5, repeat="_001")
+        self.measure([(LINE(-2), 7), ("nBackground", 5), (LINE(0), 7)])
+        self.show(1, partial=2)
+        self.drain()
+        for entry in ledger.read(self.root).values():
+            ledger.set_default(self.root, tuple(entry["files"]), "n")
+        kept = self.results()
+        self.show(3, status="completed")
+        self.drain()
+        self.assertEqual({k: v for k, v in self.results().items() if k in kept}, kept)
+
+
+class OtherPageTests(process.AutoSaveTests):
+    """Only what is new here, with the window of the other tests."""
+
+    def test_saving_goes_on_from_the_pl_page_with_the_sample_that_is_measured(self):
+        case = Stages("run")
+        other = self.root / "YZ901"
+        other.mkdir()
+        self.root = self.root / "YZ900"
+        self.root.mkdir()
+        dual_run(other, "past", ["TGonly"], hours_ago=30)
+        old = time() - 30 * 3600
+        for path in other.rglob("*"):
+            os.utime(path, (old, old))
+        case.root = self.root
+        case.measure([(LINE(-2), 7), (LINE(0), 7)])
+        case.show(1, partial=3)
+        bridge = self.restarted(other)
+        self.wait(lambda: bridge._auto_folder)
+        bridge.setSourcePath(str(self.root))
+        self.assertNotEqual(bridge._workflow, "drr")
+        self.wait(lambda: Path(bridge._auto_folder) == self.root and len(ledger.read(self.root)) == 2
+                  and bridge._auto_job is None, timeout=90)
+        self.settle(bridge)
+        self.assertEqual(bridge._auto_status()["text"], f"Saved 1 of 2 scans · Measuring {LINE(0)}")
+        self.assertFalse(ledger.read(other))
+        before = {p: p.stat().st_mtime_ns for p in self.root.rglob("Processed Data/DRR/*.dat")}
+        bridge.close()
+        again = self.restarted(self.root)
+        self.wait(lambda: again._auto_folder)
+        case.show(2, status="completed")
+        self.settle(again)
+        self.assertEqual(len(ledger.read(self.root)), 4, again._auto_error)
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in before})
+
+
+for name in dir(process.AutoSaveTests):  # They run in their own module.
+    if name.startswith("test_"):
+        setattr(OtherPageTests, name, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -278,6 +278,17 @@ Rectangle {
                     onClicked: root.bridge.invoke("drr-use-best")
                 }
             }
+            AppButton {
+                objectName: "drr_use_newer"
+                Layout.fillWidth: true
+                visible: !!root.review.newer
+                enabled: !!root.review.available
+                colors: root.colors
+                compact: true
+                text: "Newer background · Use"
+                description: "Save this group again with " + (root.review.newer || "") + ". The present results stay in the folder."
+                onClicked: root.bridge.invoke("drr-use-newer")
+            }
             Text {
                 objectName: "drr_review_message"
                 Layout.fillWidth: true
