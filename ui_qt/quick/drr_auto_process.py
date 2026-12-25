@@ -28,6 +28,8 @@ from core.sample_folder import sample_root
 _QUIET_SECONDS = 60      # Leave the disk to a running measurement: older groups wait for this pause.
 _MEASURING_SECONDS = 600  # A started file without any activity for this long is no longer measured.
 _RETRY_AFTER = 60, 300, 1800  # Seconds until a failed group is tried again. The last one repeats.
+UNREAD = "The plan of this run cannot be read. Its maps are saved when the whole run has ended."
+UNPLANNED = "This run has no recorded plan of points. Its maps are saved when the whole run has ended."
 _BUSY = "Another DPTK window is saving this folder. Waiting for it."
 
 
@@ -49,6 +51,7 @@ class Survey:
     skipped: tuple = ()  # ((file, reason), ...) left out of processing, newest first
     others: int = 0  # measurements that are not reflection
     busy: bool = False  # another DPTK window is saving this folder
+    unread: tuple = ()  # ((file, reason), ...) of a running experiment whose plan cannot be used
     signature: tuple = ()  # everything ``files`` were accepted from, to notice a repair
 
 
@@ -376,12 +379,15 @@ def _last_activity(path, capture):
 def _progress(root, snapshot, entries, saved, now):
     """The scan being measured, and how many of its run already have saved maps. Empty without one."""
     from core.drr_quick_review import _kind
+    from core.drr_run_plan import NO_SCHEDULE
     _, catalog, active = snapshot
     path = max((p for p, c in active.items() if _last_activity(p, c) > now - _MEASURING_SECONDS),
                key=lambda p: active[p].start, default=None)
     if path is None:
         return ""
     current = active[path]
+    if current.note:
+        return UNPLANNED if current.note == NO_SCHEDULE else UNREAD
     if not current.label:
         return f"Measuring {path.stem}"
     done = {_identity(root, e["files"]) for e in entries.values() if e.get("complete")} | set(saved)
@@ -554,6 +560,7 @@ def survey(folder, *, since, backlog, skipped, restored="", catch_up=False, inve
                                     + (f" and {len(groups) - 1} more" if len(groups) > 1 else "") + f": {reason}.")
                                    for (source, reason), groups in without.items())]
         return Survey(inventory, files, snapshot, len(old), _progress(root, snapshot, entries, saved, now), fresh, restored=restored, notice=notice,
+                      unread=tuple((p.name, c.note) for p, c in active.items() if c.note),
                       recent=recent, paused=paused, recheck=recheck, skipped=tuple(named), others=excluded,
                       signature=_signature(folder, files, snapshot, references) if files else (), **flags)
     if ready:
@@ -1306,6 +1313,8 @@ class DrrAutoMixin:
         self._auto_checked, self._auto_paused, self._auto_progress = True, found.paused, found.progress
         self._auto_excluded, self._auto_others = found.skipped, found.others
         self._auto_log(found.skipped)
+        self._auto_log((name, f"It waits for the end of its run, because {why}.")
+                       for name, why in found.unread)
         if not found.files:
             # Poll again only after a change, a settling file or a finished wait.
             self._auto_token = None if found.fresh else (found.restored, found.token)

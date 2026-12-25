@@ -21,8 +21,12 @@ GATES = {"TGonly": (0., 1.), "BGonly": (1., 0.), "TG−1BG=0": (1., 1.), "BNback
 FIXED = {"nBackground": (7., 7.), "pBackground": (-8., -8.)}  # voltages of a doped reference, repeated for every point
 
 
-def schedule(plan):
-    """The stored table of planned points. Equal neighbours of one column share one entry, as in the real records."""
+def executed_plan(plan):
+    """The stored plan with every column of the real records and the way each is stored.
+
+    Equal neighbours of a column share one entry, also across two scans. ``seq_i``
+    and ``execution_order`` count through the whole run, not within a scan.
+    """
     def runs(values):
         merged = []
         for number, value in values:
@@ -30,12 +34,41 @@ def schedule(plan):
                 merged[-1][0] += number
             else:
                 merged.append([number, value])
-        return dict(kind="runs", runs=merged)
-    constant = dict(kind="constant", value=1)
-    return {"$table": dict(count=sum(n for _, n in plan), columns=dict(
-        row_i=runs([(n, i + 3) for i, (_, n) in enumerate(plan)]), seq_i=constant, repeat_i=constant,
-        row=dict(columns=dict(condition_label=runs([(n, label) for label, n in plan]), frames=constant)),
-        gate_point=dict(columns=dict(point_total=runs([(n, n) for _, n in plan])))))}
+        return dict(kind="constant", value=merged[0][1]) if len(merged) == 1 else dict(kind="runs", runs=merged)
+
+    def constant(value):
+        return dict(kind="constant", value=value)
+
+    def points(first=0):
+        return dict(kind="values", values=[i + first for _, n in plan for i in range(n)])
+
+    def sweep(low, high):
+        return dict(kind="values", values=[round(low + (high - low) * i / max(1, n - 1), 4) for _, n in plan for i in range(n)])
+    count = sum(n for _, n in plan)
+    names = ["Run", "When", "MeasurePower", "condition_label", "repeat", "frames", "Vbg_start", "Vbg_stop", "Vtg_start",
+             "Vtg_stop", "Vbias_start", "Vbias_stop", "bias2_mode", "Vbias2_start", "Vbias2_stop", "bias2_offset_v"]
+    fixed = dict(Run=True, When="", MeasurePower=False, repeat=1, Vbg_start=-5., Vbg_stop=5., Vtg_start=-4., Vtg_stop=4.,
+                 Vbias_start=None, Vbias_stop=None, bias2_mode="off", Vbias2_start=0., Vbias2_stop=0., bias2_offset_v=0.)
+    rows = [dict(fixed, condition_label=label, frames=n) for label, n in plan]
+    unused = [dict(fixed, Run=False, condition_label=label, frames=33) for label in ("TGonly", "BGonly", plan[0][0])]
+    references = [{"$ref": f"#/settings/requested/executed_plan/batch_table/data/{i}"} for i in range(len(rows))]
+    ctx = {"Accumulations (EPF)": 25., "Center Wavelength (nm)": 760., "Exposure Time (ms)": 80.}
+    return dict(
+        batch_table={"__type__": "dataframe", "columns": names, "data": rows, "index": list(range(len(rows)))},
+        batch_definition={"__type__": "dataframe", "columns": names, "data": [*unused, *references],
+                          "index": list(range(len(rows) + 3))},
+        acquisition_schedule={"$table": dict(count=count, columns=dict(
+            ctx=constant(ctx), execution_order=constant("nested"), group_instances=constant(None),
+            group_order_by_param=constant({}), group_values=constant({}), loop_context_i=constant(1),
+            loop_context_total=constant(1), nested=constant(False), repeat_i=constant(0), repeat_total=constant(1),
+            row=dict(kind="records", columns={k: runs([(n, label) for label, n in plan]) if k == "condition_label" else
+                              constant(1 if k == "frames" else fixed[k]) for k in names}),
+            row_i=runs([(n, i + 3) for i, (_, n) in enumerate(plan)]),
+            seq_i=dict(kind="values", values=list(range(count))),
+            gate_point=dict(kind="records", columns=dict(
+                Vbg=sweep(-5., 5.), Vtg=sweep(-4., 4.), Vbias=constant(None), Vbias2=constant(0.), point_i=points(),
+                point_number=dict(kind="dictionary", values=list(range(1, 1 + max(n for _, n in plan))),
+                                  indices=[i for _, n in plan for i in range(n)]), point_total=runs([(n, n) for _, n in plan])))))})
 
 
 def dual_run(root, run, scans, *, points=21, sample="YZ900_p1", hours_ago=1., status="completed", count=None,
@@ -111,8 +144,7 @@ def dual_run(root, run, scans, *, points=21, sample="YZ900_p1", hours_ago=1., st
             files=files if ended else files[:2], recording_policy=dict(mode="file", per_capture_events=False),
             status=status, started_utc=began.isoformat(), completed_utc=moment.isoformat() if ended else None,
             result=dict(cancellation=None, error=None, status=status, summary=summary) if ended else None,
-            summary=summary, **({} if plan is None else dict(settings=dict(requested=dict(executed_plan=dict(
-                acquisition_schedule=schedule(plan))))))), ensure_ascii=False), encoding="utf-8")
+            summary=summary, **({} if plan is None else dict(settings=dict(requested=dict(executed_plan=executed_plan(plan)))))), ensure_ascii=False), encoding="utf-8")
     stamp = max(time() - hours_ago * 3600 + 60, moment.timestamp() + 1)  # nothing is older than its last point
     for path in initial.rglob("*"):
         if path.is_file() and path.stat().st_mtime > time() - 300:

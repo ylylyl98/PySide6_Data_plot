@@ -82,6 +82,7 @@ class _Capture:
     open: bool = False  # its run still measures other scans
     label: str = ""  # condition in the plan of a run that is not complete
     planned: tuple = ()  # every condition of that plan
+    note: str = ""  # why the plan of its run cannot be used
     due: float = 0.  # when an unchanged file may count as complete
 
 
@@ -286,16 +287,21 @@ def _planned_capture(path, capture, head, run, runs, scans, others):
     """
     waiting = replace(capture, rows=0, pending=True, problem="The run record still says it is running.")
     unknown = waiting if run.running else (
-        f"The run record does not confirm completion (status: {run.status}), and its plan does not tell the points of this scan.")
+        f"The run record does not confirm completion (status: {run.status}), and its plan does not tell the points of this scan"
+        + (f" ({run.plan.problem})." if run.plan.problem else "."))
     if run.stopped and run_records.file_key(path) not in run.files:
         return "The run was cancelled and its record does not list this file."
     index = next((i for i, (_, pairs) in enumerate(scans) if pairs is not None and pairs.run == head.run
                   and pairs.holds(path)), None)
-    if index is None or index >= len(run.plan) or not run.plan[index].names(scans[index][0][0]):
-        return unknown
-    (file, pairs), planned = scans[index], run.plan[index]
+    if not run.plan.scans:
+        return replace(waiting, note=run.plan.problem) if run.running else unknown
+    if index is None:
+        return unknown  # Its first point is not complete yet.
+    (file, pairs), planned = scans[index], run.plan.scan(scans[index][0][0], index)
+    if planned is None:
+        return replace(waiting, note=f"no planned scan fits {scans[index][0][0].name}") if run.running else unknown
     done = len(pairs.complete)
-    capture = replace(capture, label=planned.label, planned=tuple(p.label for p in run.plan))
+    capture = replace(capture, label=planned.label, planned=tuple(p.label for p in run.plan.scans))
     waiting = replace(waiting, label=capture.label, planned=capture.planned)
     if any(len(names) > 1 for names in pairs.files):
         return waiting if run.running else "The points of this scan are split over several CSV files. Process them by hand."
@@ -370,7 +376,7 @@ def _recorded_captures(paths, records, logged_runs, scoped):
         capture = _Capture(start, (start + finish) / 2, name, 1, '', 1, 1, None,
                            head.settings if head is not None else ())
         if run is not None and not run.done:
-            if head is not None and head.paired and run.plan and (run.running or run.stopped):
+            if head is not None and head.paired and (run.running or run.stopped):
                 try:
                     if run.id not in scans:
                         scans[run.id] = run_records.scans_of(run, runs, pair_files)

@@ -19,9 +19,9 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
-import re
 import unicodedata
 
+from core.drr_run_plan import Plan, read_plan
 from core.spectral_header import parse_spectral_column_name
 
 IN_PROGRESS = "Still being measured, or stopped without a final record."
@@ -48,7 +48,7 @@ class Run:
     points: int | None  # over every scan of the experiment
     files: frozenset = frozenset()  # keys of the CSVs and pair records it lists
     record: tuple = ()  # (path, size, mtime_ns) of the record itself
-    plan: tuple = ()  # Planned scans in their order. Empty if unknown, or if scans take turns.
+    plan: Plan = Plan()  # Only read while the run is not complete.
 
     @property
     def done(self):
@@ -61,17 +61,6 @@ class Run:
     @property
     def stopped(self):
         return self.status in _STOPPED and self.finished is not None
-
-
-@dataclass(frozen=True)
-class Planned:
-    label: str  # condition in the filename
-    points: int
-
-    def names(self, path):
-        """Whether a filename holds this condition, "=-1" not being "=-12"."""
-        label, name = _plain(self.label), _plain(Path(path).stem)
-        return bool(label) and f"_{label}_" in f"_{name}_"
 
 
 @dataclass(frozen=True)
@@ -120,57 +109,6 @@ def _number(value):
     return int(number) if number.is_integer() else number
 
 
-def _plain(text):
-    return re.sub(r"\s+", "_", unicodedata.normalize("NFC", str(text)).strip()).replace("\u2212", "-").casefold()
-
-
-def _column(columns, *names):
-    """Every value of one column of a stored table, or None if it is stored in an unknown way."""
-    column = columns
-    for name in names[:-1]:
-        column = column[name]["columns"]
-    column, count = column.get(names[-1]), columns["$count"]
-    if not isinstance(column, dict):
-        return None
-    if column.get("kind") == "constant":
-        return [column["value"]] * count
-    if column.get("kind") == "runs":
-        values = [value for number, value in column["runs"] for _ in range(number)]
-        return values if len(values) == count else None
-    return None
-
-
-def _plan(data):
-    """The planned scans of an experiment in their order, from its stored schedule of points.
-
-    Nothing is guessed. A schedule that is missing, not understood or measures
-    several scans in turns gives an empty plan.
-    """
-    try:
-        table = data["settings"]["requested"]["executed_plan"]["acquisition_schedule"]["$table"]
-        count = table["count"]
-        if type(count) is not int or not 0 < count <= 1_000_000:
-            return ()
-        columns = {**table["columns"], "$count": count}
-        label, total = _column(columns, "row", "condition_label"), _column(columns, "gate_point", "point_total")
-        keys = [_column(columns, "row_i"), *(_column(columns, name) for name in ("seq_i", "repeat_i", "loop_context_i") if name in columns)]
-        if None in (label, total, *keys):
-            return ()
-        blocks = []
-        for i, key in enumerate(zip(*keys)):
-            key = json.dumps(key)
-            if not blocks or blocks[-1][0] != key:
-                blocks.append([key, str(label[i]), 0, total[i]])
-            blocks[-1][2] += 1
-            if total[i] != blocks[-1][3]:
-                return ()
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return ()
-    if len({b[0] for b in blocks}) != len(blocks) or any(points != planned for *_, points, planned in blocks):
-        return ()
-    return tuple(Planned(name, points) for _, name, points, _ in blocks)
-
-
 def file_key(path) -> str:
     """One spelling for a path from a record and from the folder listing."""
     return unicodedata.normalize("NFC", os.path.normpath(str(path))).replace("\\", "/").casefold()
@@ -201,7 +139,7 @@ def read_run(path, _size, _mtime):
                _time(data.get("completed_utc") or data.get("completed_at") or result.get("completed_utc")),
                min(counts, default=None),
                frozenset(file_key(path.parent / x) for x in names if x.lower().endswith((".csv", PAIRS_SUFFIX))),
-               (path, _size, _mtime), () if status in _DONE else _plan(data))
+               (path, _size, _mtime), Plan() if status in _DONE else read_plan(data))
 
 
 def run_of(path, head, runs):

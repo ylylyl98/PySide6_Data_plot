@@ -11,6 +11,7 @@ from unittest.mock import patch
 from core import drr_auto_ledger as ledger
 from core.drr_quick_review import IN_PROGRESS, recommend_backgrounds, review_catalog
 from core.drr_reference_match import rank
+from core.drr_run_plan import read_column, read_plan, report
 from tests.drr_dual_detector_helpers import dual_run
 from tests import test_drr_auto_process as process
 from tests.test_drr_auto_safety import Case
@@ -158,23 +159,104 @@ class PerScanTests(Stages):
         self.assertEqual({frozenset(e["results"]) for e in ledger.read(self.root).values()},
                          {frozenset({"p"})})
 
-    def test_without_a_usable_plan_nothing_is_guessed(self):
-        plan = [(LINE(-1), 7), (LINE(-12), 7), (LINE(2), 9)]
-        self.measure(plan)
+    def changed(self, change, *, status="running"):
+        """What is accepted after a change of the stored plan."""
+        self.show(1, partial=3, status=status)
         record = next(p for p in self.whole if p.name.endswith(".metadata.json"))
+        data = json.loads(record.read_text(encoding="utf-8"))
+        plan = data["settings"]["requested"]["executed_plan"]
+        change(plan, plan["acquisition_schedule"]["$table"]["columns"])
+        record.write_text(json.dumps(data), encoding="utf-8")
+        return self.accepted()
 
-        def changed(change):
-            self.show(1, partial=3)
-            data = json.loads(record.read_text(encoding="utf-8"))
-            change(data["settings"]["requested"]["executed_plan"]["acquisition_schedule"]["$table"]["columns"])
-            record.write_text(json.dumps(data), encoding="utf-8")
-            return self.accepted()
-        self.assertEqual(changed(lambda c: None), self.names(LINE(-1)))
-        for change in (lambda c: c.pop("row_i"), lambda c: c["row_i"].update(kind="other"),
-                       lambda c: c["row_i"].update(runs=[[4, 3], [7, 4], [3, 3], [9, 5]]),  # in turns
-                       lambda c: c["gate_point"]["columns"]["point_total"].update(runs=[[23, 23]]),
-                       lambda c: c["row"]["columns"]["condition_label"].update(runs=[[7, LINE(-12)], [7, LINE(-1)], [9, LINE(2)]])):
-            self.assertEqual(changed(change), set())
+    def test_every_stored_form_of_a_column_is_read(self):
+        self.measure([(LINE(-1), 7), ("pBackground", 5), ("nBackground", 5), (LINE(-12), 7), (LINE(2), 9)])
+        self.assertEqual([(x.label, x.points) for x in self.plan_read().scans], self.plan)
+        self.assertEqual(self.plan_read().problem, "")
+
+        def values(column):
+            return dict(kind="values", values=[v for n, v in column["runs"] for _ in range(n)])
+
+        def dictionary(column):
+            all_values = [v for n, v in column["runs"] for _ in range(n)]
+            return dict(kind="dictionary", values=sorted(set(all_values)), indices=[sorted(set(all_values)).index(v) for v in all_values])
+
+        def rows(plan, columns):
+            table, count = plan["acquisition_schedule"]["$table"], plan["acquisition_schedule"]["$table"]["count"]
+            wide = {name: read_column(table, name) for name in columns}
+            plan["acquisition_schedule"] = [{name: wide[name][i] for name in wide} for i in range(count)]
+        for change in (lambda p, c: None, lambda p, c: c.update(row_i=values(c["row_i"])),
+                       lambda p, c: c.update(row_i=dictionary(c["row_i"])),
+                       lambda p, c: c["gate_point"]["columns"].update(point_total=dictionary(c["gate_point"]["columns"]["point_total"])),
+                       lambda p, c: c["row"]["columns"].update(condition_label=dictionary(c["row"]["columns"]["condition_label"])),
+                       lambda p, c: c.update(ctx=dict(kind="records", columns={"Rotation1 Angle (deg)": dict(kind="constant", value=3)})),
+                       lambda p, c: c.pop("seq_i"),  # It is not needed.
+                       rows):
+            self.assertEqual(self.changed(change), self.names(LINE(-1)))
+
+    def test_repeats_one_after_another_and_in_turns(self):
+        """``row.repeat`` stays 1 in repeats. Only ``repeat_i`` tells them apart, and the angle is part of ``ctx``."""
+        def schedule(order):
+            return [dict(seq_i=i, row_i=r, repeat_i=n, repeat_total=2, ctx={"Rotation1 Angle (deg)": angle},
+                         row=dict(condition_label=LINE(r), repeat=1), gate_point=dict(point_i=p, point_total=3))
+                    for i, (angle, r, n, p) in enumerate(order)]
+
+        def planned(order):
+            plan = read_plan(dict(settings=dict(requested=dict(executed_plan=dict(acquisition_schedule=schedule(order))))))
+            self.assertEqual(plan.problem, "")
+            return [(x.label, x.points) for x in plan.scans]
+        every = [(angle, r, n, p) for angle in (3, 7) for r in (0, 1) for n in (0, 1) for p in range(3)]
+        expected = [(LINE(r), 3) for _ in (3, 7) for r in (0, 0, 1, 1)]
+        self.assertEqual(planned(every), expected)
+        self.assertEqual(planned(sorted(every, key=lambda x: (x[0], x[1], x[3], x[2]))), expected)
+
+    def test_scans_in_turns_are_saved_once_their_own_points_are_complete(self):
+        self.measure([(LINE(0), 7), (LINE(2), 7), (LINE(4), 9)])
+
+        def turns(plan, columns):
+            """The first two scans alternate point by point."""
+            order = [x for i in range(7) for x in (i, i + 7)] + list(range(14, 23))
+            table = plan["acquisition_schedule"]["$table"]
+            wide = {name: read_column(table, name) for name in columns}
+            plan["acquisition_schedule"] = [dict({name: wide[name][i] for name in wide}, seq_i=n) for n, i in enumerate(order)]
+        self.assertEqual(self.changed(turns), self.names(LINE(0)))  # The other has 3 of 7 points.
+
+    def test_one_planned_scan_stored_as_constants(self):
+        self.measure([(LINE(-1), 7)])
+        self.assertEqual([(x.label, x.points) for x in self.plan_read().scans], self.plan)
+
+    def plan_read(self):
+        record = next(p for p in self.whole if p.name.endswith(".metadata.json"))
+        return read_plan(json.loads(self.whole[record][0].decode("utf-8")))
+
+    def test_a_plan_that_cannot_be_read_is_reported_and_nothing_is_guessed(self):
+        self.measure([(LINE(-1), 7), (LINE(-12), 7), (LINE(2), 9)], hours_ago=.05)
+
+        for change, reason, status in (
+                (lambda p, c: c.pop("row_i"), "column row_i is missing", auto.UNREAD),
+                (lambda p, c: c["row_i"].update(kind="other"), "column row_i is stored in an unknown way (kind 'other')", auto.UNREAD),
+                (lambda p, c: c["gate_point"]["columns"]["point_total"].update(runs=[[23, 23]]), "cannot be divided", auto.UNREAD),
+                (lambda p, c: c["row"]["columns"]["condition_label"].update(runs=[[7, "a"], [7, "b"], [9, "c"]]),
+                 "no planned scan fits", auto.UNREAD),
+                (lambda p, c: p.pop("acquisition_schedule"), "holds no planned points", auto.UNPLANNED)):
+            with self.subTest(reason):
+                self.assertEqual(self.changed(change), set())
+                found = self.survey()
+                self.assertFalse(found.files)
+                self.assertEqual(found.progress, status)
+                self.assertTrue(found.unread and all(reason in why for _, why in found.unread), found.unread)
+
+    def test_the_command_shows_a_real_record_and_changes_nothing(self):
+        self.measure([(LINE(-2), 7), ("pBackground", 6), ("nBackground", 5)])
+        self.show(1, partial=4, status="cancelled", stopped=True)
+        record = next(p for p in self.whole if p.name.endswith(".metadata.json"))
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.root.rglob("*") if p.is_file()}
+        lines = "\n".join(report(record))
+        for text in ("column seq_i: values", "Plan: 3 scans, 18 points", f"{LINE(-2)}: planned 7, measured 7, save now: yes",
+                     "pBackground: planned 6, measured 4, save now: no (Stopped after 4 of 6 points)",
+                     "nBackground: planned 5, measured 0, save now: no (not begun)"):
+            self.assertIn(text, lines)
+        self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.root.rglob("*") if p.is_file()})
 
     def test_missing_evidence_stops_only_its_own_scan(self):
         self.measure([(LINE(n), 7) for n in (0, 2, 4)])
@@ -348,6 +430,48 @@ class OtherPageTests(process.AutoSaveTests):
         bridge.setSourcePath(str(self.root))
         self.wait(lambda: len(ledger.read(self.root)) == 2 and bridge._auto_job is None, timeout=60)
         self.assertNotIn("not available", bridge._auto_status()["text"])
+
+
+    def test_each_scan_is_saved_while_the_program_goes_on_writing(self):
+        """The files grow point by point as the acquisition program writes them, seen by the running window."""
+        case = Stages("run")
+        case.root = self.root = self.root / "YZ900"
+        self.root.mkdir()
+        plan = [(LINE(-2), 7), (LINE(0), 8), (LINE(2), 9)]
+        case.measure(plan, hours_ago=.05)
+        case.show(0, status="running")
+        for path in self.root.rglob("REF/*"):
+            path.unlink()
+        lines = {p: data.splitlines(True) for p, (data, _) in case.whole.items()}
+
+        def append(path, data):
+            with path.open("ab") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        bridge = self.restarted(self.root)
+        self.wait(lambda: bridge._auto_folder)
+        bridge._auto_timer.setInterval(20)
+        saved_at = {}
+        for number, (label, (pixis, andor, pairs)) in enumerate(case.scans):
+            pairs.touch()
+            for point in range(plan[number][1]):
+                append(pairs, lines[pairs][2 * point])
+                for path in (pixis, andor):  # One detector after the other.
+                    if not point:
+                        append(path, lines[path][0])
+                        self.settle(bridge)
+                    append(path, lines[path][point + 1])
+                    self.settle(bridge)
+                append(pairs, lines[pairs][2 * point + 1])
+                self.settle(bridge)
+                for entry in ledger.read(self.root).values():
+                    saved_at.setdefault(Path(entry["files"][0]).name, (number, point))
+                if number and not point:
+                    self.assertTrue(case.names(plan[number - 1][0]) <= set(saved_at), bridge._auto_status()["text"])
+        self.assertEqual(set(saved_at), case.names(LINE(-2), LINE(0)))
+        self.assertEqual(set(saved_at.values()), {(1, 0), (2, 0)})
+        self.assertEqual(bridge._auto_status()["text"], f"Saved 2 of 3 scans · Measuring {LINE(2)}")
 
 
 for name in dir(process.AutoSaveTests):  # They run in their own module.
