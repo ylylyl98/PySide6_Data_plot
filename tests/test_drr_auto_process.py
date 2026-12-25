@@ -586,6 +586,7 @@ class AutoSaveTests(unittest.TestCase):
         return {kind: [json.loads((base / n).read_text(encoding="utf-8")) for n in row["metadata"]]
                 for kind, row in entry["results"].items()}
 
+    @patch("ui_qt.quick.drr_auto_process._QUIET_SECONDS", 0)  # Without the pause before a saved group changes.
     def test_both_frames_are_saved_with_their_gates_and_can_be_switched(self):
         group = self.base_csv("TGonly", 14)
         bridge = self.auto()
@@ -864,6 +865,7 @@ class AutoSaveTests(unittest.TestCase):
         from core.report.catalog import collect
         self.assertEqual({row["drr_background"] for row in collect(self.root, workflow="drr")}, {"BN"})
 
+    @patch("ui_qt.quick.drr_auto_process._QUIET_SECONDS", 0)  # Without the pause before a saved group changes.
     def test_the_first_maps_do_not_wait_for_a_reference_and_get_it_later(self):
         group = self.base_csv("TGonly", 14)
         self.base_csv("n_background", 15, reference=True, complete=False)
@@ -920,6 +922,7 @@ class AutoSaveTests(unittest.TestCase):
         self.assertEqual(entry["superseded"], first["results"]["n"]["metadata"])
         self.assertTrue(set(entry["superseded"]) <= ledger.alternates(self.root, every=True))
 
+    @patch("ui_qt.quick.drr_auto_process._QUIET_SECONDS", 0)  # Without the pause before a saved group changes.
     def test_self_last_is_only_a_temporary_default(self):
         group = self.base_csv("TGonly", 14)
         bridge = self.auto()
