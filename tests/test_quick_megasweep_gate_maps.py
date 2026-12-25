@@ -256,6 +256,28 @@ def main(temp):
             (760, .1, 20), (1100, .2, 5)}
 
 
+def type_number(app, bridge, descriptor, text):
+    """Type into the number field of the page, which was empty until now."""
+    from PySide6.QtCore import QObject, Qt, QUrl
+    from PySide6.QtQuick import QQuickView
+    from PySide6.QtTest import QTest
+    view = QQuickView()
+    colors = dict.fromkeys(("control", "error", "accent", "focus", "border", "text", "disabled", "selectedText",
+                            "muted", "pressed", "hover"), "#444")
+    view.setInitialProperties(dict(descriptor=descriptor, bridge=bridge, colors=colors))
+    view.setSource(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1] / "ui_qt/quick/qml/AppNumberField.qml")))
+    view.show()
+    app.processEvents()
+    field = view.rootObject().findChild(QObject, "app_parameter_" + descriptor["key"])
+    assert field.property("text") == ""
+    field.forceActiveFocus()
+    for letter in text:
+        QTest.keyClick(view, letter)
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    app.processEvents()
+    view.close()
+
+
 def more(temp):
     """Earlier sessions, an unknown ratio, a failed second map and a changed ratio."""
     import time
@@ -263,8 +285,8 @@ def more(temp):
     from PySide6.QtCore import QSettings
     from PySide6.QtGui import QGuiApplication
     from core.megasweep import workflow
-    from core.megasweep_store import save_session
-    from ui_qt.quick.megasweep_bridge import MegasweepBridge
+    from core.megasweep_store import load_session, save_session
+    from ui_qt.quick.megasweep_bridge import MegasweepBridge, _export_both
     from ui_qt.quick.megasweep_state import PAGE_KEYS, new_state
     app = QGuiApplication([])
 
@@ -317,6 +339,14 @@ def more(temp):
     cut = float(TG[0] + BG[2])
     bridge = opened("cut", "PL", earlier("cut", "PL", view="slice", cut_type="doping", cut_value=cut, cut_coordinates="transformed"))
     assert bridge._current() and bridge.snapshot["values"]["ratio"] == 1.0, bridge.snapshot["error"]
+    change(bridge, "view", "intensity")
+    assert bridge.snapshot["values"]["ratio"] == RATIO
+    # After a reopened figure the choices for the next scan are kept again.
+    bridge._state["reopened"] = True
+    bridge.selectFiles([str(next(Path(bridge._state["source"]).parent.glob("*InGaAs.csv")))])
+    wait(bridge)
+    change(bridge, "ratio", 1.0)
+    assert load_session(temp / "cut" / "sessions", bridge._state["source"], "PL")["values"]["auto_ratio"] is False
     bridge.close()
     bridge = opened("map", "PL", earlier("map", "PL"))
     assert bridge.snapshot["values"]["ratio"] == RATIO and len(save(bridge)) == 1
@@ -330,9 +360,15 @@ def more(temp):
     change(bridge, "view", "rc_energy")
     change(bridge, "energy_target", 1.65)
     assert save(bridge) == ["rc_at_1.65eV.png"] and "ratio" in bridge.snapshot["status"], bridge.snapshot["status"]
-    change(bridge, "ratio", 1.0)
+    ratio, = (f for g in bridge.snapshot["parameterGroups"] for f in g["fields"] if f["key"] == "ratio")
+    assert ratio["unset"]
+    type_number(app, bridge, ratio, "1")
+    wait(bridge)
     pair = ["rc_at_1.65eV.png", "rc_at_1.65eV_D-E.png"]
     assert save(bridge) == pair
+    change(bridge, "transformed", True)
+    change(bridge, "transformed", False)
+    assert save(bridge) == pair, "Looking at the other map repeated its files"
     # Another ratio changes the D–E map only, and limits chosen for the first one no longer crop it.
     change(bridge, "transformed", True)
     bridge.applyMapLimits([dict(key="x_auto", automatic=False, low=-5, high=5, reversed=False)])
@@ -352,6 +388,12 @@ def more(temp):
     with mock.patch.object(workflow, "export_result", failing):
         assert save(bridge) == ["rc_at_1.6eV.png"]
     assert "made-up lock" in bridge.snapshot["error"]
+    # A cancelled save writes nothing more.
+    folder = temp / "cancelled"
+    values, data = bridge._export_values(), bridge._cached_dataset(bridge._state["source"], "Reflection")
+    with unittest.TestCase().assertRaises(InterruptedError):
+        _export_both(data, bridge._result, values, bridge._other_coordinates(values), (), folder, lambda: True)
+    assert not folder.exists()
     bridge.invoke("update")
     wait(bridge)
     assert save(bridge) == ["rc_at_1.6eV.png", "rc_at_1.6eV_D-E.png"]

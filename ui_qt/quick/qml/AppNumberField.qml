@@ -24,7 +24,7 @@ Item {
     FontMetrics { id: metrics; font: input.font }
 
     function idleText(value) {
-        return NumericFormat.display(value, descriptor)
+        return descriptor.unset ? "" : NumericFormat.display(value, descriptor)
     }
     function refreshText() {
         if (!dirty && !committing)
@@ -44,7 +44,7 @@ Item {
         invalid = false
         dirty = false
         // Idle formatting never changes the finite number that was typed.
-        if (number !== numericValue) {
+        if (number !== numericValue || descriptor.unset) {
             committing = true
             bridge.setParameter(descriptor.key, number)
             committing = false

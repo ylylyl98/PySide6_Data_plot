@@ -81,17 +81,21 @@ class _Saved(list):
 
 def _export_both(data, result, values, other, backgrounds, directory, cancelled):
     """Save the shown gate map in gate voltages and in doping and E-field. Keep what was saved."""
-    from core.megasweep.workflow import analyze, export_result
+    from core.megasweep.workflow import BatchCancelled, analyze, export_result
     maps, saved = [(result, values)], _Saved()
     try:
         second = analyze(data, other, backgrounds, cancelled)
         maps.append((second, undrawn_limits(other, second)))
+    except InterruptedError:
+        raise
     except Exception as exc:
         saved.error = str(exc) or type(exc).__name__
     for item, used in sorted(maps, key=lambda pair: pair[1]['transformed']):
-        unused = ('ratio', 'convention', '_display_states')
+        if cancelled():
+            raise BatchCancelled(saved)
+        unused = ('_display_states',) if used['transformed'] else ('_display_states', 'ratio', 'convention')
         if used['transformed']:
-            item, unused = dict(item, export_label=item.get('export_label', item['title']) + '_D-E'), ()
+            item = dict(item, export_label=item.get('export_label', item['title']) + '_D-E')
         try:
             saved += export_result(item, directory, parameters=used, unused=unused)
         except Exception as exc:
@@ -271,7 +275,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         if not state['source']: return
         from core.megasweep_store import save_session
         # What a reopened figure needs is no choice for the next visit to its scan.
-        values = {key: value for key, value in state['values'].items() if not (state.get('reopened') and key in PAGE_KEYS)}
+        skipped = PAGE_KEYS if state.get('reopened') else ('auto_ratio',) if state.get('earlier_cut') else ()
+        values = {key: value for key, value in state['values'].items() if key not in skipped}
         try: save_session(self._session_directory, state['source'], self._mode, values, state['backgrounds'], state.get('source_root', ''), state.get('output_directory', ''), background_groups=state['background_groups'])
         except (OSError, ValueError, TypeError) as exc: self.logMessage.emit('Could not save Megasweep session: ' + str(exc))
 
@@ -298,8 +303,11 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 state['values']['auto_scale_windows'] = has_legacy_scale_windows(saved['background_scale_windows'])
             if saved and 'auto_ratio' not in saved:
                 # Earlier sessions stored the default ratio without anyone choosing it.
-                state['values']['auto_ratio'] = (saved.get('ratio', 1.0) == 1.0 and not saved.get('transformed')
-                                                 and saved.get('view') != 'slice')
+                chosen = saved.get('ratio', 1.0) != 1.0 or bool(saved.get('transformed'))
+                # A doping or E-field cut was picked among the points of that ratio. The maps follow the record.
+                state['earlier_cut'] = not chosen and saved.get('view') == 'slice' and (
+                    saved.get('cut_coordinates') == 'transformed' or saved.get('cut_type') in ('doping', 'efield'))
+                state['values']['auto_ratio'] = not chosen and not state['earlier_cut']
             for key, value in saved.items():
                 if key in state['values'] or key in ('movie_first', 'movie_last', 'movie_stride'): state['values'][key] = value
             restore_export_resolution(state['values'])
@@ -352,6 +360,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         values = self._state['values']
         return (self._mode != 'Transport' and values['view'] != 'slice' and self._saved_figure is None
                 and data is not None and data.get('top_gate_axis') in ('x', 'y'))
+
+    def _ratio_is_unknown(self, data):
+        values = self._state['values']
+        return values['auto_ratio'] and not values['transformed'] and data.get('recorded_ratio') is None
 
     def _other_coordinates(self, values):
         """The export parameters of the shown map after a change of its coordinates."""
@@ -561,6 +573,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             root = Path(self._state['experiment_root']).resolve()
             self._state['source_root'] = str(root if path.is_relative_to(root) else path.parent)
             self._state['values'] = new_state(self._mode)['values']; self._state['backgrounds'] = []
+            self._state.update(reopened=False, earlier_cut=False)
             self._state['background_groups'] = {role: [] for role in _BACKGROUND_ROLES}
             self._restore()
             self._rebind_background()
@@ -670,7 +683,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if key == 'min_points' and value < 1: raise ValueError('Minimum points must be positive')
             if key == 'epsilon' and value < 0: raise ValueError('Tolerance cannot be negative')
             if key == 'ratio' and value == old and values['auto_ratio']:
-                values['auto_ratio'] = False; self._save(); return
+                values['auto_ratio'] = False; self._save(); self.snapshotChanged.emit(); return
             if value == old and key not in ('x_reverse', 'y_reverse'): return
             if key in ('view', 'transformed'):
                 display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
@@ -694,7 +707,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if key == 'save_both_maps':
                 self._save(); self.snapshotChanged.emit(); return
             if key == 'ratio':
-                values['auto_ratio'] = False
+                values['auto_ratio'] = self._state['earlier_cut'] = False
+            if key == 'view' and self._state.get('earlier_cut'):
+                self._state['earlier_cut'] = False
+                values['auto_ratio'] = True
             if key in ('ratio', 'convention'):
                 _forget_transformed_limits(values)
             if self._mode == 'Reflection' and key in ('energy_min', 'energy_max'):
@@ -1101,8 +1117,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             other = (self._other_coordinates(values) if action in ('export', 'save')
                      and state['values']['save_both_maps'] and self._can_save_both(cached) else None)
             # Without a record nobody has chosen the ratio yet, unless its map is on the screen.
-            unknown_ratio = (other is not None and other['transformed'] and state['values']['auto_ratio']
-                             and cached.get('recorded_ratio') is None)
+            unknown_ratio = other is not None and self._ratio_is_unknown(cached)
             self._export_root = str(state.get('source_root') or Path(path).parent)
             directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(self._export_root) / 'Processed Data' / 'Megasweep' / Path(path).stem)
             def work(cancel):
@@ -1275,6 +1290,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             else: item['type']='text'; item['value']='' if value is None else value
             if item['type'] == 'number':
                 item['inputWidth'] = 128
+            if key == 'ratio' and self._can_save_both(current_data) and self._ratio_is_unknown(current_data):
+                item['unset'] = True
             if key in ('energy_min', 'energy_max'):
                 item.update(pair='energy_window', pairLabel='Energy (eV)')
             return item
