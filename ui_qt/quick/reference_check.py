@@ -16,7 +16,7 @@ class ReferenceCheck(QObject):
     def __init__(self, parent=None, *, complete=True):
         super().__init__(parent)
         self._complete, self._key, self._note, self._closed, self._executor = complete, None, "", False, None
-        self._checked = 0.
+        self._checked, self._future = 0., None
         self._read.connect(self._apply)
 
     def note(self, folder, assignments):
@@ -24,13 +24,15 @@ class ReferenceCheck(QObject):
         key, now = (str(folder or ""), assignments), monotonic()
         if self._closed or key == self._key and now - self._checked < 5:
             return self._note
+        if key == self._key and self._future is not None and not self._future.done():
+            return self._note
         if key != self._key:
             from core.drr_reference_match import names_apart
             self._key, self._note = key, names_apart(assignments, complete=self._complete)
         self._checked = now  # The files can be replaced under the same names.
         if any(scans and references for scans, references in assignments):
             self._executor = self._executor or ThreadPoolExecutor(1, thread_name_prefix="dptk-reference-check")
-            self._executor.submit(self._run, key)
+            self._future = self._executor.submit(self._run, key)
         return self._note
 
     def _run(self, key):

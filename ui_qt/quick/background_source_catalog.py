@@ -136,19 +136,20 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
                 or row["id"] in self._selected]
         times = {**{path: self._lookup.get(path, {}).get("modified") for path in outside}, **{row["id"]: row["modified"] for row in rows}}
         files = [(path, self._label(path)) for path in times]
-        again = any(path in self._fits for path in times)
+        checked = {path: value for path, value in self._fits.items() if path in times and value[0] == times[path]}
         waiting = self._rank_waiting = Event()
 
         def run():
             from core.drr_reference_match import rank
             try:
                 with load_scope(cancellation):
-                    results = rank(folder, files, scans, complete=complete, waiting=waiting)
-                    # Only the first time show the order before the gates are checked.
-                    for fits in [list(results)[-1]] if again else results:
+                    for fits in rank(folder, files, scans, complete=complete, waiting=waiting):
                         if self._closed or cancellation.cancelled:
                             return
-                        self._ranked.emit(token, {path: (times[path], value) for path, value in fits.items()})
+                        fits = {path: (times[path], value) for path, value in fits.items()}
+                        # What was checked before stays as it is until the gates are read again.
+                        self._ranked.emit(token, {**fits, **checked})
+                    self._ranked.emit(token, fits)
             except Exception:
                 pass  # The order by name and time stays.
             if not self._closed:

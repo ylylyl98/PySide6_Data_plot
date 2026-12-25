@@ -183,6 +183,29 @@ def _isolated():
                     release.set()
                 self.wait(lambda: not self.catalog.snapshot["busy"])
 
+        def test_another_type_shows_its_headers_before_the_gates_are_read(self):
+            import core.drr_quick_review as review
+            import numpy as np
+            other = write(self.root, name("pBackground_1"), 0, waves=np.linspace(700., 760., 24))
+            write(self.root, name("pBackground_2"), 0)
+            swept = write(self.root, name("nBackground_9"), 0, sweep=True)
+            self.show([self.scan])
+            self.assertEqual(self.notes()[swept], "Gate voltages change")
+            release, original = Event(), review.reference_gate_problem
+
+            def held(*args):
+                release.wait(10)
+                return original(*args)
+            with patch.object(review, "reference_gate_problem", held):
+                try:
+                    self.catalog.open_inline_selection(str(self.root), "pn", [], scans=[str(self.scan)])
+                    self.wait(lambda: other in self.notes())
+                    self.assertEqual(self.notes()[swept], "Gate voltages change")
+                    self.assertTrue(self.catalog.snapshot["busy"])
+                finally:
+                    release.set()
+                self.wait(lambda: not self.catalog.snapshot["busy"])
+
         def test_the_page_names_what_a_kept_background_contradicts(self):
             shell = QuickApplicationBridge(settings=self.settings)
             self.addCleanup(shell.close)
