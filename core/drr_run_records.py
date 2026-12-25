@@ -48,7 +48,7 @@ class Run:
     points: int | None  # over every scan of the experiment
     files: frozenset = frozenset()  # keys of the CSVs and pair records it lists
     record: tuple = ()  # (path, size, mtime_ns) of the record itself
-    plan: Plan = Plan()  # Only read while the run is not complete.
+    plan: Plan = Plan()  # Read once per version of the record, only for a running or cancelled run.
 
     @property
     def done(self):
@@ -139,7 +139,7 @@ def read_run(path, _size, _mtime):
                _time(data.get("completed_utc") or data.get("completed_at") or result.get("completed_utc")),
                min(counts, default=None),
                frozenset(file_key(path.parent / x) for x in names if x.lower().endswith((".csv", PAIRS_SUFFIX))),
-               (path, _size, _mtime), Plan() if status in _DONE else read_plan(data))
+               (path, _size, _mtime), read_plan(data) if status in _RUNNING | _STOPPED else Plan())
 
 
 def run_of(path, head, runs):

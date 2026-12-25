@@ -4,15 +4,16 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from time import time
+from time import perf_counter, time
 import unittest
 from unittest.mock import patch
 
 from core import drr_auto_ledger as ledger
 from core.drr_quick_review import IN_PROGRESS, recommend_backgrounds, review_catalog
 from core.drr_reference_match import rank
-from core.drr_run_plan import read_column, read_plan, report
-from tests.drr_dual_detector_helpers import dual_run
+from core.drr_run_plan import read_plan, report
+from core.drr_run_records import read_run
+from tests.drr_dual_detector_helpers import SCHEDULE, as_list, as_record, as_table, dual_run, planned_points
 from tests import test_drr_auto_process as process
 from tests.test_drr_auto_safety import Case
 from ui_qt.quick import drr_auto_process as auto
@@ -174,51 +175,86 @@ class PerScanTests(Stages):
         self.assertEqual([(x.label, x.points) for x in self.plan_read().scans], self.plan)
         self.assertEqual(self.plan_read().problem, "")
 
-        def values(column):
-            return dict(kind="values", values=[v for n, v in column["runs"] for _ in range(n)])
-
         def dictionary(column):
-            all_values = [v for n, v in column["runs"] for _ in range(n)]
-            return dict(kind="dictionary", values=sorted(set(all_values)), indices=[sorted(set(all_values)).index(v) for v in all_values])
+            every = [v for n, v in column["runs"] for _ in range(n)]
+            known = sorted(set(every))
+            return dict(kind="dictionary", values=known, indices=[known.index(v) for v in every])
 
-        def rows(plan, columns):
-            table, count = plan["acquisition_schedule"]["$table"], plan["acquisition_schedule"]["$table"]["count"]
-            wide = {name: read_column(table, name) for name in columns}
-            plan["acquisition_schedule"] = [{name: wide[name][i] for name in wide} for i in range(count)]
-        for change in (lambda p, c: None, lambda p, c: c.update(row_i=values(c["row_i"])),
-                       lambda p, c: c.update(row_i=dictionary(c["row_i"])),
+        def runs(column):
+            return dict(kind="runs", runs=[[1, v] for v in column["values"]])
+        root = "#/settings/requested/executed_plan/"
+        for change in (lambda p, c: None, lambda p, c: c.update(row_i=dictionary(c["row_i"])),
                        lambda p, c: c["gate_point"]["columns"].update(point_total=dictionary(c["gate_point"]["columns"]["point_total"])),
+                       lambda p, c: c["gate_point"]["columns"].update(point_i=runs(c["gate_point"]["columns"]["point_i"])),
                        lambda p, c: c["row"]["columns"].update(condition_label=dictionary(c["row"]["columns"]["condition_label"])),
                        lambda p, c: c.update(ctx=dict(kind="records", columns={"Rotation1 Angle (deg)": dict(kind="constant", value=3)})),
                        lambda p, c: c.pop("seq_i"),  # It is not needed.
-                       rows):
+                       lambda p, c: (p.update(shared=c["row_i"]), c.update(row_i={"$ref": root + "shared"})),
+                       lambda p, c: (p.update(shared=[LINE(-1)]), c["row"]["columns"]["condition_label"]["runs"][0].__setitem__(
+                           1, {"$ref": root + "shared/0"})),
+                       lambda p, c: p.update(acquisition_schedule=as_list(self.points()))):
             self.assertEqual(self.changed(change), self.names(LINE(-1)))
 
-    def test_repeats_one_after_another_and_in_turns(self):
-        """``row.repeat`` stays 1 in repeats. Only ``repeat_i`` tells them apart, and the angle is part of ``ctx``."""
-        def schedule(order):
-            return [dict(seq_i=i, row_i=r, repeat_i=n, repeat_total=2, ctx={"Rotation1 Angle (deg)": angle},
-                         row=dict(condition_label=LINE(r), repeat=1), gate_point=dict(point_i=p, point_total=3))
-                    for i, (angle, r, n, p) in enumerate(order)]
+    def points(self):
+        return planned_points([(i + 3, label, n, 1) for i, (label, n) in enumerate(self.plan)])
 
-        def planned(order):
-            plan = read_plan(dict(settings=dict(requested=dict(executed_plan=dict(acquisition_schedule=schedule(order))))))
-            self.assertEqual(plan.problem, "")
-            return [(x.label, x.points) for x in plan.scans]
-        every = [(angle, r, n, p) for angle in (3, 7) for r in (0, 1) for n in (0, 1) for p in range(3)]
-        expected = [(LINE(r), 3) for _ in (3, 7) for r in (0, 0, 1, 1)]
-        self.assertEqual(planned(every), expected)
-        self.assertEqual(planned(sorted(every, key=lambda x: (x[0], x[1], x[3], x[2]))), expected)
+    def test_repeats_at_two_angles_one_after_another_and_in_turns(self):
+        """``row.repeat`` stays 1. The points of one repeat, angle and row are a scan, not one entry of a column."""
+        scans, table = [(2, LINE(0), 40, 4), (10, "PBackground", 6, 1), (11, "NBackground", 6, 1)], None
+        expected = [(label, n) for _ in range(2) for _, label, n, repeats in scans for _ in range(repeats)]
+        for turns in False, True:
+            rows = planned_points(scans, (25., 65.), turns=turns)
+            for stored in as_table(rows), as_list(rows):
+                plan = read_plan(as_record(stored))
+                self.assertEqual((plan.problem, [(x.label, x.points) for x in plan.scans]), ("", expected))
+            table = table or as_table(rows)["$table"]["columns"]
+        self.assertIn([52, 0], table["repeat_i"]["runs"])  # Both backgrounds and the next angle share one entry.
+        self.assertEqual({"constant", "runs", "values", "records", "dictionary"},
+                         {kind for kind in ("constant", "runs", "values", "records", "dictionary") if f"'{kind}'" in str(table)})
+
+    def test_a_large_list_with_references_is_read_once(self):
+        scans = [(i + 6, LINE(i), 230 + 5 * i, 4 if i in (5, 17, 28) else 1) for i in range(29)]
+        rows = planned_points(scans, (25., 65.))
+        self.assertGreater(len(rows), 15000)
+        self.measure([(LINE(0), 7), (LINE(2), 7)])
+        record = next(p for p in self.whole if p.name.endswith(".metadata.json"))
+        self.show(1, partial=3)
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data["settings"]["requested"]["executed_plan"]["acquisition_schedule"] = as_list(rows)
+        record.write_text(json.dumps(data), encoding="utf-8")
+        with patch("core.drr_run_records.read_plan", side_effect=read_plan) as read:
+            started = perf_counter()
+            self.survey()
+            self.assertLess(perf_counter() - started, 10)
+            for path in self.scans[1][1]:  # The measurement goes on.
+                path.write_bytes(self.whole[path][0])
+                self.survey()
+            self.assertEqual(read.call_count, 1)
+        info = record.stat()
+        plan = read_run(record, info.st_size, info.st_mtime_ns).plan
+        self.assertEqual((plan.problem, [(x.label, x.points) for x in plan.scans]),
+                         ("", [(label, n) for _ in range(2) for _, label, n, repeats in scans for _ in range(repeats)]))
+
+    def test_a_reference_must_lead_to_a_value_of_the_same_record(self):
+        for ref, reason in ((SCHEDULE + "9/row", "leads nowhere"), (SCHEDULE + "0/none", "leads nowhere"),
+                            (SCHEDULE + "1/row", "leads in a circle"), ("other.json#/row", "does not lead into this record"),
+                            (5, "does not lead into this record")):
+            rows = as_list(planned_points([(3, LINE(0), 5, 1)]))
+            rows[1]["row"] = {"$ref": ref}
+            plan = read_plan(as_record(rows))
+            self.assertEqual(plan.scans, ())
+            self.assertRegex(plan.problem, "column row.condition_label: .*" + reason)
+        rows[1]["row"], rows[2]["row"] = {"$ref": SCHEDULE + "2/row"}, {"$ref": SCHEDULE + "1/row"}
+        self.assertIn("leads in a circle", read_plan(as_record(rows)).problem)
 
     def test_scans_in_turns_are_saved_once_their_own_points_are_complete(self):
         self.measure([(LINE(0), 7), (LINE(2), 7), (LINE(4), 9)])
 
         def turns(plan, columns):
             """The first two scans alternate point by point."""
-            order = [x for i in range(7) for x in (i, i + 7)] + list(range(14, 23))
-            table = plan["acquisition_schedule"]["$table"]
-            wide = {name: read_column(table, name) for name in columns}
-            plan["acquisition_schedule"] = [dict({name: wide[name][i] for name in wide}, seq_i=n) for n, i in enumerate(order)]
+            points = self.points()
+            plan["acquisition_schedule"] = as_table([dict(points[i], seq_i=n) for n, i in enumerate(
+                [x for i in range(7) for x in (i, i + 7)] + list(range(14, 23)))])
         self.assertEqual(self.changed(turns), self.names(LINE(0)))  # The other has 3 of 7 points.
 
     def test_one_planned_scan_stored_as_constants(self):

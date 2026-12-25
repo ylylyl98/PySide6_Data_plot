@@ -21,54 +21,81 @@ GATES = {"TGonly": (0., 1.), "BGonly": (1., 0.), "TG−1BG=0": (1., 1.), "BNback
 FIXED = {"nBackground": (7., 7.), "pBackground": (-8., -8.)}  # voltages of a doped reference, repeated for every point
 
 
-def executed_plan(plan):
-    """The stored plan with every column of the real records and the way each is stored.
+SCHEDULE = "#/settings/requested/executed_plan/acquisition_schedule/"
 
-    Equal neighbours of a column share one entry, also across two scans. ``seq_i``
-    and ``execution_order`` count through the whole run, not within a scan.
+
+def planned_points(scans, angles=(None,), *, turns=False):
+    """Every planned point with all the values of the real records.
+
+    ``scans`` holds (row_i, condition, points, repeats). One angle is finished
+    before the next, and each scan before its repeat unless they take ``turns``.
     """
-    def runs(values):
-        merged = []
-        for number, value in values:
-            if merged and merged[-1][1] == value:
-                merged[-1][0] += number
+    order = [dict(kind="group", id="group:1", label="Exposure Time (ms)", parameters=["Exposure Time (ms)"]),
+             dict(kind="conditions", id="conditions", label="Gate conditions"),
+             dict(kind="points", id="points", label="Gate points")]
+    rows = []
+    for loop, angle in enumerate(angles):
+        ctx = {"Accumulations (EPF)": 25., "Center Wavelength (nm)": 760., "Exposure Time (ms)": 80.,
+               "Measurement setup": "pixis_andor_ingaas", **({} if angle is None else {"Rotation1 Angle (deg)": angle})}
+        for row_i, label, count, repeats in scans:
+            pairs = [(n, i) for n in range(repeats) for i in range(count)]
+            for n, i in sorted(pairs, key=lambda x: x[::-1]) if turns else pairs:
+                gate = dict(Vbg=round(-5 + .05 * i, 4), Vbias=None, Vbias2=None, Vtg=round(-4 + .04 * i, 4),
+                            point_i=i, point_number=i + 1, point_total=count)
+                rows.append(dict(
+                    ctx=dict(ctx), execution_order=order, gate_point=gate, group_instances={"group:1": 0, "group:2": loop},
+                    group_order_by_param={"Exposure Time (ms)": 0, "Rotation1 Angle (deg)": 2},
+                    group_values={"group:1": {"Exposure Time (ms)": 80.}, "group:2": {"Rotation1 Angle (deg)": angle}},
+                    loop_context_i=loop, loop_context_total=len(angles), nested=True, repeat_i=n, repeat_total=repeats,
+                    row=dict(MeasurePower=False, Run=True, Vbg_start=-5., Vbg_stop=5., Vbias2_start=0., Vbias2_stop=0.,
+                             Vbias_start=None, Vbias_stop=None, Vtg_start=-4., Vtg_stop=4., When="", _gate_point=dict(gate),
+                             _nested_original_frames=count, bias2_mode="off", bias2_offset_v=0., condition_label=label,
+                             frames=1, repeat=1),
+                    row_i=row_i, seq_i=len(rows)))
+    return rows
+
+
+def as_table(rows):
+    """The same points as the compressed table. Equal neighbours share one entry, also across two scans."""
+    def store(values):
+        runs = []
+        for value in values:
+            if runs and runs[-1][1] == value:
+                runs[-1][0] += 1
             else:
-                merged.append([number, value])
-        return dict(kind="constant", value=merged[0][1]) if len(merged) == 1 else dict(kind="runs", runs=merged)
+                runs.append([1, value])
+        if len(runs) == 1:
+            return dict(kind="constant", value=values[0])
+        if len(runs) * 4 < len(values):
+            return dict(kind="runs", runs=runs)
+        if isinstance(values[0], dict):
+            return dict(kind="records", columns={key: store([x[key] for x in values]) for key in values[0]})
+        if isinstance(values[0], float) and len(set(values)) * 4 < len(values):
+            known = list(dict.fromkeys(values))
+            return dict(kind="dictionary", values=known, indices=[known.index(x) for x in values])
+        return dict(kind="values", values=list(values))
+    return {"$table": dict(count=len(rows), columns={key: store([x[key] for x in rows]) for key in rows[0]})}
 
-    def constant(value):
-        return dict(kind="constant", value=value)
 
-    def points(first=0):
-        return dict(kind="values", values=[i + first for _, n in plan for i in range(n)])
+def as_list(rows):
+    """The same points as a list, in which equal values refer to their first place."""
+    first, result = {}, []
+    for i, row in enumerate(rows):
+        stored = dict(row)
+        for name in ("execution_order", "row"):
+            # A reused row keeps the gate point of its first use.
+            key = name, str({k: v for k, v in row[name].items() if k != "_gate_point"} if name == "row" else row[name]), (
+                row["gate_point"]["point_i"] if name == "row" else 0)
+            if key in first:
+                stored[name] = {"$ref": f"{SCHEDULE}{first[key]}/{name}"}
+            else:
+                first[key] = i
+        result.append(stored)
+    return result
 
-    def sweep(low, high):
-        return dict(kind="values", values=[round(low + (high - low) * i / max(1, n - 1), 4) for _, n in plan for i in range(n)])
-    count = sum(n for _, n in plan)
-    names = ["Run", "When", "MeasurePower", "condition_label", "repeat", "frames", "Vbg_start", "Vbg_stop", "Vtg_start",
-             "Vtg_stop", "Vbias_start", "Vbias_stop", "bias2_mode", "Vbias2_start", "Vbias2_stop", "bias2_offset_v"]
-    fixed = dict(Run=True, When="", MeasurePower=False, repeat=1, Vbg_start=-5., Vbg_stop=5., Vtg_start=-4., Vtg_stop=4.,
-                 Vbias_start=None, Vbias_stop=None, bias2_mode="off", Vbias2_start=0., Vbias2_stop=0., bias2_offset_v=0.)
-    rows = [dict(fixed, condition_label=label, frames=n) for label, n in plan]
-    unused = [dict(fixed, Run=False, condition_label=label, frames=33) for label in ("TGonly", "BGonly", plan[0][0])]
-    references = [{"$ref": f"#/settings/requested/executed_plan/batch_table/data/{i}"} for i in range(len(rows))]
-    ctx = {"Accumulations (EPF)": 25., "Center Wavelength (nm)": 760., "Exposure Time (ms)": 80.}
-    return dict(
-        batch_table={"__type__": "dataframe", "columns": names, "data": rows, "index": list(range(len(rows)))},
-        batch_definition={"__type__": "dataframe", "columns": names, "data": [*unused, *references],
-                          "index": list(range(len(rows) + 3))},
-        acquisition_schedule={"$table": dict(count=count, columns=dict(
-            ctx=constant(ctx), execution_order=constant("nested"), group_instances=constant(None),
-            group_order_by_param=constant({}), group_values=constant({}), loop_context_i=constant(1),
-            loop_context_total=constant(1), nested=constant(False), repeat_i=constant(0), repeat_total=constant(1),
-            row=dict(kind="records", columns={k: runs([(n, label) for label, n in plan]) if k == "condition_label" else
-                              constant(1 if k == "frames" else fixed[k]) for k in names}),
-            row_i=runs([(n, i + 3) for i, (_, n) in enumerate(plan)]),
-            seq_i=dict(kind="values", values=list(range(count))),
-            gate_point=dict(kind="records", columns=dict(
-                Vbg=sweep(-5., 5.), Vtg=sweep(-4., 4.), Vbias=constant(None), Vbias2=constant(0.), point_i=points(),
-                point_number=dict(kind="dictionary", values=list(range(1, 1 + max(n for _, n in plan))),
-                                  indices=[i for _, n in plan for i in range(n)]), point_total=runs([(n, n) for _, n in plan])))))})
+
+def as_record(schedule):
+    return dict(settings=dict(requested=dict(executed_plan=dict(acquisition_schedule=schedule))))
 
 
 def dual_run(root, run, scans, *, points=21, sample="YZ900_p1", hours_ago=1., status="completed", count=None,
@@ -144,7 +171,8 @@ def dual_run(root, run, scans, *, points=21, sample="YZ900_p1", hours_ago=1., st
             files=files if ended else files[:2], recording_policy=dict(mode="file", per_capture_events=False),
             status=status, started_utc=began.isoformat(), completed_utc=moment.isoformat() if ended else None,
             result=dict(cancellation=None, error=None, status=status, summary=summary) if ended else None,
-            summary=summary, **({} if plan is None else dict(settings=dict(requested=dict(executed_plan=executed_plan(plan)))))), ensure_ascii=False), encoding="utf-8")
+            summary=summary, **({} if plan is None else dict(settings=dict(requested=dict(executed_plan=dict(
+                acquisition_schedule=as_table(planned_points([(i + 3, label, n, 1) for i, (label, n) in enumerate(plan)])))))))), ensure_ascii=False), encoding="utf-8")
     stamp = max(time() - hours_ago * 3600 + 60, moment.timestamp() + 1)  # nothing is older than its last point
     for path in initial.rglob("*"):
         if path.is_file() and path.stat().st_mtime > time() - 300:
