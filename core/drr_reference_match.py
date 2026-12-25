@@ -24,6 +24,7 @@ _LOGGED = ("center", "exposure", "accumulation", "setup")  # the order of logged
 _MODE = re.compile(r"K(PL|REF)(?=_|$)", re.I)
 _MAP_CENTER = re.compile(r"~(\d+(?:\.\d+)?)nm_\d+(?:[.p]\d+)?sx\d+~")
 _PLAIN_CENTER = re.compile(r"[_~](\d+(?:\.\d+)?)nm(?=[_~])")
+_TEMPORARY = re.compile(r"^Still being measured|may be in use|still says it is running", re.I)
 _ROLE_WORD = re.compile(r"_[pn][ _-]*back(?:ground)?\d*(?=_)", re.I)
 _NO_POSITION = re.compile(r"(p[ _-]*back(ground)?\d*|pixis|pn\w*|pol\w*|power\w*)", re.I)
 
@@ -159,8 +160,8 @@ def _against(reference, scan, *, complete):
         center = _map_center(target)
         if center is not None:
             other = name_conditions(name)[1]
-            if other is None and (plain := _PLAIN_CENTER.search(name)):
-                other = float(plain[1])
+            if other is None and center in map(float, _PLAIN_CENTER.findall(name)):
+                other = center  # Another plain wavelength can be that of a laser.
             apart.pop("center", None)
             if other != center:
                 apart["center"] = other, center
@@ -294,16 +295,21 @@ def described(files, review=None):
     return result
 
 
-def rank(folder, references, scans, *, complete=True):
+def rank(folder, references, scans, *, complete=True, waiting=None):
     """Yield {path: :class:`Fit`}, first from names, logs and headers, then with the gates of what fits.
 
     ``references`` holds (path, kind) pairs. Reads whole files only for the last step.
+    ``waiting`` is an Event that is set if a file or its record is still being written.
     """
     from core.drr_quick_review import reference_gate_problem, review_catalog
     try:
         review = review_catalog(folder)
     except (OSError, ValueError):  # The logs are being written or contradict each other.
         review = None
+    if waiting is not None:
+        names = {Path(path) for path in (*scans, *(path for path, _ in references))}
+        if review is None or any(review.snapshot[0] / name in names and _TEMPORARY.search(text) for name, text in review.skipped):
+            waiting.set()
     targets = described([(path, "CSV") for path in scans], review)
     known = described(references, review)
     fits = {item.path: fit(item, targets, complete=complete) for item in known}

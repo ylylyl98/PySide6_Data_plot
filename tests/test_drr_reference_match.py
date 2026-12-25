@@ -110,6 +110,13 @@ class ReferenceMatchTests(unittest.TestCase):
                 used, total = used + len(automatic), total + len(files)
         self.assertTrue(0 < used < total)
 
+    def test_the_gates_are_checked_whatever_the_log_holds(self):
+        from core.drr_quick_review import _Capture, reference_gate_problem
+        with TemporaryDirectory() as temporary:
+            path = write(Path(temporary).resolve(), name("nBackground"), sweep=True)
+            entry = _Capture(0., 0., ("a", "b"), 1, "", 1, 1, 5, (760., 250., 4, {"a": 1}))
+            self.assertEqual(reference_gate_problem(path, entry), "Gate voltages change")
+
     def test_every_way_to_write_a_reference_name(self):
         for text, kind in (("N_back", "N"), ("P-back", "P"), ("Pbackground_2", "P"), ("BNbackground", "BN"),
                            ("background", "Background"), ("TGonly", "CSV")):
@@ -120,9 +127,9 @@ class ReferenceMatchTests(unittest.TestCase):
         self.assertEqual(self.note(behind.format("p5"))[2:], ("", ""))
         self.assertEqual(self.note(name("nBackground", detector="Andor_InGaAs"))[2], "Andor InGaAs ≠ PIXIS")
         mapped = "YZ900~tg-8to+7x6_bg-8to+7x7~VbNC~{}nm_0.25sx4~p5_PIXIS.csv"
-        for center, note in (("760", ""), ("1100", "760 nm ≠ 1100 nm")):
+        for center, unknown in (("760", ""), ("532", "wavelength")):
             found = fit(File(name("nBackground", center="760nm"), "N"), [File(mapped.format(center))], complete=False)
-            self.assertEqual((found.note, found.unknown), (note, ""))
+            self.assertEqual((found.note, found.unknown), ("", unknown))
 
     def test_the_time_and_the_header_decide_between_equal_names(self):
         with TemporaryDirectory() as temporary:

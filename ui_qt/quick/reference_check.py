@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from time import monotonic
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -15,17 +16,21 @@ class ReferenceCheck(QObject):
     def __init__(self, parent=None, *, complete=True):
         super().__init__(parent)
         self._complete, self._key, self._note, self._closed, self._executor = complete, None, "", False, None
+        self._checked = 0.
         self._read.connect(self._apply)
 
     def note(self, folder, assignments):
         """The difference for ((scans, references), ...). Cheap when nothing changed."""
-        key = str(folder or ""), assignments
-        if key != self._key and not self._closed:
+        key, now = (str(folder or ""), assignments), monotonic()
+        if self._closed or key == self._key and now - self._checked < 5:
+            return self._note
+        if key != self._key:
             from core.drr_reference_match import names_apart
             self._key, self._note = key, names_apart(assignments, complete=self._complete)
-            if any(scans and references for scans, references in assignments):
-                self._executor = self._executor or ThreadPoolExecutor(1, thread_name_prefix="dptk-reference-check")
-                self._executor.submit(self._run, key)
+        self._checked = now  # The files can be replaced under the same names.
+        if any(scans and references for scans, references in assignments):
+            self._executor = self._executor or ThreadPoolExecutor(1, thread_name_prefix="dptk-reference-check")
+            self._executor.submit(self._run, key)
         return self._note
 
     def _run(self, key):

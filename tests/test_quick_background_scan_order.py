@@ -150,6 +150,13 @@ def _isolated():
             self.assertIs(self.catalog._lookup[str(path)], row)
             self.assertFalse(self.catalog.snapshot["busy"])
 
+        def test_a_scan_that_is_still_being_measured_is_compared_again(self):
+            os.utime(self.scan)
+            self.show([self.scan])
+            self.assertTrue(self.catalog._rank_again.isActive())
+            self.show([self.long])
+            self.assertFalse(self.catalog._rank_again.isActive())
+
         def test_a_file_of_another_type_is_compared_in_full(self):
             import numpy as np
             other = write(self.root, name("pBackground"), 0, waves=np.linspace(700., 760., 24))
@@ -192,6 +199,9 @@ def _isolated():
             shell._drr_backgrounds = (axis.name,)
             self.assertEqual(shell.snapshot["backgroundMismatch"], "")
             self.wait(lambda: shell.snapshot["backgroundMismatch"] == "690–830 nm ≠ 700–820 nm")
+            write(self.root, axis.name, 1)  # Replaced under the same name.
+            shell._reference_check._checked = 0.
+            self.wait(lambda: shell.snapshot["backgroundMismatch"] == "")
 
     class MegasweepCases(Cases):
         """The same order for the reference spectra of a Megasweep map."""

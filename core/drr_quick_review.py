@@ -569,19 +569,21 @@ def _match_reference(path, entry, measurement, sample):
 
 def reference_gate_problem(path, entry) -> str:
     """Why the frames of a finished reference cannot be used, or an empty text."""
-    # Other files belong to the proof of a dual-detector file. Its check is not kept.
-    check = _reference_problem if entry.proof is None else _reference_problem.__wrapped__
     try:
-        return check(path, _stamp(path), entry)
+        if entry.proof is None:
+            return _reference_problem(path, _stamp(path), entry.rows)
+        # Other files belong to the proof of a dual-detector file. Its check is not kept.
+        return _reference_problem.__wrapped__(path, _stamp(path), entry.rows, entry)
     except OSError:
         return ''  # In use. That says nothing about it.
 
 
 @lru_cache(maxsize=4096)
-def _reference_problem(path, stamp, entry):
+def _reference_problem(path, stamp, rows, entry=None):
     """The checks of recommend_backgrounds for one file."""
     errors = ValueError, csv.Error, IndexError, StopIteration
     try:
+        entry = entry or _Capture(0., 0., (), 1, '', 1, 1, rows, ())
         frames = _inspect(path, entry, reference=True).frame_count
     except errors:
         try:

@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from threading import Event, Lock
 
 from PySide6.QtCore import Property, QTimer, Signal, Slot, QUrl
 
@@ -49,6 +49,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         self._fits, self._name_fits, self._shown_scans = {}, {}, ()
         self._rank_scope = self._rank_cancel = None
         self._rank_token = 0
+        self._rank_waiting = Event()
         self._ranking = False  # the order can still change
         self._ranked.connect(self._apply_rank)
         # Reading whole references must not hold up the listing of new files.
@@ -123,23 +124,26 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         if self._rank_scope is not None and self._rank_scope[0] is self._catalog and self._rank_scope[1] == scope:
             return
         self._stop_rank()
+        # A run that stopped without a final record would be read forever.
+        self._rank_again.setInterval(min(self._rank_again.interval() * 2, 120_000) if quiet else 10_000)
         self._rank_scope = self._catalog, scope
         from core.load_cancellation import LoadCancellation, load_scope
         token, cancellation = self._rank_token, LoadCancellation()
         self._rank_cancel = cancellation
         self._ranking = not quiet
-        again = bool(self._fits)
         folder, scans, complete = self._folder, self._scans, self._inventory_kind == 'drr'
         rows = [row for row in self._catalog["files"] if self._show_all_files or self._matches_kind(row)
                 or row["id"] in self._selected]
         times = {**{path: self._lookup.get(path, {}).get("modified") for path in outside}, **{row["id"]: row["modified"] for row in rows}}
         files = [(path, self._label(path)) for path in times]
+        again = any(path in self._fits for path in times)
+        waiting = self._rank_waiting = Event()
 
         def run():
             from core.drr_reference_match import rank
             try:
                 with load_scope(cancellation):
-                    results = rank(folder, files, scans, complete=complete)
+                    results = rank(folder, files, scans, complete=complete, waiting=waiting)
                     # Only the first time show the order before the gates are checked.
                     for fits in [list(results)[-1]] if again else results:
                         if self._closed or cancellation.cancelled:
@@ -158,8 +162,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             return
         if fits is None:
             self._ranking = False
-            from core.drr_run_records import IN_PROGRESS
-            if any(found.note.startswith(IN_PROGRESS.rstrip(".")) for _, found in self._fits.values()):
+            if self._rank_waiting.is_set():
                 self._rank_again.start()
             self.snapshotChanged.emit()
             return
