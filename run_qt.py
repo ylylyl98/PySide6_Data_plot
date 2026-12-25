@@ -61,7 +61,12 @@ def enable_crash_diagnostics() -> None:
     if sys.stdout is None:
         sys.stdout = stream
     stream.write(f'DPTK {__version__} | Python {sys.version} | {Path(__file__).resolve()}\n')
-    faulthandler.enable(file=stream, all_threads=True)
+    # Windows also reports exceptions that COM or another caller handles. CPython reads the
+    # stacks of all threads for that while they run, which ended the process on 3.13.9.
+    windows = sys.platform == 'win32'
+    if windows:
+        stream.write('A "Windows fatal exception" below can be harmless. The process handled it if later entries follow.\n')
+    faulthandler.enable(file=stream, all_threads=not windows)
     logger = logging.getLogger('dptk')
     logger.setLevel(logging.INFO)
     handler = logging.StreamHandler(stream)
