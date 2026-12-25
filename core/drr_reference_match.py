@@ -29,6 +29,17 @@ _ROLE_WORD = re.compile(r"_[pn][ _-]*back(?:ground)?\d*(?=_)", re.I)
 _NO_POSITION = re.compile(r"(p[ _-]*back(ground)?\d*|pixis|pn\w*|pol\w*|power\w*)", re.I)
 
 
+# Detectors whose CSV holds the mean of its accumulations, so that their number does not matter.
+# PIXIS (LightField): the readings of a recorded x25 scan are whole multiples of 1/25.
+# Andor InGaAs is not confirmed: equal numbers stay a condition for it.
+_AVERAGING = {"pixis"}
+
+
+def averages(name):
+    """Whether the intensities of this file are known to be means over the accumulations."""
+    return bool(run_records.detector_words(re.sub(r"[~\-\s]+", "_", Path(name).stem)) & _AVERAGING)
+
+
 @dataclass(frozen=True)
 class Comparison:
     apart: tuple = ()        # (condition, of the reference, of the scan); None is not recorded
@@ -52,11 +63,12 @@ def compare(reference, scan, reference_settings=(), scan_settings=(), *, bn=Fals
     Logged settings are (center_nm, exposure_ms, accumulations, setup), or empty
     for older files without a log. Exposure is never relaxed.
     """
+    free = bn or averages(reference) and averages(scan)
     (first, center, mode), (second, target_center, target_mode) = name_conditions(reference), name_conditions(scan)
     apart = {name: (getattr(first, name), getattr(second, name)) for name in _NAMES
              # A BN spot is physically separate. Its filename may reuse the sample's
              # point label, so neither agreement nor disagreement is evidence.
-             if not (bn and name in ("position", "accumulation")) and getattr(first, name) != getattr(second, name)}
+             if not (bn and name == "position" or free and name == "accumulation") and getattr(first, name) != getattr(second, name)}
     if center != target_center:
         apart["center"] = center, target_center
     if mode != target_mode:
@@ -66,9 +78,9 @@ def compare(reference, scan, reference_settings=(), scan_settings=(), *, bn=Fals
         apart["log"] = a or None, b or None
     elif a != b:
         apart.update({name: (x, y) for name, x, y in zip(_LOGGED, a, b)
-                      if x != y and not (bn and name == "accumulation")})
+                      if x != y and not (free and name == "accumulation")})
     counts = None
-    if bn:
+    if bn and not (averages(reference) and averages(scan)):
         counts = second.accumulation, first.accumulation
         if a and b and a[2] != b[2]:
             counts = b[2], a[2]

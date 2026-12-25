@@ -44,7 +44,6 @@ class ReferenceMatchTests(unittest.TestCase):
         self.assertEqual(self.note(name("nBackground")), (0, True, "", ""))
         for reference, note in (
                 (name("nBackground", exposure="0.5sx4"), "500 ms ≠ 250 ms"),
-                (name("nBackground", exposure="0.25sx8"), "×8 ≠ ×4"),
                 (name("nBackground", point="p5n2"), "p5n2 ≠ p5"),
                 (name("nBackground", center="1100nmc"), "1100 nm ≠ 760 nm"),
                 (name("nBackground", kelvin="20K"), "20 K ≠ 1.67 K"),
@@ -58,13 +57,24 @@ class ReferenceMatchTests(unittest.TestCase):
 
     def test_an_unrecorded_condition_is_no_difference_but_sorts_later(self):
         for reference, unknown in (("YZ900_1.67KREF_760nmc_0.25sx4_Pbackground_001.csv", "spot"),
-                                   ("YZ900_p5_1.67KREF_760nmc_nBackground_PIXIS.csv", "accumulation, exposure")):
+                                   ("YZ900_p5_1.67KREF_760nmc_nBackground_PIXIS.csv", "exposure")):
             with self.subTest(reference=reference):
                 self.assertEqual(self.note(reference), (1, False, "", unknown))
 
-    def test_a_bn_spot_is_no_evidence_and_other_counts_sort_after_equal_ones(self):
+    def test_a_bn_spot_is_no_evidence(self):
         self.assertEqual(self.note(name("BNbackground", point="p9")), (0, True, "", ""))
-        self.assertEqual(self.note(name("BNbackground", exposure="0.25sx8")), (1, True, "×8 ≠ ×4", ""))
+
+    def test_accumulations_matter_only_where_the_csv_is_not_known_to_hold_their_mean(self):
+        for kind in "BNbackground", "nBackground", "pBackground":
+            self.assertEqual(self.note(name(kind, exposure="0.25sx8")), (0, True, "", ""))
+        scan = SCAN.replace("PIXIS", "Andor_InGaAs")
+        self.assertEqual(self.note(name("nBackground", exposure="0.25sx8", detector="Andor_InGaAs"), scan)[:3],
+                         (2, False, "×8 ≠ ×4"))
+        self.assertEqual(self.note(name("BNbackground", exposure="0.25sx8", detector="Andor_InGaAs"), scan),
+                         (1, True, "×8 ≠ ×4", ""))
+        logged = (760., 250., 4, "a")
+        self.assertTrue(compare(name("nBackground"), SCAN, (760., 250., 25, "a"), logged).usable)
+        self.assertFalse(compare(name("nBackground"), SCAN, (760., 500., 25, "a"), logged).usable)
 
     def test_logged_settings_count_as_well(self):
         reference, logged = name("nBackground"), (760., 250., 4, "a")

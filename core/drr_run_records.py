@@ -3,8 +3,9 @@
 Dual-detector acquisitions write one ``plan_requested`` event and keep the rest
 in ``<uuid>.experiment.metadata.json`` (one per experiment, finished at its end)
 and ``*_pairs.jsonl`` (one ``writing`` and one ``complete`` line per point).
-The ``run_id`` of a CSV and its pairs is not the one of the experiment. Only the
-experiment's ``files`` connect them, listed when it ends.
+The ``run_id`` of a CSV and its pairs is not the one of the experiment. The
+experiment's ``files`` connect them, listed when it ends. Until then, and for a
+cancelled one, its plan tells which scan comes when and how many points it has.
 Everything here reads whole records or the first two lines of a CSV, never a
 growing table. A record that cannot be opened raises OSError. Nobody may take
 that for a result.
@@ -18,6 +19,7 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import re
 import unicodedata
 
 from core.spectral_header import parse_spectral_column_name
@@ -31,6 +33,7 @@ RETRY_SECONDS = 30   # Look again at a record that another program holds open.
 CLOCK_SECONDS = 5    # Experiment records hold whole seconds.
 
 _DONE = {"completed", "complete", "finished", "done"}
+_STOPPED = {"cancelled", "canceled", "stopped"}
 _RUNNING = {"running", "started", "active", "in_progress", "planned", "paused"}
 _DETECTOR_WORDS = {"pixis", "andor", "ingaas"}
 
@@ -45,6 +48,7 @@ class Run:
     points: int | None  # over every scan of the experiment
     files: frozenset = frozenset()  # keys of the CSVs and pair records it lists
     record: tuple = ()  # (path, size, mtime_ns) of the record itself
+    plan: tuple = ()  # Planned scans in their order. Empty if unknown, or if scans take turns.
 
     @property
     def done(self):
@@ -53,6 +57,21 @@ class Run:
     @property
     def running(self):
         return self.status in _RUNNING
+
+    @property
+    def stopped(self):
+        return self.status in _STOPPED and self.finished is not None
+
+
+@dataclass(frozen=True)
+class Planned:
+    label: str  # condition in the filename
+    points: int
+
+    def names(self, path):
+        """Whether a filename holds this condition, "=-1" not being "=-12"."""
+        label, name = _plain(self.label), _plain(Path(path).stem)
+        return bool(label) and f"_{label}_" in f"_{name}_"
 
 
 @dataclass(frozen=True)
@@ -101,6 +120,57 @@ def _number(value):
     return int(number) if number.is_integer() else number
 
 
+def _plain(text):
+    return re.sub(r"\s+", "_", unicodedata.normalize("NFC", str(text)).strip()).replace("\u2212", "-").casefold()
+
+
+def _column(columns, *names):
+    """Every value of one column of a stored table, or None if it is stored in an unknown way."""
+    column = columns
+    for name in names[:-1]:
+        column = column[name]["columns"]
+    column, count = column.get(names[-1]), columns["$count"]
+    if not isinstance(column, dict):
+        return None
+    if column.get("kind") == "constant":
+        return [column["value"]] * count
+    if column.get("kind") == "runs":
+        values = [value for number, value in column["runs"] for _ in range(number)]
+        return values if len(values) == count else None
+    return None
+
+
+def _plan(data):
+    """The planned scans of an experiment in their order, from its stored schedule of points.
+
+    Nothing is guessed. A schedule that is missing, not understood or measures
+    several scans in turns gives an empty plan.
+    """
+    try:
+        table = data["settings"]["requested"]["executed_plan"]["acquisition_schedule"]["$table"]
+        count = table["count"]
+        if type(count) is not int or not 0 < count <= 1_000_000:
+            return ()
+        columns = {**table["columns"], "$count": count}
+        label, total = _column(columns, "row", "condition_label"), _column(columns, "gate_point", "point_total")
+        keys = [_column(columns, "row_i"), *(_column(columns, name) for name in ("seq_i", "repeat_i", "loop_context_i") if name in columns)]
+        if None in (label, total, *keys):
+            return ()
+        blocks = []
+        for i, key in enumerate(zip(*keys)):
+            key = json.dumps(key)
+            if not blocks or blocks[-1][0] != key:
+                blocks.append([key, str(label[i]), 0, total[i]])
+            blocks[-1][2] += 1
+            if total[i] != blocks[-1][3]:
+                return ()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return ()
+    if len({b[0] for b in blocks}) != len(blocks) or any(points != planned for *_, points, planned in blocks):
+        return ()
+    return tuple(Planned(name, points) for _, name, points, _ in blocks)
+
+
 def file_key(path) -> str:
     """One spelling for a path from a record and from the folder listing."""
     return unicodedata.normalize("NFC", os.path.normpath(str(path))).replace("\\", "/").casefold()
@@ -131,7 +201,7 @@ def read_run(path, _size, _mtime):
                _time(data.get("completed_utc") or data.get("completed_at") or result.get("completed_utc")),
                min(counts, default=None),
                frozenset(file_key(path.parent / x) for x in names if x.lower().endswith((".csv", PAIRS_SUFFIX))),
-               (path, _size, _mtime))
+               (path, _size, _mtime), () if status in _DONE else _plan(data))
 
 
 def run_of(path, head, runs):
@@ -196,14 +266,14 @@ def growing_head(path, size, mtime):
         head = known[2]
     else:
         head = read_head(path, size, mtime)
-    if head is not None:
+    if head is not None and (head.identified or not head.paired):  # Its first row may not be written yet.
         if len(_GROWING) > 4096:
             _GROWING.clear()
         _GROWING[path] = size, mtime, head
     return head
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=2048)
 def read_pairs(path, _size, _mtime):
     """Last state of every point in one pair record. None if its lines are not understood.
 
@@ -255,6 +325,23 @@ def detector_words(stem):
 
 def _words(stem):
     return set(stem.casefold().split("_")) - _DETECTOR_WORDS
+
+
+def scans_of(run, runs, records):
+    """((record, Pairs or None), ...) of an experiment that did not complete, in the order of their first points."""
+    found = []
+    for record in records:
+        path, size, mtime = record
+        if (run.started is None or mtime / 1e9 < run.started - CLOCK_SECONDS
+                or not run.running and file_key(path) not in run.files):
+            continue
+        pairs = read_pairs(*record) if size else None  # An empty one was created for a scan that begins.
+        start = pairs.started if pairs is not None and pairs.started is not None else mtime / 1e9
+        owner = max((r for r in runs if r.started is not None and r.started <= start + CLOCK_SECONDS),
+                    key=lambda r: r.started, default=None)
+        if owner is run:
+            found.append((start, path.name, record, pairs))
+    return tuple((record, pairs) for _, _, record, pairs in sorted(found, key=lambda x: x[:2]))
 
 
 def same_scan(path, record) -> bool:

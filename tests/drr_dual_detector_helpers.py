@@ -21,12 +21,30 @@ GATES = {"TGonly": (0., 1.), "BGonly": (1., 0.), "TG−1BG=0": (1., 1.), "BNback
 FIXED = {"nBackground": (7., 7.), "pBackground": (-8., -8.)}  # voltages of a doped reference, repeated for every point
 
 
+def schedule(plan):
+    """The stored table of planned points. Equal neighbours of one column share one entry, as in the real records."""
+    def runs(values):
+        merged = []
+        for number, value in values:
+            if merged and merged[-1][1] == value:
+                merged[-1][0] += number
+            else:
+                merged.append([number, value])
+        return dict(kind="runs", runs=merged)
+    constant = dict(kind="constant", value=1)
+    return {"$table": dict(count=sum(n for _, n in plan), columns=dict(
+        row_i=runs([(n, i + 3) for i, (_, n) in enumerate(plan)]), seq_i=constant, repeat_i=constant,
+        row=dict(columns=dict(condition_label=runs([(n, label) for label, n in plan]), frames=constant)),
+        gate_point=dict(columns=dict(point_total=runs([(n, n) for _, n in plan])))))}
+
+
 def dual_run(root, run, scans, *, points=21, sample="YZ900_p1", hours_ago=1., status="completed", count=None,
-             drop=0, open_point=False, repeat="", split=0, record=True, pairs=True, events=True, shared_id=False):
+             drop=0, open_point=False, repeat="", split=0, record=True, pairs=True, events=True, shared_id=False, plan=None):
     """Write one experiment. Each scan has its own CSV run_id unless ``shared_id``. ``drop`` removes that many final rows of the last scan from both CSVs.
     ``points`` can name its own number for each scan. ``repeat`` is the number of a
     repeat in every name, as "_001". ``split`` starts new CSVs after that many points,
-    as a changed wavelength axis does."""
+    as a changed wavelength axis does. ``plan`` holds (condition, points) of every
+    scan that the experiment was asked for. Without it the record has no plan."""
     def csv_name(scan, detector, part=""):
         _, condition, suffix, *_ = next(d for d in DETECTORS if d[0] == detector)
         return f"{sample}_1.67KREF_{condition}_{scan}{repeat}_{suffix}{part}.csv"
@@ -42,7 +60,7 @@ def dual_run(root, run, scans, *, points=21, sample="YZ900_p1", hours_ago=1., st
     files = [dict(kind="experiment_metadata", path=f"{run}.experiment.metadata.json", role="metadata"),
              dict(kind="experiment_events", path=f"{run}.experiment.events.jsonl", role="intermediate")]
     for scan in scans:
-        points, (bg, tg) = each[scan], FIXED.get(scan) or GATES[scan]
+        points, (bg, tg) = each[scan], FIXED.get(scan) or GATES.get(scan, (1.25, 1.))
         scan_id = str(uuid5(NAMESPACE_URL, run if shared_id else run + scan))
         rows = {name: [] for name, *_ in DETECTORS}
         lines = []
@@ -93,7 +111,8 @@ def dual_run(root, run, scans, *, points=21, sample="YZ900_p1", hours_ago=1., st
             files=files if ended else files[:2], recording_policy=dict(mode="file", per_capture_events=False),
             status=status, started_utc=began.isoformat(), completed_utc=moment.isoformat() if ended else None,
             result=dict(cancellation=None, error=None, status=status, summary=summary) if ended else None,
-            summary=summary)), encoding="utf-8")
+            summary=summary, **({} if plan is None else dict(settings=dict(requested=dict(executed_plan=dict(
+                acquisition_schedule=schedule(plan))))))), ensure_ascii=False), encoding="utf-8")
     stamp = max(time() - hours_ago * 3600 + 60, moment.timestamp() + 1)  # nothing is older than its last point
     for path in initial.rglob("*"):
         if path.is_file() and path.stat().st_mtime > time() - 300:

@@ -45,7 +45,7 @@ class Case(unittest.TestCase):
         self.addCleanup(trash.stop)
 
     def survey(self, **kwargs):
-        return auto.survey(str(self.root), **{**dict(since=0., backlog=False, skipped=self.skipped, waited={}), **kwargs})
+        return auto.survey(str(self.root), **{**dict(since=0., backlog=False, skipped=self.skipped), **kwargs})
 
     def prepare(self, found=None):
         found = found or self.survey()
@@ -176,7 +176,7 @@ class NothingIsReplacedTests(Case):
                     self.assertIs(ledger.FolderLease().hold(str(self.root), create=True), False)
                 else:
                     with self.assertRaisesRegex(OSError, "does not lock files. Save by hand here"):
-                        auto._leased_survey(ledger.FolderLease(), str(self.root), since=0., backlog=False, skipped={}, waited={})
+                        auto._leased_survey(ledger.FolderLease(), str(self.root), since=0., backlog=False, skipped={})
         self.assertFalse(list(self.root.rglob("*.dat")))
 
     def test_files_written_meanwhile_by_another_program_are_kept(self):
@@ -610,20 +610,21 @@ class RetryTests(Case):
         cases = dict(
             exposure=(lambda p: measured(p, x=(",80.0,", ",160.0,")), "Exposure 160 ms instead of 80 ms."),
             center=(lambda p: measured(p, x=(",760.0,", ",750.0,")), "Center wavelength 750 nm instead of 760 nm."),
-            averages=(lambda p: measured(p, x=(",80.0,25,", ",80.0,50,")), "Number of averages 50 instead of 25."),
+            averages=(lambda p: measured(p, x=(",500.0,4,", ",500.0,8,")), "Number of averages 8 instead of 4."),  # Andor
             sweep=(sweep, "Its gate voltages change during the measurement."))
         for number, (name, (change, reason)) in enumerate(cases.items()):
             with self.subTest(name):
                 paths = dual_run(self.root, name, ["TGonly", "nBackground", "pBackground"], sample=f"YZ900_p{number}",
                                  points=dict(TGonly=21, nBackground=9, pBackground=9))
-                path = paths["nBackground", "pixis"]
+                detector = "andor_ingaas" if name == "averages" else "pixis"  # PIXIS stores means. Their number is free.
+                path = paths["nBackground", detector]
                 change(path)
                 rows = self.drain().skipped
                 source = path.relative_to(self.root).as_posix()
                 self.assertEqual([x for x in rows if x[0] == source], [
-                    (source, f"Not used as a background for {paths['TGonly', 'pixis'].name}: {reason}")])
+                    (source, f"Not used as a background for {paths['TGonly', detector].name}: {reason}")])
                 self.assertEqual(len(rows), number + 1)  # The other detector and other spots are not concerned.
-                self.assertEqual(set(self.entry([paths["TGonly", "pixis"].relative_to(self.root).as_posix()])["results"]), {"p"})
+                self.assertEqual(set(self.entry([paths["TGonly", detector].relative_to(self.root).as_posix()])["results"]), {"p"})
         # The reason is recorded: it is shown again after a restart, and gone with its cause.
         self.assertEqual(self.survey().skipped, rows)
         path.unlink()

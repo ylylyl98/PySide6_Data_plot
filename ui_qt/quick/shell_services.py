@@ -34,6 +34,8 @@ class ShellServicesMixin:
             self._remember_drr_folder(folder)
         if folder != self._restored_view:
             self._folder_chosen = True
+        if self._workflow != "drr":
+            self._auto_consider(folder)
         if folder == self._remembered_folder:
             return
         path = Path(folder)
@@ -94,6 +96,8 @@ class ShellServicesMixin:
         if self._closed:
             return
         view, sample = self._restore_targets
+        if available and folder == view and folder != sample:
+            self._auto_consider(folder)
         if available and folder == view and not self._folder:
             self._restored_view = str(Path(folder).resolve())
             if self._workflow in {"slides", "report", "tools"}:

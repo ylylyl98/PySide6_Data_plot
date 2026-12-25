@@ -529,7 +529,7 @@ class AutoSaveTests(unittest.TestCase):
         from ui_qt.quick.drr_auto_process import survey
         from tests.drr_dual_detector_helpers import dual_run
         paths, now = self.catch_up_samples()
-        look = lambda **kwargs: survey(str(self.root), since=now, skipped={}, waited={},
+        look = lambda **kwargs: survey(str(self.root), since=now, skipped={},
                                        **{"backlog": False, "catch_up": True, **kwargs})
         self.assertTrue(look().old)
         running = dual_run(self.root, "run-c", ["BNbackground"], status="running", hours_ago=.02)
@@ -586,6 +586,7 @@ class AutoSaveTests(unittest.TestCase):
         return {kind: [json.loads((base / n).read_text(encoding="utf-8")) for n in row["metadata"]]
                 for kind, row in entry["results"].items()}
 
+    @patch("ui_qt.quick.drr_auto_process._QUIET_SECONDS", 0)  # Without the pause before a saved group changes.
     def test_both_frames_are_saved_with_their_gates_and_can_be_switched(self):
         group = self.base_csv("TGonly", 14)
         bridge = self.auto()
@@ -864,7 +865,8 @@ class AutoSaveTests(unittest.TestCase):
         from core.report.catalog import collect
         self.assertEqual({row["drr_background"] for row in collect(self.root, workflow="drr")}, {"BN"})
 
-    def test_waits_for_reference_then_adds_a_later_type(self):
+    @patch("ui_qt.quick.drr_auto_process._QUIET_SECONDS", 0)  # Without the pause before a saved group changes.
+    def test_the_first_maps_do_not_wait_for_a_reference_and_get_it_later(self):
         group = self.base_csv("TGonly", 14)
         self.base_csv("n_background", 15, reference=True, complete=False)
         from datetime import datetime, timezone
@@ -874,8 +876,7 @@ class AutoSaveTests(unittest.TestCase):
         rows[-1]["utc"] = now
         log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         bridge = self.auto()
-        self.assertIsNone(self.entry(group))
-        self.assertIn("Waiting", bridge._auto_message)
+        self.assertEqual(set(self.entry(group)["results"]), {"self", "self-first"})
         with log.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(dict(rows[-1], event="file_completed", csv_rows=9, csv_closed=True)) + "\n")
         self.settle(bridge)
@@ -883,9 +884,9 @@ class AutoSaveTests(unittest.TestCase):
         self.reference("BNbackground", 16, ripple=.02)
         self.settle(bridge)
         self.assertEqual((self.entry(group)["default"], set(self.entry(group)["results"])),
-                         ("n", {"n", "bn"}))
+                         ("n", {"n", "bn", "self", "self-first"}))
 
-    def test_a_new_reference_is_compared_before_anything_is_replaced(self):
+    def test_a_newer_reference_of_a_saved_type_is_only_offered(self):
         group = self.base_csv("TGonly", 14)
         old = self.reference("n_background_a", 40)
         bridge = self.auto()
@@ -902,16 +903,26 @@ class AutoSaveTests(unittest.TestCase):
         self.assertEqual(before, state())
         self.assertGreater(len(self.entry(group)["seen"]), len(first["seen"]))
         self.assertEqual(self.entry(group)["results"]["n"]["source"], old.name)
-        # Nearer: becomes the choice under new names. The old files stay, hidden from the history.
+        # Nearer, but the saved one was measured in the same run within an hour as well.
         near = self.reference("n_background_c", 15)
         self.settle(bridge)
+        self.assertEqual(before, state())
+        self.assertEqual(self.entry(group)["newer"], {"n": near.name})
+        bridge._review_select((str(group),))
+        self.review_wait(bridge)
+        self.assertIn(near.name, bridge.snapshot["drrReview"]["newer"])
+        # Asked for: saved under new names. The old files stay, hidden from the history.
+        bridge.invoke("drr-use-newer")
+        self.settle(bridge)
         entry = self.entry(group)
+        self.assertEqual((entry["newer"], entry["manual"], bridge.snapshot["drrReview"]["newer"]), ({}, True, ""))
         self.assertEqual(entry["results"]["n"]["source"], near.name, bridge._auto_error)
         self.assertEqual(before, {k: v for k, v in state().items() if k in before})
         self.assertEqual(len(list(exports.glob("*.dat"))), 4)
         self.assertEqual(entry["superseded"], first["results"]["n"]["metadata"])
         self.assertTrue(set(entry["superseded"]) <= ledger.alternates(self.root, every=True))
 
+    @patch("ui_qt.quick.drr_auto_process._QUIET_SECONDS", 0)  # Without the pause before a saved group changes.
     def test_self_last_is_only_a_temporary_default(self):
         group = self.base_csv("TGonly", 14)
         bridge = self.auto()
@@ -975,7 +986,7 @@ class AutoSaveTests(unittest.TestCase):
         self.base_csv("TGonly_old", 12, run=None)
         new = self.base_csv("TGonly_new", 20, run=None)
         since = datetime(2026, 1, 1, 0, 15, tzinfo=timezone.utc).timestamp()
-        found = survey(str(self.root), since=since, backlog=False, skipped={}, waited={})
+        found = survey(str(self.root), since=since, backlog=False, skipped={})
         self.assertEqual(found.files, (new.name,))
         self.assertEqual(found.backlog, 2)
         log = self.root / "sample.experiment.events.jsonl"
@@ -983,7 +994,7 @@ class AutoSaveTests(unittest.TestCase):
         for event in events:
             event.pop("run_id")
         log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-        found = survey(str(self.root), since=since, backlog=False, skipped={}, waited={})
+        found = survey(str(self.root), since=since, backlog=False, skipped={})
         self.assertEqual(found.backlog, 2)
 
     def test_older_groups_need_the_explicit_batch_and_are_not_repeated(self):
