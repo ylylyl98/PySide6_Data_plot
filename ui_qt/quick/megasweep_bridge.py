@@ -61,18 +61,44 @@ def _resolve_ratio(data, path, values):
         from core.megasweep.acquisition import recorded_ratio
         data['recorded_ratio'] = recorded_ratio(path)
     if data['recorded_ratio'] is not None:
-        values['ratio'] = data['recorded_ratio']
+        # The acquisition defines D = TG + r BG. The other definition scales TG by the inverse.
+        ratio = data['recorded_ratio']
+        values['ratio'] = ratio if values['convention'] == 'TG+rBG' else 1 / ratio
 
 
-def _in_both_coordinates(data, result, values, other, backgrounds, cancelled):
-    """(result, parameters) of the shown gate map in gate voltages and in doping and E-field."""
-    from core.megasweep.workflow import analyze
-    second = analyze(data, other, backgrounds, cancelled)
-    maps = [(result, values), (second, undrawn_limits(other, second))]
-    maps.sort(key=lambda item: item[1]['transformed'])
-    changed, parameters = maps[1]
-    maps[1] = dict(changed, export_label=changed.get('export_label', changed['title']) + '_D-E'), parameters
-    return maps
+def _forget_transformed_limits(values):
+    """Doping and E-field limits chosen for another lever-arm ratio would crop the map."""
+    for key, display in values['_display_states'].items():
+        if key.endswith('/transformed'):
+            for name in _DISPLAY_KEYS:
+                if name[0] in 'xy': display.pop(name, None)
+
+
+class _Saved(list):
+    """The saved paths, and why the save is incomplete."""
+    error = notice = ''
+
+
+def _export_both(data, result, values, other, backgrounds, directory, cancelled):
+    """Save the shown gate map in gate voltages and in doping and E-field. Keep what was saved."""
+    from core.megasweep.workflow import analyze, export_result
+    maps, saved = [(result, values)], _Saved()
+    try:
+        second = analyze(data, other, backgrounds, cancelled)
+        maps.append((second, undrawn_limits(other, second)))
+    except Exception as exc:
+        saved.error = str(exc) or type(exc).__name__
+    for item, used in sorted(maps, key=lambda pair: pair[1]['transformed']):
+        unused = ('ratio', 'convention', '_display_states')
+        if used['transformed']:
+            item, unused = dict(item, export_label=item.get('export_label', item['title']) + '_D-E'), ()
+        try:
+            saved += export_result(item, directory, parameters=used, unused=unused)
+        except Exception as exc:
+            saved.error = str(exc) or type(exc).__name__
+    if not saved:
+        raise RuntimeError(saved.error)
+    return saved
 
 
 class MegasweepBridge(MegasweepPlotMixin, QObject):
@@ -244,7 +270,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         state = self._state
         if not state['source']: return
         from core.megasweep_store import save_session
-        try: save_session(self._session_directory, state['source'], self._mode, state['values'], state['backgrounds'], state.get('source_root', ''), state.get('output_directory', ''), background_groups=state['background_groups'])
+        # What a reopened figure needs is no choice for the next visit to its scan.
+        values = {key: value for key, value in state['values'].items() if not (state.get('reopened') and key in PAGE_KEYS)}
+        try: save_session(self._session_directory, state['source'], self._mode, values, state['backgrounds'], state.get('source_root', ''), state.get('output_directory', ''), background_groups=state['background_groups'])
         except (OSError, ValueError, TypeError) as exc: self.logMessage.emit('Could not save Megasweep session: ' + str(exc))
 
     def _restore(self):
@@ -270,7 +298,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 state['values']['auto_scale_windows'] = has_legacy_scale_windows(saved['background_scale_windows'])
             if saved and 'auto_ratio' not in saved:
                 # Earlier sessions stored the default ratio without anyone choosing it.
-                state['values']['auto_ratio'] = (saved.get('ratio', 1.0) == 1.0 and not saved.get('transformed'))
+                state['values']['auto_ratio'] = (saved.get('ratio', 1.0) == 1.0 and not saved.get('transformed')
+                                                 and saved.get('view') != 'slice')
             for key, value in saved.items():
                 if key in state['values'] or key in ('movie_first', 'movie_last', 'movie_stride'): state['values'][key] = value
             restore_export_resolution(state['values'])
@@ -333,6 +362,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         for name in _DISPLAY_KEYS:
             if name[0] in 'xy':  # Both maps show the same colors.
                 other[name] = saved.get(name, defaults[name])
+        for name in 'xy':
+            other[name + '_limits'] = None if other[name + '_auto'] else (other[name + 'min'], other[name + 'max'])
         return other
 
     def open_saved_figure(self, record):
@@ -405,7 +436,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         groups = params.get('background_groups') or {}
         state['background_groups'].update({key: list(groups.get(key, [])) for key in _BACKGROUND_ROLES})
         state['background_groups'][role] = backgrounds
-        state.update(source=source, recent_source=source, source_root=str(root),
+        state.update(source=source, recent_source=source, source_root=str(root), reopened=True,
                      experiment_root=str(root), picker_folder=str(Path(source).parent), backgrounds=backgrounds)
         if backgrounds:
             state['background_folders'][role] = str(Path(backgrounds[0]).parent)
@@ -638,6 +669,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if key in ('sg_poly', 'background_scale_frame') and value is not None and value < 0: raise ValueError('Value cannot be negative')
             if key == 'min_points' and value < 1: raise ValueError('Minimum points must be positive')
             if key == 'epsilon' and value < 0: raise ValueError('Tolerance cannot be negative')
+            if key == 'ratio' and value == old and values['auto_ratio']:
+                values['auto_ratio'] = False; self._save(); return
             if value == old and key not in ('x_reverse', 'y_reverse'): return
             if key in ('view', 'transformed'):
                 display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
@@ -662,6 +695,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 self._save(); self.snapshotChanged.emit(); return
             if key == 'ratio':
                 values['auto_ratio'] = False
+            if key in ('ratio', 'convention'):
+                _forget_transformed_limits(values)
             if self._mode == 'Reflection' and key in ('energy_min', 'energy_max'):
                 values['auto_energy_window'] = False
             if self._mode == 'Reflection' and key == 'energy_target':
@@ -882,8 +917,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if self._mode == 'Reflection':
                 for key in ('energy_min', 'energy_max', 'energy_target'):
                     self._state['values'][key] = used_values[key]
-            if self._mode != 'Transport':
+            if self._mode != 'Transport' and self._state['values']['ratio'] != used_values['ratio']:
                 self._state['values']['ratio'] = used_values['ratio']
+                _forget_transformed_limits(self._state['values'])
             if self._mode == 'Transport':
                 for key in ('x_column', 'y_column', 'channel', 'view', 'cut_type', 'cut_value'): self._state['values'][key] = used_values[key]
             self._dataset_cache = {key: value for key, value in self._dataset_cache.items() if key[1] != cache_key[1]}
@@ -900,7 +936,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             self._result_sequence = sequence
             self._result_paths = [str(p) for p in (payload.values() if isinstance(payload, dict) else payload if isinstance(payload, (list, tuple)) else [payload])]
             self.exportCompleted.emit(self._export_root, list(self._result_paths))
-            self._message('Megasweep export complete.')
+            if getattr(payload, 'error', ''):
+                self._message('Only one map was saved: ' + payload.error, error=True)
+            else:
+                self._message(getattr(payload, 'notice', '') or 'Megasweep export complete.')
         self.operationCompleted.emit(kind, elapsed)
 
     def _reference_point(self):
@@ -1061,13 +1100,19 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 values = self._export_values()
             other = (self._other_coordinates(values) if action in ('export', 'save')
                      and state['values']['save_both_maps'] and self._can_save_both(cached) else None)
+            # Without a record nobody has chosen the ratio yet, unless its map is on the screen.
+            unknown_ratio = (other is not None and other['transformed'] and state['values']['auto_ratio']
+                             and cached.get('recorded_ratio') is None)
             self._export_root = str(state.get('source_root') or Path(path).parent)
             directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(self._export_root) / 'Processed Data' / 'Megasweep' / Path(path).stem)
             def work(cancel):
                 from core.megasweep.workflow import export_result, export_batch, export_video
+                if unknown_ratio:
+                    saved = _Saved(export_result(result, directory, parameters=values))
+                    saved.notice = 'Saved the BG–TG map. Enter the lever-arm ratio to save the D–E map too.'
+                    return saved
                 if other is not None:
-                    maps = _in_both_coordinates(cached, result, values, other, backgrounds, cancel.is_set)
-                    return [path for item, used in maps for path in export_result(item, directory, parameters=used)]
+                    return _export_both(cached, result, values, other, backgrounds, directory, cancel.is_set)
                 if action in ('export', 'save'): return export_result(result, directory, parameters=values)
                 data = _scan_snapshot(cached, path, mode, values)
                 if action == 'export-batch': return export_batch(data, values, backgrounds, directory, cancelled=cancel.is_set)

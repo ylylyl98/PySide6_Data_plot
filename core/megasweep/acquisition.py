@@ -4,7 +4,6 @@ import math
 from pathlib import Path
 
 _SUFFIX = ".experiment.metadata.json"
-_CANDIDATES = 5  # A record is written right after its tables. A folder can hold hundreds of them.
 
 
 def recorded_ratio(path):
@@ -17,7 +16,7 @@ def recorded_ratio(path):
                          if p.name.casefold().endswith(_SUFFIX) and not p.name.startswith("."))
     except OSError:
         return None
-    for _, record in records[:_CANDIDATES]:
+    for _, record in records:  # The nearest in time first. It is usually the one.
         try:
             data = json.loads(Path(record).read_text(encoding="utf-8-sig"))
             files = [str(item["path"]).replace("\\", "/").rsplit("/", 1)[-1].casefold() for item in data["files"]]

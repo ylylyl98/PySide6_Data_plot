@@ -5,7 +5,8 @@ import csv
 import math
 import re
 
-FIELDS = ("map_quantity", "map_coordinates", "energy_ev", "energy_range_ev", "lever_arm_ratio", "map_background")
+FIELDS = ("map_quantity", "map_coordinates", "energy_ev", "energy_range_ev", "lever_arm_ratio", "lever_arm_convention",
+          "map_background")
 _AT_ENERGY = {"rc_energy"}
 _IN_RANGE = {"rc_p2p", "rc_peak", "intensity"}
 _QUANTITIES = _AT_ENERGY | _IN_RANGE | {"peak", "ibias", "resistance"}
@@ -25,17 +26,13 @@ def _number(value):
 
 def _coordinates(table):
     """The axes as named by the first two columns of the saved map."""
+    from core.megasweep.megasweep_analysis import classify_axis_role
     try:
         with table.open(encoding="utf-8-sig", newline="") as stream:
-            names = [re.sub(r"[^a-z]", "", name.casefold()) for name in next(csv.reader(stream), [])[:2]]
+            roles = {classify_axis_role(name) for name in next(csv.reader(stream), [])[:2]}
     except (OSError, ValueError, csv.Error):
         return ""
-    if len(names) == 2:
-        if "bg" in names[0] and "tg" in names[1]:
-            return "BG-TG"
-        if "doping" in names[0] and ("efield" in names[1] or "electricfield" in names[1]):
-            return "D-E"
-    return ""
+    return "BG-TG" if roles == {"bg", "tg"} else "D-E" if roles == {"doping", "efield"} else ""
 
 
 def fields(png, payload):
@@ -54,6 +51,7 @@ def fields(png, payload):
         found["energy_range_ev"] = None if None in bounds else sorted(bounds)
     if values.get("transformed") is True:
         found["lever_arm_ratio"] = _number(values.get("ratio"))
+        found["lever_arm_convention"] = values.get("convention") if values.get("convention") in ("TG+rBG", "rTG+BG") else None
     if payload.get("mode") == "Reflection" and view.startswith("rc_"):
         found["map_background"] = _ROLES.get(payload.get("background_role"))
     return {key: value for key, value in found.items() if value}

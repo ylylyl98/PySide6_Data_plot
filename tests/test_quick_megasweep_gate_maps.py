@@ -50,10 +50,16 @@ def write_scan(root, *, ratio=RATIO):
 
 class GateMapPageTests(unittest.TestCase):
     def test_both_detectors_from_the_page_to_the_public_report(self):
+        self.run_page()
+
+    def test_earlier_sessions_unknown_ratio_and_failed_saves(self):
+        self.run_page("more")
+
+    def run_page(self, *part):
         with TemporaryDirectory() as folder:
             environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", MPLCONFIGDIR=folder, LOCALAPPDATA=folder,
                                HOME=folder, PYTHONIOENCODING="utf-8")
-            result = subprocess.run([sys.executable, "-B", "-m", "tests.test_quick_megasweep_gate_maps", folder],
+            result = subprocess.run([sys.executable, "-B", "-m", "tests.test_quick_megasweep_gate_maps", folder, *part],
                                     cwd=Path(__file__).resolve().parents[1], env=environment, capture_output=True,
                                     text=True, encoding="utf-8", errors="replace", timeout=150)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -70,6 +76,13 @@ class GateMapPageTests(unittest.TestCase):
                 with self.subTest(change=change):
                     record.write_text(json.dumps({**good, **change}))
                     self.assertIsNone(recorded_ratio(table))
+            # Copied files share one time, and the record can be the last of many.
+            record.write_text(json.dumps(good))
+            for i in range(12):
+                (table.parent / f"a{i:02d}.experiment.metadata.json").write_text(json.dumps(dict(good, files=[])))
+            for path in table.parent.iterdir():
+                os.utime(path, (1_700_000_000,) * 2)
+            self.assertEqual(recorded_ratio(table), RATIO)
             record.write_text("{")
             self.assertIsNone(recorded_ratio(table))
 
@@ -79,6 +92,9 @@ class GateMapPageTests(unittest.TestCase):
             png = Path(folder) / "map.png"
             payload = dict(kind="map", mode="PL", parameters=dict(view="intensity", energy_min=1.5, energy_max=1.4))
             self.assertEqual(fields(png, payload), dict(map_quantity="intensity", energy_range_ev=[1.4, 1.5]))
+            for header, coordinates in (("BackGate,TopGate", "BG-TG"), ("Vtg,Vbg", "BG-TG"), ("Doping,Electric field", "D-E")):
+                png.with_suffix(".csv").write_text(header + ",RC\n")
+                self.assertEqual(fields(png, payload)["map_coordinates"], coordinates)
             png.with_suffix(".csv").write_text("x_set,y_set,RC\n")
             self.assertEqual(fields(png, dict(payload, parameters=dict(view="ibias"))), dict(map_quantity="ibias"))
             for other in ({}, dict(payload, kind="slice"), dict(payload, parameters=None), dict(payload, parameters=dict(view=[]))):
@@ -213,6 +229,11 @@ def main(temp):
     assert bridge.snapshot["values"]["transformed"] and bridge.snapshot["values"]["ratio"] == RATIO
     assert len(save(bridge)) == 3
     bridge.close()
+    bridge = session()
+    bridge.selectFiles([str(tables["Andor_InGaAs"])])
+    wait(bridge, lambda: True)
+    assert bridge.snapshot["values"]["save_both_maps"], "A reopened figure changed the choice for its scan"
+    bridge.close()
 
     for automatic in (True, False):
         report = Report(temp / f"report-{automatic}", "YZ900")
@@ -223,7 +244,8 @@ def main(temp):
         assert len(shown) == 4, [f["title"] for f in shown]
         assert len({f.get("card") or f["id"] for f in shown}) == 4 and not any("earlier_for" in f for f in shown)
         assert {f["point"] for f in shown} == {"pa"}
-        extra = {"detector", "map_quantity", "map_coordinates", "energy_ev", "map_background", "lever_arm_ratio"}
+        extra = {"detector", "map_quantity", "map_coordinates", "energy_ev", "map_background", "lever_arm_ratio",
+                 "lever_arm_convention"}
         if not automatic:
             assert not any(extra & set(f) for f in shown), "A report made by hand changed"
             continue
@@ -234,5 +256,107 @@ def main(temp):
             (760, .1, 20), (1100, .2, 5)}
 
 
+def more(temp):
+    """Earlier sessions, an unknown ratio, a failed second map and a changed ratio."""
+    import time
+    from unittest import mock
+    from PySide6.QtCore import QSettings
+    from PySide6.QtGui import QGuiApplication
+    from core.megasweep import workflow
+    from core.megasweep_store import save_session
+    from ui_qt.quick.megasweep_bridge import MegasweepBridge
+    from ui_qt.quick.megasweep_state import PAGE_KEYS, new_state
+    app = QGuiApplication([])
+
+    def wait(bridge):
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            app.processEvents()
+            if not bridge.snapshot["busy"] and not bridge._timer.isActive():
+                return
+            time.sleep(.005)
+        raise AssertionError(bridge.snapshot["status"])
+
+    def change(bridge, key, value):
+        bridge.setParameter(key, value)
+        wait(bridge)
+
+    def save(bridge):
+        saved = []
+        bridge.exportCompleted.connect(receive := lambda _, paths: saved.extend(Path(p).name for p in paths))
+        bridge.invoke("export")
+        wait(bridge)
+        bridge.exportCompleted.disconnect(receive)
+        return [name for name in saved if name.endswith(".png")]
+
+    def opened(name, mode, before=lambda table: None):
+        root = temp / name / "YZ900"
+        table = write_scan(root)["PIXIS"]
+        before(table)
+        bridge = MegasweepBridge(settings=QSettings(str(temp / name / "s.ini"), QSettings.Format.IniFormat),
+                                 session_directory=temp / name / "sessions")
+        bridge.setParameter("mode", mode)
+        bridge.setExperimentFolder(str(root))
+        bridge.selectFiles([str(table)])
+        wait(bridge)
+        if mode == "Reflection":
+            bridge.setParameter("background_role", "n")
+            bridge.openFiles("background", [str(next((root / "Initial Data/REF").glob("*Nback_PIXIS.csv")))])
+            wait(bridge)
+            bridge.invoke("return-to-map")
+            wait(bridge)
+        return bridge
+
+    def earlier(name, mode, **values):
+        def before(table):
+            old = {k: v for k, v in new_state(mode)["values"].items() if k not in PAGE_KEYS}
+            save_session(temp / name / "sessions", str(table), mode, dict(old, **values), [])
+        return before
+
+    # A doping cut chosen with the earlier default ratio keeps its points. An untouched map follows the record.
+    cut = float(TG[0] + BG[2])
+    bridge = opened("cut", "PL", earlier("cut", "PL", view="slice", cut_type="doping", cut_value=cut, cut_coordinates="transformed"))
+    assert bridge._current() and bridge.snapshot["values"]["ratio"] == 1.0, bridge.snapshot["error"]
+    bridge.close()
+    bridge = opened("map", "PL", earlier("map", "PL"))
+    assert bridge.snapshot["values"]["ratio"] == RATIO and len(save(bridge)) == 1
+    # The other definition scales the top gate, so the same device has the inverse ratio.
+    change(bridge, "convention", "rTG+BG")
+    assert bridge.snapshot["values"]["ratio"] == 1 / RATIO
+    bridge.close()
+
+    # Without a record only the map that needs no ratio is saved, until someone gives one.
+    bridge = opened("unknown", "Reflection", lambda table: [p.unlink() for p in table.parent.glob("*.metadata.json")])
+    change(bridge, "view", "rc_energy")
+    change(bridge, "energy_target", 1.65)
+    assert save(bridge) == ["rc_at_1.65eV.png"] and "ratio" in bridge.snapshot["status"], bridge.snapshot["status"]
+    change(bridge, "ratio", 1.0)
+    pair = ["rc_at_1.65eV.png", "rc_at_1.65eV_D-E.png"]
+    assert save(bridge) == pair
+    # Another ratio changes the D–E map only, and limits chosen for the first one no longer crop it.
+    change(bridge, "transformed", True)
+    bridge.applyMapLimits([dict(key="x_auto", automatic=False, low=-5, high=5, reversed=False)])
+    change(bridge, "transformed", False)
+    change(bridge, "ratio", 1.2)
+    assert save(bridge) == [pair[0], "rc_at_1.65eV_D-E_002.png"]
+    table = Path(bridge._result_paths[-1])
+    assert json.loads(table.read_text(encoding="utf-8"))["parameters"]["xmin"] < TG[0] + 1.2 * BG[0]
+    # A map that was saved stays known when the other one fails.
+    write, calls = workflow.export_result, []
+    def failing(*args, **options):
+        calls.append(1)
+        if len(calls) == 2:
+            raise PermissionError("made-up lock")
+        return write(*args, **options)
+    change(bridge, "energy_target", 1.6)
+    with mock.patch.object(workflow, "export_result", failing):
+        assert save(bridge) == ["rc_at_1.6eV.png"]
+    assert "made-up lock" in bridge.snapshot["error"]
+    bridge.invoke("update")
+    wait(bridge)
+    assert save(bridge) == ["rc_at_1.6eV.png", "rc_at_1.6eV_D-E.png"]
+    bridge.close()
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    (more if sys.argv[2:] else main)(Path(sys.argv[1]).resolve())

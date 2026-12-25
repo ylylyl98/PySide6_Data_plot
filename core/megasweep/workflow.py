@@ -282,7 +282,24 @@ def _save_result_png(fig, ax, path, dpi):
     fig.savefig(path, dpi=dpi, bbox_inches=fig.bbox_inches, pad_inches=0)
 
 
-def export_result(result,directory,*,parameters=None):
+def _same_recipe(source, target, unused):
+    """Equal metadata, apart from parameters that have no effect on this result."""
+    import filecmp, json
+    if filecmp.cmp(source, target, shallow=False):
+        return True
+    if not unused:
+        return False
+    try:
+        first, second = (json.loads(path.read_text(encoding='utf8')) for path in (source, target))
+        for recipe in (first, second):
+            for key in unused:
+                recipe['parameters'].pop(key, None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return first == second
+
+
+def export_result(result,directory,*,parameters=None,unused=()):
     """Stage and publish CSV, PNG and provenance as a non-overwriting group."""
     import filecmp, json, os, re, shutil, tempfile
     import pandas as pd
@@ -341,9 +358,10 @@ def export_result(result,directory,*,parameters=None):
 
             for version in sorted(versions):
                 targets = group_paths(version)
-                # Check the small recipe first, and reuse only a complete, byte-identical group.
-                pairs = ((metadata, targets[2]), (csv, targets[0]), (png, targets[1]))
-                if all(target.is_file() and filecmp.cmp(source, target, shallow=False) for source, target in pairs):
+                # Check the small recipe first, and reuse only a complete, identical group.
+                pairs = ((csv, targets[0]), (png, targets[1]))
+                if (all(target.is_file() for target in targets) and _same_recipe(metadata, targets[2], unused)
+                        and all(filecmp.cmp(source, target, shallow=False) for source, target in pairs)):
                     return [str(target) for target in targets]
             version = 1
             while version in versions:

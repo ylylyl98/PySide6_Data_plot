@@ -85,7 +85,7 @@ identify its origin. Turn off **Auto** and widen the limits to inspect isolated 
 
 Inside the per-scan folder, filenames use the analysis quantity, and its energy setting, for example `rc_at_1.65eV.csv` or `rc_p2p_1.6-1.7eV.png`. Map titles show the same setting. Peak-position exports also identify the peak, dip or automatic feature selection. Identical CSV, PNG and JSON exports reuse the existing files. Changed results add a suffix such as `_002`. The matching JSON records the full source path.
 
-In Reflection mode, **Gate coordinates → Save BG–TG and D–E maps** is on by default, so one save writes both maps. The BG–TG map keeps its usual filename and the doping–electric-field map adds `_D-E`, for example `rc_at_1.65eV_D-E.png`. The ratio r comes from the acquisition record, and a typed value takes precedence. Turn the option off to save only the displayed map.
+In Reflection mode, **Gate coordinates → Save BG–TG and D–E maps** is on by default, so one save writes both maps. The BG–TG map keeps its usual filename and the doping–electric-field map adds `_D-E`, for example `rc_at_1.65eV_D-E.png`. The ratio r comes from the acquisition record, and a typed value takes precedence. Without a record, type r first, or only the BG–TG map is saved. Turn the option off to save only the displayed map.
 
 ## Reflection backgrounds
 

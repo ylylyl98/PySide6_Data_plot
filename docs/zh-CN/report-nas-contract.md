@@ -202,6 +202,7 @@ DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目
 | `energy_ev` | Megasweep 二维图，可省略 | 固定能量，单位 eV |
 | `energy_range_ev` | Megasweep 二维图，可省略 | 能量范围 `[低, 高]`，单位 eV |
 | `lever_arm_ratio` | `D-E` 图，可省略 | 换算掺杂和电场所用的比值 r |
+| `lever_arm_convention` | `D-E` 图，可省略 | `TG+rBG`：D = TG + r·BG，E = TG − r·BG。`rTG+BG`：D = r·TG + BG，E = r·TG − BG |
 | `map_background` | 反射二维图，可省略 | 参考谱：`N`、`P`、`BN` 或 `Custom` |
 
 - 探测器和采集条件只取自来源文件名，且全部来源一致时才写。`map_` 和能量字段取自随图保存的设置。缺少的键表示未登记，不能推断。
