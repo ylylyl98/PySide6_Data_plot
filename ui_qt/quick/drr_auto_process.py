@@ -440,6 +440,8 @@ def survey(folder, *, since, backlog, skipped, restored="", catch_up=False, inve
     recent = measured_recently(folder, now, records=inventory[1])
     measuring = (any(now - stamp < _QUIET_SECONDS for stamp in times.values())
                  or any(_last_activity(p, c) > now - _MEASURING_SECONDS for p, c in active.items()))
+    writing = (any(now - stamp < _QUIET_SECONDS for stamp in times.values())
+               or any(_last_activity(p, c) > now - _QUIET_SECONDS for p, c in active.items()))
     references = _references(root, catalog)
     reflection = restored != "any" or root.name.casefold() == "ref" or (root / "Processed Data" / "DRR").is_dir()
 
@@ -568,9 +570,10 @@ def survey(folder, *, since, backlog, skipped, restored="", catch_up=False, inve
         change, newer = _change(entry, candidates, {r.split("|", 1)[0] for r in _unseen(references, entry)})
         newer = {**entry.get("newer", {}), **newer}
         if change:
-            if measuring and any(catalog[root / name].open or not catalog[root / name].run for name in files):
+            if writing:
                 recheck = min(now + _QUIET_SECONDS, recheck or now + _QUIET_SECONDS)
-                continue  # Once for everything that this run still measures.
+                continue  # Once for everything that is measured now.
+            ledger.update(folder, key, lambda e: {**e, "newer": newer} if e else None)
             return result(files)
         # Nothing is replaced here. Remember that these were checked.
         unused = [list(x) for x in unused_references(folder, files, {x.kind for x in candidates}, snapshot)]
@@ -702,7 +705,7 @@ def prepare(folder, request, files, snapshot, *, preferred="", forced=None, reme
     records, automatic, entry, known = _saved_for(folder, files, catalog)
     items = recommend_backgrounds(folder, files, snapshot=snapshot, strict=True)
     if forced is None and entry and entry.get("complete") and entry.get("stamps") == stamps and (
-            entry.get("wanted") or not entry.get("manual")):
+            entry.get("wanted") or not entry.get("manual") or ledger.temporary(entry.get("default"))):
         items = _held(entry, items, {r.split("|", 1)[0] for r in _unseen(_references(root, catalog), entry)})
     ranked = rank_references(folder, files, items, preferred=preferred, y_axis=request.y_axis,
         choice=D2eChoice(request.d2e_mode, request.gaussian_sigma_mev, request.window, request.polyorder))
@@ -721,6 +724,8 @@ def prepare(folder, request, files, snapshot, *, preferred="", forced=None, reme
     for item in ranked:
         if item.kind in KINDS:
             chosen.setdefault(item.kind, item)
+    if entry and entry.get("wanted") and entry.get("default") in chosen:  # Asked for one background, not for another default.
+        chosen = {k: chosen[k] for k in sorted(chosen, key=lambda k: k != entry["default"])}
     # Both frames are saved for comparison, only while no measured reference can be used.
     frame, fallback, own = (), {k: temporary_choice(k) for k in ledger.FRAMES}, {}
     if not chosen:
@@ -731,7 +736,8 @@ def prepare(folder, request, files, snapshot, *, preferred="", forced=None, reme
         chosen = {k: fallback[k] for k in sorted(fallback, key=lambda k: k != first)}
     references = _references(root, catalog)
     replacing = bool(names and entry and forced is None and entry.get("stamps") == stamps
-                     and (not entry.get("complete") or not entry.get("manual") or ledger.temporary(entry.get("default"))))
+                     and (not entry.get("complete") or not entry.get("manual") or entry.get("wanted")
+                          or ledger.temporary(entry.get("default"))))
     used = evidence(snapshot, (*files, *(x.source for x in chosen.values() if x.source)))
     resumed, default = False, next(iter(chosen))
     kept = {k: replace(chosen[k], summary=ledger.FRAMES[k] + " · saved by hand") for k in chosen if k in own}
@@ -1120,7 +1126,7 @@ class DrrAutoMixin:
         self._auto_other, self._auto_source = self._auto_folder, ""
         self._auto_cancel()
         self._auto_forget()
-        self._auto_folder, self._auto_restored = folder, "any"
+        self._auto_folder, self._auto_restored, self._auto_restore_notice = folder, "any", ""
         self._publish()
 
     def _auto_follow(self, folder):
@@ -1185,7 +1191,7 @@ class DrrAutoMixin:
             if self._folder != self._auto_source:
                 self._remember_drr_folder(self._folder)
             self._auto_follow(self._folder)
-        if not self._auto_folder or self._auto_job is not None:
+        if not (self._auto_folder or self._auto_other) or self._auto_job is not None:
             return
         folder, backlog = self._auto_folder, self._auto_backlog
         since = self._auto_since() if self._auto_enabled else float("inf")
@@ -1196,8 +1202,10 @@ class DrrAutoMixin:
 
         def look():
             from core.drr_quick_review import review_inventory
-            if other and _last_reflection(other) > max(_last_reflection(folder), time() - _QUIET_SECONDS * 60):
+            if other and _last_reflection(other) > max(_last_reflection(folder) if folder else 0., time() - _QUIET_SECONDS * 60):
                 return other
+            if not folder:
+                return None
             inventory = None
             if token is not None and (recheck is None or time() < recheck):
                 inventory = review_inventory(folder)
@@ -1583,8 +1591,12 @@ class DrrAutoMixin:
         entry = self._auto_entry()
         if not entry or not entry.get("newer") or not self._auto_enabled:
             return
-        ledger.update(self._folder, ledger.group_id(entry["files"]),
-                      lambda e: {**e, "wanted": e.get("newer", {}), "newer": {}} if e else None)
+        try:
+            ledger.update(self._folder, ledger.group_id(entry["files"]),
+                          lambda e: {**e, "wanted": e.get("newer", {}), "newer": {}} if e else None)
+        except (OSError, ValueError) as exc:
+            self._message(f"The newer background was not requested: {exc}")
+            return
         self._auto_entries.clear()
         self._auto_token = None
         self._auto_tick()

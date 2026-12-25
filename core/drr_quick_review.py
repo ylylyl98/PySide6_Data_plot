@@ -312,7 +312,7 @@ def _planned_capture(path, capture, head, run, runs, scans, others):
         return replace(waiting, due=changed + run_records.STABLE_SECONDS)  # The program may have ended without a record.
     proof = _Proof(head.run, pairs.complete, partners=(partners[0][0],),
                    span=(run.started, run.finished if run.finished is not None else float("inf")),
-                   evidence=(file, *partners))  # The run record changes at the end of the run, this scan does not.
+                   evidence=tuple((p, *_stamp(p)) for p in (file[0], partners[0][0])))  # The run record changes at the end of the run, this scan does not.
     return replace(capture, rows=planned.points, proof=proof, open=run.running)
 
 
@@ -784,7 +784,7 @@ def _priority(entry, measurements, match, *, short=False, unstable=False):
     logged = bool(entry.run and all(c.run for c in measurements))
     same_run = logged and all(entry.run == c.run for c in measurements)
     gap = max(abs(entry.midpoint - c.midpoint) for c in measurements)
-    return bool(match.different_counts), not (same_run and gap <= 3600), not logged, short, unstable, gap
+    return bool(match.different_counts), not (same_run and gap <= 3600), not logged, gap, short, unstable
 
 
 def _rank(path, entry, measurements, quality, match):
@@ -801,7 +801,7 @@ def _rank(path, entry, measurements, quality, match):
     if missing:
         warnings.append('Unknown: ' + ', '.join(missing))
     priority = _priority(entry, measurements, match, short=frames < 3, unstable=scatter > 1 or drift > 2)
-    gap, logged = priority[-1], not priority[2]
+    gap, logged = priority[3], not priority[2]
     same_run = logged and all(entry.run == c.run for c in measurements)
     if not logged:
         warnings.append('Unverified completion and timing (file modification time).')
@@ -963,7 +963,7 @@ def recommend_backgrounds(folder: str, files: tuple[str, ...], *, snapshot=None,
         if best is None or priority < best:
             best = priority
         recommendation = Recommendation(path.relative_to(root).as_posix(), kind, summary, warnings, review,
-                                        gap_minutes=round(priority[-1] / 60, 1),
+                                        gap_minutes=round(priority[3] / 60, 1),
                                         same_run=bool(entry.run) and all(entry.run == c.run and c.run for c in measurements))
         ranked.append((priority, noise, path.name, recommendation))
     ranked.sort(key=lambda row: row[:3])

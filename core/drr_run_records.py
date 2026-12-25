@@ -266,7 +266,7 @@ def growing_head(path, size, mtime):
         head = known[2]
     else:
         head = read_head(path, size, mtime)
-    if head is not None:
+    if head is not None and (head.identified or not head.paired):  # Its first row may not be written yet.
         if len(_GROWING) > 4096:
             _GROWING.clear()
         _GROWING[path] = size, mtime, head

@@ -65,6 +65,8 @@ class Stages(Case):
             if not path.exists() or path.read_bytes() != data:
                 path.write_bytes(data)
             os.utime(path, ns=(stamp, stamp))
+            if index == complete and status == "running":
+                os.utime(path, (time() - 20,) * 2)  # Written a moment ago.
 
     def accepted(self):
         root, catalog, _ = review_catalog(str(self.root)).snapshot
@@ -207,7 +209,69 @@ class PerScanTests(Stages):
             self.assertEqual(self.accepted(), self.names(LINE(0)))
 
 
+    def test_a_file_seen_before_its_first_row_is_read_again(self):
+        self.measure([(LINE(0), 7), (LINE(2), 7)])
+        self.show(1)
+        for path in self.scans[0][1][:2]:
+            text, stamp = path.read_text(encoding="utf-8"), path.stat().st_mtime_ns
+            path.write_text(text.splitlines(True)[0], encoding="utf-8")
+            os.utime(path, ns=(stamp, stamp))
+        self.assertEqual(self.accepted(), set())
+        self.show(1, partial=2)
+        self.assertEqual(self.accepted(), self.names(LINE(0)))
+
+
 class ReplacementTests(Stages):
+    def requested(self):
+        """What the button does for every group."""
+        for key in ledger.read(self.root):
+            ledger.update(self.root, key, lambda e: {**e, "wanted": e.get("newer", {}), "newer": {}})
+
+    def test_a_group_of_an_earlier_run_is_saved_again_once(self):
+        dual_run(self.root, "earlier", ["TGonly"], points=7, hours_ago=5)
+        self.drain()
+        self.measure([("pBackground", 5), ("nBackground", 5), (LINE(0), 7)])
+        self.show(1, partial=2)
+        self.drain()
+        self.assertEqual({frozenset(r) for r in self.results().values()}, {frozenset({"self", "self-first"})})
+        self.show(3, status="completed")
+        self.drain()
+        self.assertEqual({frozenset(r) for k, r in self.results().items() if "TGonly" in k},
+                         {frozenset({"p", "n", "self", "self-first"})})
+
+    def test_a_hint_survives_a_new_type_and_changes_only_its_own_background(self):
+        for frame in False, True:
+            with self.subTest(own_frame=frame):
+                sample = f"YZ900_p{1 + frame}"
+                dual_run(self.root, f"scan{frame}", ["TGonly"], points=7, hours_ago=9, sample=sample)
+                if frame:
+                    self.drain()
+                    for key, entry in ledger.read(self.root).items():
+                        if sample in entry["files"][0]:
+                            ledger.set_default(self.root, tuple(entry["files"]), "self-first",
+                                               metadata=entry["results"]["self-first"]["metadata"])  # saved by hand
+                first = dual_run(self.root, f"n1{frame}", ["nBackground"], points=5, hours_ago=20, sample=sample)
+                self.drain()
+                second = dual_run(self.root, f"n2{frame}", ["nBackground", "pBackground"], points=5, hours_ago=8,
+                                  sample=sample, repeat="_001")
+                self.drain()
+                entries = [e for e in ledger.read(self.root).values() if sample in e["files"][0] and "PIXIS" in e["files"][0]]
+                entry, = entries
+                source = lambda kind: Path(entry["results"][kind]["source"]).name
+                self.assertEqual((source("n"), source("p")), (first["nBackground", "pixis"].name, second["pBackground", "pixis"].name))
+                self.assertEqual({k: Path(v).name for k, v in entry["newer"].items()}, {"n": second["nBackground", "pixis"].name})
+                if frame:
+                    self.assertEqual(entry["default"], "self-first")
+                    continue
+                ledger.set_default(self.root, tuple(entry["files"]), "p")
+                kept, before = entry["results"]["p"]["metadata"], self.files()
+                self.requested()
+                self.drain()
+                entry = ledger.read(self.root)[ledger.group_id(entry["files"])]
+                self.assertEqual((source("n"), entry["results"]["p"]["metadata"], entry["default"], entry["newer"]),
+                                 (second["nBackground", "pixis"].name, kept, "p", {}))
+                self.assert_kept(before)
+
     def results(self):
         return {Path(e["files"][0]).name: {k: r.get("source", "") for k, r in e["results"].items()}
                 for e in ledger.read(self.root).values()}
@@ -275,6 +339,15 @@ class OtherPageTests(process.AutoSaveTests):
         self.settle(again)
         self.assertEqual(len(ledger.read(self.root)), 4, again._auto_error)
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in before})
+
+    def test_a_missing_last_folder_does_not_stop_the_sample_of_another_page(self):
+        settings, self.root = self.root, self.root / "YZ900"
+        self.root.mkdir()
+        dual_run(self.root, "scan", ["TGonly"], points=7, hours_ago=.1)
+        bridge = self.restarted(settings / "gone")
+        bridge.setSourcePath(str(self.root))
+        self.wait(lambda: len(ledger.read(self.root)) == 2 and bridge._auto_job is None, timeout=60)
+        self.assertNotIn("not available", bridge._auto_status()["text"])
 
 
 for name in dir(process.AutoSaveTests):  # They run in their own module.
