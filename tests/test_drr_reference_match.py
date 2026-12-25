@@ -15,13 +15,16 @@ SCAN = "YZ900_p5_1.67KREF_760nmc_0.25sx4_TGonly_PIXIS.csv"
 WAVES = {"PIXIS": np.linspace(700., 820., 24), "Andor_InGaAs": np.linspace(1180., 1020., 24)}
 
 
-def write(folder, name, minutes=0, *, waves=None, sweep=None):
+def write(folder, name, minutes=0, *, waves=None, sweep=None, dead=False):
     """One made-up CSV, measured ``minutes`` after the scan."""
     waves = WAVES["Andor_InGaAs" if "InGaAs" in name else "PIXIS"] if waves is None else waves
     sweep = reference_kind(name) == "CSV" if sweep is None else sweep
     gates = np.linspace(-1., 1., 5) if sweep else np.zeros(5)
     path = folder / name
-    np.savetxt(path, np.column_stack((gates, gates, np.full((5, len(waves)), 100.) + np.arange(5)[:, None] * .01)),
+    signal = np.full((5, len(waves)), 100.) + np.arange(5)[:, None] * .01
+    if dead:
+        signal[:, 3] = -1.
+    np.savetxt(path, np.column_stack((gates, gates, signal)),
                delimiter=",", header="Vbg,Vtg," + ",".join(f"{w:.4f}" for w in waves), comments="", encoding="utf-8")
     stamp = 1_760_000_000 + minutes * 60
     os.utime(path, (stamp, stamp))
@@ -96,16 +99,30 @@ class ReferenceMatchTests(unittest.TestCase):
                 for index in range(24):
                     changes = {key: value for key, value in dict(point="p5n2", exposure=choose.choice(("0.5sx4", "0.25sx8")),
                                center="1100nmc", kelvin="20K").items() if choose.random() < .15}
-                    kind = choose.choice(("BNbackground", "nBackground", "pBackground")) + f"_{index:02}"
+                    kind = choose.choice(("BNbackground", "nBackground", "pBackground", "N_back", "background")) + f"_{index:02}"
                     files.append(write(folder, name(kind, **changes), choose.randrange(-300, 300),
                                        waves=WAVES["PIXIS"] + 1 if choose.random() < .1 else None,
-                                       sweep=choose.random() < .1))
+                                       sweep=choose.random() < .1, dead=choose.random() < .1))
                 snapshot = read_review_catalog(str(folder))
                 automatic = {item.source for item in recommend_backgrounds(str(folder), (scan.name,), snapshot=snapshot)}
                 *_, fits = rank(folder, [(str(path), reference_kind(path.name)) for path in files], [str(scan)])
                 self.assertEqual({Path(path).name for path, found in fits.items() if found.usable}, automatic)
                 used, total = used + len(automatic), total + len(files)
         self.assertTrue(0 < used < total)
+
+    def test_every_way_to_write_a_reference_name(self):
+        for text, kind in (("N_back", "N"), ("P-back", "P"), ("Pbackground_2", "P"), ("BNbackground", "BN"),
+                           ("background", "Background"), ("TGonly", "CSV")):
+            self.assertEqual(reference_kind(name(text)), kind)
+        self.assertEqual(self.note(name("background")), (1, False, "", "BN, P or N"))
+        behind = "YZ900_Pback_{}_1.67KREF_760nmc_0.25sx4_PIXIS.csv"
+        self.assertEqual(self.note(behind.format("p6"))[2:], ("p6 ≠ p5", ""))
+        self.assertEqual(self.note(behind.format("p5"))[2:], ("", ""))
+        self.assertEqual(self.note(name("nBackground", detector="Andor_InGaAs"))[2], "Andor InGaAs ≠ PIXIS")
+        mapped = "YZ900~tg-8to+7x6_bg-8to+7x7~VbNC~{}nm_0.25sx4~p5_PIXIS.csv"
+        for center, note in (("760", ""), ("1100", "760 nm ≠ 1100 nm")):
+            found = fit(File(name("nBackground", center="760nm"), "N"), [File(mapped.format(center))], complete=False)
+            self.assertEqual((found.note, found.unknown), (note, ""))
 
     def test_the_time_and_the_header_decide_between_equal_names(self):
         with TemporaryDirectory() as temporary:
@@ -115,11 +132,13 @@ class ReferenceMatchTests(unittest.TestCase):
             axis = write(folder, name("nBackground_2"), 1, waves=WAVES["PIXIS"][:12])
             detector = write(folder, name("nBackground", center="1100nmc", exposure="0.5sx4", detector="Andor_InGaAs"), 1)
             sweep = write(folder, name("nBackground_3"), 1, sweep=True)
-            *_, fits = rank(folder, [(str(p), "N") for p in (far, near, axis, detector, sweep)], [str(scan)])
+            dead = write(folder, name("nBackground_4"), 1, dead=True)
+            *_, fits = rank(folder, [(str(p), "N") for p in (far, near, axis, detector, sweep, dead)], [str(scan)])
         order = sorted(fits, key=lambda path: fits[path].key)
         self.assertEqual([Path(p) for p in order[:2]], [near, far])
-        self.assertEqual({fits[str(axis)].note, fits[str(detector)].note, fits[str(sweep)].note},
-                         {"700–757 nm ≠ 700–820 nm", "Andor InGaAs ≠ PIXIS", "Gate voltages change"})
+        self.assertEqual({fits[str(axis)].note, fits[str(detector)].note, fits[str(sweep)].note, fits[str(dead)].note},
+                         {"700–757 nm ≠ 700–820 nm", "Andor InGaAs ≠ PIXIS", "Gate voltages change",
+                          "Signal missing or not positive"})
 
     def test_hundreds_of_references_are_compared_quickly(self):
         with TemporaryDirectory() as temporary:

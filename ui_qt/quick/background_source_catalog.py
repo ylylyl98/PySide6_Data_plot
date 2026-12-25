@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
-from PySide6.QtCore import Property, Signal, Slot, QUrl
+from PySide6.QtCore import Property, QTimer, Signal, Slot, QUrl
 
 from ui_qt.quick.source_catalog import SourceCatalogBridge
 
@@ -50,6 +51,11 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         self._rank_token = 0
         self._ranking = False  # the order can still change
         self._ranked.connect(self._apply_rank)
+        # Reading whole references must not hold up the listing of new files.
+        self._rank_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dptk-reference-order")
+        # A finished record does not change the CSV that waits for it.
+        self._rank_again = QTimer(self, singleShot=True, interval=10_000)
+        self._rank_again.timeout.connect(self._repeat_rank)
 
     def _set_scans(self, scans, root):
         """The scans that the list is sorted for."""
@@ -70,6 +76,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
     def _stop_rank(self):
         if self._rank_cancel is not None:
             self._rank_cancel.cancel()
+        self._rank_again.stop()
         self._rank_token += 1
         self._rank_scope = self._rank_cancel = None
         self._ranking = False
@@ -83,7 +90,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             return checked[1]
         known = self._name_fits.get(path)
         if known is None or known[0] != modified:
-            label = row.get("kind") or self._label(path)
+            label = self._label(path)
             known = self._name_fits[path] = modified, fit(File(path, label, time=modified), self._shown_scans,
                                                           complete=self._inventory_kind == 'drr')
         return known[1]
@@ -103,11 +110,15 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         found = self._fit(row)
         return {**row, "mismatch": found.note, "missing": found.unknown}
 
-    def _start_rank(self):
+    def _repeat_rank(self):
+        self._rank_scope = None
+        self._start_rank(quiet=True)
+
+    def _start_rank(self, *, quiet=False):
         """Compare headers, logs and gates on the worker. The list is usable meanwhile."""
         if not (self._scans and self._selection_open and self._catalog_validated) or self._closed:
             return
-        outside = tuple(path for path in self._selected if path not in self._lookup)
+        outside = tuple(path for path in self._selected if path not in self._lookup or not self._matches_kind(self._lookup[path]))
         scope = (self._scans, self._source_kind, self._role, self._show_all_files, outside)
         if self._rank_scope is not None and self._rank_scope[0] is self._catalog and self._rank_scope[1] == scope:
             return
@@ -116,18 +127,21 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         from core.load_cancellation import LoadCancellation, load_scope
         token, cancellation = self._rank_token, LoadCancellation()
         self._rank_cancel = cancellation
-        self._ranking = True
+        self._ranking = not quiet
+        again = bool(self._fits)
         folder, scans, complete = self._folder, self._scans, self._inventory_kind == 'drr'
         rows = [row for row in self._catalog["files"] if self._show_all_files or self._matches_kind(row)
                 or row["id"] in self._selected]
-        times = {**dict.fromkeys(outside), **{row["id"]: row["modified"] for row in rows}}
-        files = [(row["id"], row["kind"]) for row in rows] + [(path, self._label(path)) for path in outside]
+        times = {**{path: self._lookup.get(path, {}).get("modified") for path in outside}, **{row["id"]: row["modified"] for row in rows}}
+        files = [(path, self._label(path)) for path in times]
 
         def run():
             from core.drr_reference_match import rank
             try:
                 with load_scope(cancellation):
-                    for fits in rank(folder, files, scans, complete=complete):
+                    results = rank(folder, files, scans, complete=complete)
+                    # Only the first time show the order before the gates are checked.
+                    for fits in [list(results)[-1]] if again else results:
                         if self._closed or cancellation.cancelled:
                             return
                         self._ranked.emit(token, {path: (times[path], value) for path, value in fits.items()})
@@ -135,7 +149,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
                 pass  # The order by name and time stays.
             if not self._closed:
                 self._ranked.emit(token, None)
-        self._executor.submit(run)
+        self._rank_executor.submit(run)
         self.snapshotChanged.emit()
 
     @Slot(int, object)
@@ -144,6 +158,9 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
             return
         if fits is None:
             self._ranking = False
+            from core.drr_run_records import IN_PROGRESS
+            if any(found.note.startswith(IN_PROGRESS.rstrip(".")) for _, found in self._fits.values()):
+                self._rank_again.start()
             self.snapshotChanged.emit()
             return
         if any(self._fits.get(path) != value for path, value in fits.items()):
@@ -468,9 +485,11 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         if not self._selection_open:
             return
         if key == "showAllFiles":
-            self._show_all_files = bool(value)
+            self._show_all_files, self._held_order = bool(value), None
             self._refresh_models()
         elif key in {"query", "focused", "includeAll"}:
+            if key == "query":
+                self._held_order = None  # The rows move anyway.
             super().setParameter(key, value)
 
     @Slot(str, bool)
@@ -566,6 +585,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
     def close(self):
         self._stop_selection()
         super().close()
+        self._rank_executor.shutdown(wait=True, cancel_futures=True)
 
 
 class MegasweepBackgroundSourceCatalogBridge(BackgroundSourceCatalogBridge):

@@ -23,6 +23,8 @@ _NAMES = tuple(item.name for item in fields(DrrAcquisitionConditions))
 _LOGGED = ("center", "exposure", "accumulation", "setup")  # the order of logged settings
 _MODE = re.compile(r"K(PL|REF)(?=_|$)", re.I)
 _MAP_CENTER = re.compile(r"~(\d+(?:\.\d+)?)nm_\d+(?:[.p]\d+)?sx\d+~")
+_PLAIN_CENTER = re.compile(r"[_~](\d+(?:\.\d+)?)nm(?=[_~])")
+_ROLE_WORD = re.compile(r"_[pn][ _-]*back(?:ground)?\d*(?=_)", re.I)
 _NO_POSITION = re.compile(r"(p[ _-]*back(ground)?\d*|pixis|pn\w*|pol\w*|power\w*)", re.I)
 
 
@@ -136,6 +138,13 @@ def _map_center(name):
     return float(match[1]) if match else None
 
 
+def _spot(name, value):
+    """The recorded point, also behind a role word that reads like one, as in ``_Pback_p6_``."""
+    if value and _NO_POSITION.fullmatch(value):
+        value = name_conditions(_ROLE_WORD.sub("", name))[0].position
+    return None if value and _NO_POSITION.fullmatch(value) else value
+
+
 def _same_grid(a, b):
     return a is b or len(a) == len(b) and np.allclose(a, b, rtol=SPECTRAL_GRID_RTOL, atol=SPECTRAL_GRID_ATOL)
 
@@ -150,6 +159,8 @@ def _against(reference, scan, *, complete):
         center = _map_center(target)
         if center is not None:
             other = name_conditions(name)[1]
+            if other is None and (plain := _PLAIN_CENTER.search(name)):
+                other = float(plain[1])
             apart.pop("center", None)
             if other != center:
                 apart["center"] = other, center
@@ -157,7 +168,9 @@ def _against(reference, scan, *, complete):
         usable = not apart
     for key, (there, here) in apart.items():
         if key == "position":
-            there, here = (None if value and _NO_POSITION.fullmatch(value) else value for value in (there, here))
+            there, here = (_spot(file, value) for file, value in ((name, there), (target, here)))
+            if there == here:
+                continue
         if there is None or here is None:
             if here is not None:
                 unknown.add(_UNRECORDED.get(key, key))
@@ -167,9 +180,10 @@ def _against(reference, scan, *, complete):
             different[key] = f"{_text(key, there)} ≠ {_text(key, here)}"
     if found.counts:
         different["accumulation"] = f"×{found.counts[1]} ≠ ×{found.counts[0]}"
-    if reference.grid is not None and scan.grid is not None and not _same_grid(reference.grid, scan.grid):
+    known = reference.grid is not None and scan.grid is not None
+    words = _detector(name), _detector(target)
+    if not _same_grid(reference.grid, scan.grid) if known else all(words) and words[0] != words[1]:
         usable = False
-        words = _detector(name), _detector(target)
         if all(words) and words[0] != words[1]:
             # Another detector has its own center, exposure and axis. One word says it all.
             different = {key: text for key, text in different.items() if key not in ("center", "exposure", "accumulation", "setup")}
@@ -205,6 +219,9 @@ def fit(reference: File, scans, *, complete=True) -> Fit:
     only one of both files records does not fit. It still sorts before a known difference.
     """
     different, unknown, partly, usable, gaps = {}, set(), 0, not reference.problem, []
+    if complete and reference.kind == "Background":  # The automatic results need to know the type.
+        unknown.add("BN, P or N")
+        usable = False
     if any(reference.path == scan.path for scan in scans):  # The scan itself is no reference.
         return Fit((2, 0, (0, 0), 0., 9, reference.path.casefold()), False, "", "")
     for scan in scans:
@@ -259,10 +276,11 @@ def described(files, review=None):
         check_load_cancelled()
         path = Path(value)
         entry = items.get(path)
+        reason = "" if kind in ("CSV", "Background") else reasons.get(path, "")
         try:
             size, mtime = _stamp(path)
             grid = _grid(path, size, mtime)
-            time, settings, problem = mtime / 1e9, (), "" if kind == "CSV" else reasons.get(path, "")
+            time, settings, problem = mtime / 1e9, (), reason
             if entry is not None:
                 time, settings = entry.midpoint, entry.settings
                 if kind != "CSV" and entry.total != 1:
@@ -293,9 +311,9 @@ def rank(folder, references, scans, *, complete=True):
     if review is None:
         return
     changed = False
-    for item in known:
+    for item in sorted(known, key=lambda item: fits[item.path].key):  # The first rows of the list first.
         entry = review.snapshot[1].get(Path(item.path))
-        if entry is None or not fits[item.path].usable or item.kind == "CSV":
+        if entry is None or not fits[item.path].usable or item.kind not in _KINDS:
             continue
         problem = reference_gate_problem(Path(item.path), entry)
         if problem:
@@ -306,18 +324,35 @@ def rank(folder, references, scans, *, complete=True):
 
 
 def reference_kind(name):
-    """BN, P, N or CSV, from the filename."""
-    from core.drr_inventory import detect_pn_role, is_measured_bn_name
-    return "BN" if is_measured_bn_name(name) else detect_pn_role(name) or "CSV"
+    """BN, P or N as the automatic results read the filename, Background for another reference, or CSV."""
+    from core.drr_quick_review import _kind
+    kind = _kind(Path(name))
+    return "Background" if kind == "unknown" else kind.upper() or "CSV"
 
 
-@lru_cache(maxsize=256)
 def names_apart(assignments, *, complete=True) -> str:
     """What the names of used references contradict, for ((scans, references), ...)."""
+    return _apart(assignments, lambda path, kind: File(str(path), kind), complete)
+
+
+def headers_apart(folder, assignments, *, complete=True) -> str:
+    """As :func:`names_apart`, also with the wavelengths in the headers. Reads the files."""
+    @lru_cache(maxsize=None)
+    def read(path, kind):
+        check_load_cancelled()
+        full = Path(folder, path)
+        try:
+            return File(str(full), kind, grid=_grid(full, *_stamp(full)))
+        except OSError:
+            return File(str(full), kind)
+    return _apart(assignments, read, complete)
+
+
+def _apart(assignments, file, complete):
     notes = {}
     for scans, references in assignments:
-        targets = [File(str(path)) for path in scans]
+        targets = [file(path, "CSV") for path in scans]
         for path in references:
-            note = fit(File(str(path), reference_kind(Path(path).name)), targets, complete=complete).note
+            note = fit(file(path, reference_kind(Path(path).name)), targets, complete=complete).note
             notes.update(dict.fromkeys(filter(None, note.split(" · "))))
     return " · ".join(notes)

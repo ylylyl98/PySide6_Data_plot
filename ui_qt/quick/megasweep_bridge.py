@@ -167,6 +167,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         self._background.dialogRequested.connect(self.sourceDialogRequested)
         self._background_mode = None
         self._background_error = ''
+        self._reference_check = None
 
     @staticmethod
     def _existing_path(value, *, directory):
@@ -207,8 +208,11 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
     def _background_mismatch(self):
         state = self._state
         if self._mode != 'Reflection' or not state['source'] or not state['backgrounds']: return ''
-        from core.drr_reference_match import names_apart
-        return names_apart((((state['source'],), tuple(state['backgrounds'])),), complete=False)
+        if self._reference_check is None:
+            from ui_qt.quick.reference_check import ReferenceCheck
+            self._reference_check = ReferenceCheck(self, complete=False)
+            self._reference_check.changed.connect(self.snapshotChanged)
+        return self._reference_check.note(self._folder, (((state['source'],), tuple(state['backgrounds'])),))
 
     def _background_folder(self):
         state = self._state
@@ -1232,6 +1236,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         if self._closed: return
         self._save(); self._closed = True; self._invalidate()
         self._background.close()
+        if self._reference_check is not None: self._reference_check.close()
         # Cancel queued work while letting queued preview cleanup run.
         for future in self._pending.copy():
             future.cancel()

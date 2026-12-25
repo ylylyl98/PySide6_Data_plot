@@ -92,6 +92,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         self._drr_backgrounds = ()
         self._drr_background_bridge = None
         self._drr_background_recipe = None
+        self._reference_check = None
         self._drr_matching_folder = ""
         self._drr_matching_drafts = {}
         self._drr_matching_kind = None
@@ -499,13 +500,16 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         """What the names of the used references contradict. A kept background can stop fitting the next scan."""
         if self._workflow != "drr" or self._drr_background_required or self._drr_processing["backgroundMode"] != "external":
             return ""
-        from core.drr_reference_match import names_apart
         recipe = self._drr_background_recipe
         if recipe is not None and recipe.assignments:
             used = tuple(((item.measurement_file,), tuple(item.baseline_files)) for item in recipe.assignments)
         else:
             used = ((tuple(self._sources), tuple(self._drr_backgrounds)),)
-        return names_apart(used)
+        if self._reference_check is None:
+            from ui_qt.quick.reference_check import ReferenceCheck
+            self._reference_check = ReferenceCheck(self)
+            self._reference_check.changed.connect(self.snapshotChanged)
+        return self._reference_check.note(self._folder, used)
 
     def _current_background_label(self):
         """Describe the applied recipe, independently of any editable draft."""
@@ -2559,6 +2563,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         if self._closed:
             return
         self._closed = True
+        if self._reference_check is not None:
+            self._reference_check.close()
         if background := getattr(self, "_report_background", None):
             background.close()
         self._alternate_plot = None

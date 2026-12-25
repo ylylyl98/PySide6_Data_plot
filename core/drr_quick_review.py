@@ -569,17 +569,30 @@ def _match_reference(path, entry, measurement, sample):
 
 def reference_gate_problem(path, entry) -> str:
     """Why the frames of a finished reference cannot be used, or an empty text."""
+    # Other files belong to the proof of a dual-detector file. Its check is not kept.
+    check = _reference_problem if entry.proof is None else _reference_problem.__wrapped__
     try:
-        _inspect(path, entry, reference=True)
+        return check(path, _stamp(path), entry)
     except OSError:
         return ''  # In use. That says nothing about it.
-    except (ValueError, csv.Error, IndexError, StopIteration):
+
+
+@lru_cache(maxsize=4096)
+def _reference_problem(path, stamp, entry):
+    """The checks of recommend_backgrounds for one file."""
+    errors = ValueError, csv.Error, IndexError, StopIteration
+    try:
+        frames = _inspect(path, entry, reference=True).frame_count
+    except errors:
         try:
-            varies = _profile(path, _stamp(path)).varies
-        except (OSError, ValueError, csv.Error, IndexError, StopIteration):
+            varies = _profile(path, stamp).varies
+        except errors:
             varies = None
         return 'Gate voltages change' if varies else 'Incomplete frames'
-    return ''
+    try:
+        return '' if _quality(path, stamp)[0] == frames else 'Incomplete frames'
+    except errors:
+        return 'Signal missing or not positive'
 
 
 def _validate_group(paths, catalog):

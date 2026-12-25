@@ -135,16 +135,63 @@ def _isolated():
             self.assertEqual(self.notes()[other], "700–760 nm ≠ 700–820 nm")
             self.assertEqual(self.catalog.snapshot["selected"], [str(self.near)])
 
+        def test_a_reference_finished_meanwhile_loses_its_note(self):
+            path = write(self.root, name("nBackground_6"), 2)
+            os.utime(path)  # Written just now, without any record.
+            self.show([self.scan])
+            self.assertTrue(self.notes()[path].startswith("Still being measured"))
+            self.assertTrue(self.catalog._rank_again.isActive())
+            later = 1_760_000_000 + 120
+            row = self.catalog._lookup[str(path)]
+            with patch.object(match, "rank", lambda _folder, files, *_args, **_options: iter(
+                    [{p: match.fit(match.File(p, k, later), [match.File(str(self.scan), time=later)]) for p, k in files}])):
+                self.catalog._rank_again.setInterval(1)
+                self.wait(lambda: path not in self.notes())
+            self.assertIs(self.catalog._lookup[str(path)], row)
+            self.assertFalse(self.catalog.snapshot["busy"])
+
+        def test_a_file_of_another_type_is_compared_in_full(self):
+            import numpy as np
+            other = write(self.root, name("pBackground"), 0, waves=np.linspace(700., 760., 24))
+            self.show([self.scan])
+            self.catalog.addExternal([str(other)])
+            self.wait(lambda: not self.catalog.snapshot["busy"])
+            self.assertEqual(self.notes()[other], "700–760 nm ≠ 700–820 nm")
+
+        def test_reading_references_does_not_hold_up_new_files(self):
+            release, original = Event(), match.rank
+
+            def held(*args, **options):
+                release.wait(10)
+                yield from original(*args, **options)
+            with patch.object(match, "rank", held):
+                try:
+                    self.catalog.open_inline_selection(str(self.root), "n", [], scans=[str(self.scan)])
+                    self.wait(lambda: len(self.listed()) == 5)
+                    added = write(self.root, name("nBackground_7"), 3)
+                    self.catalog.refresh()
+                    self.wait(lambda: added in self.listed())
+                    self.assertFalse(release.is_set())
+                finally:
+                    release.set()
+                self.wait(lambda: not self.catalog.snapshot["busy"])
+
         def test_the_page_names_what_a_kept_background_contradicts(self):
             shell = QuickApplicationBridge(settings=self.settings)
             self.addCleanup(shell.close)
             shell.selectWorkflow("drr")
+            shell._folder = str(self.root)
             shell._drr_processing = {**shell._drr_processing, "backgroundMode": "external"}
             shell._drr_background_required, shell._drr_background_recipe = False, None
-            shell._sources, shell._drr_backgrounds = [str(self.scan)], [str(self.slow)]
+            shell._sources, shell._drr_backgrounds = (str(self.scan),), (str(self.slow),)
             self.assertEqual(shell.snapshot["backgroundMismatch"], "500 ms ≠ 250 ms")
-            shell._drr_backgrounds = [str(self.near)]
+            shell._drr_backgrounds = (str(self.near),)
             self.assertEqual(shell.snapshot["backgroundMismatch"], "")
+            import numpy as np
+            axis = write(self.root, name("nBackground_8"), 0, waves=np.linspace(690., 830., 24))
+            shell._drr_backgrounds = (axis.name,)
+            self.assertEqual(shell.snapshot["backgroundMismatch"], "")
+            self.wait(lambda: shell.snapshot["backgroundMismatch"] == "690–830 nm ≠ 700–820 nm")
 
     class MegasweepCases(Cases):
         """The same order for the reference spectra of a Megasweep map."""
