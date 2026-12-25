@@ -204,6 +204,12 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 or self._existing_path(state['experiment_root'], directory=True)
                 or (str(Path(recent).parent) if (recent := self._existing_path(state['recent_source'], directory=False)) else ''))
 
+    def _background_mismatch(self):
+        state = self._state
+        if self._mode != 'Reflection' or not state['source'] or not state['backgrounds']: return ''
+        from core.drr_reference_match import names_apart
+        return names_apart((((state['source'],), tuple(state['backgrounds'])),), complete=False)
+
     def _background_folder(self):
         state = self._state
         return (self._existing_path(state['background_folders'][state['values']['background_role']], directory=True)
@@ -247,7 +253,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             backgroundFolder=self._background_folder(),
             referenceFrame=(self._reflection_preview or {}).get('frame', 0),
             referencePoint=self._reference_point(),
-            backgroundFiles=list(state['backgrounds']), backgroundSelectionError=self._background_error, backgroundRole=state['values']['background_role'],
+            backgroundFiles=list(state['backgrounds']), backgroundSelectionError=self._background_error, backgroundMismatch=self._background_mismatch(),
+            backgroundRole=state['values']['background_role'],
             backgroundGroups=deepcopy(state['background_groups']),
             backgroundRoleOptions=[dict(value=role, label=label) for role, label in _BACKGROUND_OPTIONS], summary=summary, plotTool=self._plot_tool,
             movieOptions=self._movie_options(), moviePreviewUrl=self._movie_preview, moviePreviewStatus=self._status, movieError=self._movie_error, moviePreviewFrameIndex=self._preview_frame, moviePreviewFrameCount=self._preview_count, movieDuration=self._preview_duration, moviePreviewBusy=self._busy and self._operation == 'preview',
@@ -522,7 +529,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
 
     def _rebind_background(self):
         if self._background_mode == self._mode and self._background.snapshot['selectionOpen'] and self._background_folder():
-            self._background.open_inline_selection(self._background_folder(), self._state['values']['background_role'], self._state['backgrounds'])
+            self._background.open_inline_selection(self._background_folder(), self._state['values']['background_role'], self._state['backgrounds'],
+                                                   scans=[self._state['source']] if self._state['source'] else [])
 
     def _update_normalization(self):
         if self._reflection_visible or self._operation in ('reflection-preview', 'background-preview'):
@@ -1037,7 +1045,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             self._background_error = ''
             if self._background_folder():
                 self._background_mode = self._mode
-                self._background.open_inline_selection(self._background_folder(), self._state['values']['background_role'], self._state['backgrounds'])
+                self._background.open_inline_selection(self._background_folder(), self._state['values']['background_role'], self._state['backgrounds'],
+                                                   scans=[self._state['source']] if self._state['source'] else [])
                 self.snapshotChanged.emit()
             else: self._message('Select an experiment folder first.', error=True)
         elif action == 'clear-background':

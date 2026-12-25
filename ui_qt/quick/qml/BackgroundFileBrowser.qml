@@ -9,6 +9,9 @@ ColumnLayout {
     required property var colors
     property string chosenTitle: "Selected references"
     readonly property var state: bridge ? bridge.snapshot : ({selected: []})
+    // Another scan has another order. Start at what fits it best.
+    readonly property string scanKey: state.scanKey || ""
+    onScanKeyChanged: available.showTop()
     objectName: "drr_background_inline_browser"
     spacing: 7
     enabled: state.editEnabled !== false
@@ -87,6 +90,7 @@ ColumnLayout {
                         onSelectionRequested: selected => browser.bridge.selectFile(entry.id, selected)
                         Text { Layout.fillWidth: true; text: fileRow.entry.name; color: browser.colors.text; font.pixelSize: 12; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight }
                         Text { Layout.fillWidth: true; text: fileRow.entry.summary || fileRow.entry.source; color: browser.colors.muted; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
+                        Text { objectName: "drr_background_note_" + fileRow.entry.name; Layout.fillWidth: true; visible: text.length > 0; text: fileRow.entry.mismatch || (fileRow.entry.missing ? "Not recorded: " + fileRow.entry.missing : ""); color: fileRow.entry.mismatch ? browser.colors.error : browser.colors.muted; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
                     }
                     Basic.Label {
                         anchors.centerIn: parent
@@ -151,6 +155,7 @@ ColumnLayout {
                                 spacing: 4
                                 Text { Layout.fillWidth: true; text: chosenRow.entry.name; color: browser.colors.text; font.pixelSize: 12; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideMiddle }
                                 Text { Layout.fillWidth: true; text: chosenRow.entry.source; color: browser.colors.muted; font.pixelSize: 11; elide: Text.ElideMiddle }
+                                Text { objectName: "drr_background_chosen_note_" + chosenRow.entry.name; Layout.fillWidth: true; visible: text.length > 0; text: chosenRow.entry.mismatch || (chosenRow.entry.missing ? "Not recorded: " + chosenRow.entry.missing : ""); color: chosenRow.entry.mismatch ? browser.colors.error : browser.colors.muted; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
                             }
                             AppButton { objectName: "drr_background_inline_remove_" + chosenRow.entry.name; colors: browser.colors; text: "Remove"; compact: true; description: "Remove " + chosenRow.entry.name + " from this draft"; onClicked: browser.bridge.selectFile(chosenRow.entry.id, false) }
                         }

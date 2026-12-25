@@ -149,6 +149,18 @@ Basic.Control {
                 onClicked: panel.bridge.invoke("update")
             }
         }
+        Text {
+            objectName: "megasweep_background_mismatch"
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            Layout.bottomMargin: 6
+            visible: text.length > 0
+            text: panel.state.backgroundMismatch || ""
+            color: panel.colors.error
+            wrapMode: Text.Wrap
+            font.pixelSize: 11
+        }
         AppParameterPane {
             objectName: "megasweep_scan_parameters"
             Layout.fillWidth: true

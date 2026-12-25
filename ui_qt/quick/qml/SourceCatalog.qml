@@ -9,6 +9,8 @@ Basic.Dialog {
     required property var colors
     readonly property var state: bridge.snapshot
     readonly property bool backgroundSelection: state.backgroundSelection === true
+    readonly property string scanKey: state.scanKey || ""
+    onScanKeyChanged: files.showTop()
     readonly property bool compareSelection: state.workflow === "cmp"
     readonly property bool shgSelection: state.workflow === "shg"
     readonly property string workflowLabel: compareSelection ? "Compare" : String(state.workflow).toUpperCase()
@@ -262,6 +264,7 @@ Basic.Dialog {
                         Text { Layout.fillWidth: true; text: (fileRow.entry.channel ? fileRow.entry.channel + " · " : "") + fileRow.entry.kind + (fileRow.entry.processedAt ? " · " + fileRow.entry.processedAt.substring(0,16) : ""); color: dialog.colors.muted; font.pixelSize: 11; elide: Text.ElideRight }
                     }
                     Text { Layout.fillWidth: true; visible: dialog.backgroundSelection; text: fileRow.entry.summary || fileRow.entry.source; color: dialog.colors.muted; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: 11 }
+                    Text { objectName: "source_catalog_note_" + fileRow.entry.name; Layout.fillWidth: true; visible: text.length > 0; text: fileRow.entry.mismatch || (fileRow.entry.missing ? "Not recorded: " + fileRow.entry.missing : ""); color: fileRow.entry.mismatch ? dialog.colors.error : dialog.colors.muted; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
                 }
             }
             ColumnLayout {
@@ -318,7 +321,13 @@ Basic.Dialog {
                         Basic.ToolTip.delay: 650
                         contentItem: RowLayout {
                             spacing: 4
-                            Text { Layout.fillWidth: true; text: chosenRow.text; color: dialog.colors.text; font: chosenRow.font; elide: Text.ElideMiddle; wrapMode: Text.Wrap; maximumLineCount: 2 }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+                                Text { Layout.fillWidth: true; text: chosenRow.text; color: dialog.colors.text; font: chosenRow.font; elide: Text.ElideMiddle; wrapMode: Text.Wrap; maximumLineCount: 2 }
+                                Text { Layout.fillWidth: true; visible: text.length > 0; text: chosenRow.entry.mismatch || ""; color: dialog.colors.error; font.pixelSize: 11; wrapMode: Text.Wrap }
+                            }
                             AppButton {
                                 objectName: "source_catalog_remove_" + chosenRow.entry.name
                                 colors: dialog.colors

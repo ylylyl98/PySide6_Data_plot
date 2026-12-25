@@ -92,7 +92,8 @@ In Reflection mode, **Gate coordinates → Save BG–TG and D–E maps** is on b
 Reflection uses the same background file browser components as DRR, with a
 separate selection. Open **Background references** to choose CSV files from the
 current browsing folder and its subfolders, excluding analysis output folders.
-Use **Browse files…** to add references from elsewhere. Selection changes apply to
+Use **Browse files…** to add references from elsewhere. Files are sorted
+by fit and time as in DRR; differing files name the difference and can still be chosen. Selection changes apply to
 the current measurement. Choose **Custom, P, N or BN** in the background window.
 Each role retains its own files and browsing location. Only the current role's
 references are used, as a shared reference for every sweep point; other roles

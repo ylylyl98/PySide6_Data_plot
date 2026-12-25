@@ -183,7 +183,7 @@ Gaussian 在每侧使用最多 6σ 范围内的数据，在端点、缺口或背
 
 背景窗口只有一行来源标签：**Self, BN, P, N, P + N, Fitted**，每种分别保留文件和分配方法。Self 提供 **First frame / Last frame**，新草稿默认 Last。改帧只修改草稿，Apply 才计算。新 BN/P/N/P + N 草稿先平均单文件全部帧，再对文件等权平均。**Advanced tools… → Reference frames** 保留明确的首/末帧覆盖选项。不同 Gate 条件的帧不能当作可互换重复。
 
-BN/P/N/P + N 左侧显示可用文件，右侧显示已选参考。**Use files** 选择共用参考或逐测量分配。搜索直接编辑当前来源草稿；增删手势与测量选择器一致。**Show all CSV files** 和 **Browse files…** 可选择其他文件。切换来源标签会保留各自草稿。P、N 生成使用独立单角色选择器，提供 **Use selected / Close**。
+BN/P/N/P + N 左侧显示可用文件，右侧显示已选参考。可用文件按与所选测量的匹配程度排序：条件一致的在最前，其次是有条件未记录的，不一致的在后面并标出差别（如 `500 ms ≠ 250 ms`，前者为背景）；同等时采集时间近的在前。所有文件都保留在列表中，仍可选择。**Use files** 选择共用参考或逐测量分配。搜索直接编辑当前来源草稿；增删手势与测量选择器一致。**Show all CSV files** 和 **Browse files…** 可选择其他文件。切换来源标签会保留各自草稿。P、N 生成使用独立单角色选择器，提供 **Use selected / Close**。
 
 **Advanced tools…** 按来源提供 P/N 草稿/版本、拟合、复合编辑、BN 比较及原始预览。**Back to background** 返回时不改变来源类型；已有自定义参考保留原类型和文件，直到明确选择其他来源。**Diagnostics** 打开上次预览报告。详细流程和科学验证见[背景参考](background-reference.md)。
 

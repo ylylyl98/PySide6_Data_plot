@@ -201,6 +201,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
                     resultText=self._result, logText="\n".join(self._log),
                     sourceSummary=self._source_summary(),
                     backgroundSummary=self._background_summary(),
+                    backgroundMismatch=self._background_mismatch(),
                     drrReview=self._review_snapshot(),
                     drrAuto=self._auto_status(),
                     drrSwitching=self._review_switching(),
@@ -493,6 +494,18 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             return "External: " + ", ".join(Path(name).name for name in self._drr_backgrounds)
         return "Background: " + {"self-first": "Self (first frame)", "self-last": "Self (last frame)",
             "external": "Select external files", "fitted": "Fitted (sample)"}[self._drr_processing["backgroundMode"]]
+
+    def _background_mismatch(self):
+        """What the names of the used references contradict. A kept background can stop fitting the next scan."""
+        if self._workflow != "drr" or self._drr_background_required or self._drr_processing["backgroundMode"] != "external":
+            return ""
+        from core.drr_reference_match import names_apart
+        recipe = self._drr_background_recipe
+        if recipe is not None and recipe.assignments:
+            used = tuple(((item.measurement_file,), tuple(item.baseline_files)) for item in recipe.assignments)
+        else:
+            used = ((tuple(self._sources), tuple(self._drr_backgrounds)),)
+        return names_apart(used)
 
     def _current_background_label(self):
         """Describe the applied recipe, independently of any editable draft."""

@@ -674,6 +674,14 @@ def inspect_csv_spectral_grid(path: str | Path) -> tuple[float, ...]:
         raise ValueError(f"Cannot read DRR spectral header: {source.name}") from exc
     if not first:
         raise ValueError(f"Empty DRR file: {source.name}")
+    values = spectral_grid_of_header(first)
+    if len(values) < 2 or not all(math.isfinite(value) for value in values):
+        raise ValueError(f"DRR file {source.name} has no complete spectral grid")
+    return values
+
+
+def spectral_grid_of_header(first: str) -> tuple[float, ...]:
+    """The ordered wavelengths of the first line of a CSV."""
     delimiter = max((",", "\t", ";"), key=first.count)
     row = next(csv.reader([first], delimiter=delimiter), [])
     header_is_text = any(_as_float(token) is None for token in row)
@@ -684,10 +692,7 @@ def inspect_csv_spectral_grid(path: str | Path) -> tuple[float, ...]:
         ]
     else:
         indices = [index for index, token in enumerate(row) if _as_float(token) is not None and float(_as_float(token)) > 50.0]
-    values = tuple(float(parse_spectral_column_name(row[index])) for index in indices)
-    if len(values) < 2 or not all(math.isfinite(value) for value in values):
-        raise ValueError(f"DRR file {source.name} has no complete spectral grid")
-    return values
+    return tuple(float(parse_spectral_column_name(row[index])) for index in indices)
 
 
 def wavelength_centers_match(first: float, second: float, *, tolerance_nm: float = 1.0) -> bool:

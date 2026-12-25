@@ -13,10 +13,11 @@ import time
 
 import numpy as np
 
-from core.drr_baseline_candidates import parse_drr_acquisition_conditions, spectral_grids_match
+from core.drr_baseline_candidates import spectral_grids_match
 from core.drr_inventory import drr_source_paths, is_background_name, measurement_group_key
+from core.drr_reference_match import compare, name_conditions
 from core.drr_sources import (
-    SAME_BATCH_SECONDS, extract_wavelength_center_nm, inspect_csv_gate_profile, inspect_csv_spectral_grid,
+    SAME_BATCH_SECONDS, inspect_csv_gate_profile, inspect_csv_spectral_grid,
 )
 from core import drr_run_records as run_records
 from core.load_cancellation import check_load_cancelled
@@ -550,11 +551,8 @@ def _inspect(path, capture, *, reference=False):
     return profile
 
 
-@lru_cache(maxsize=1024)
 def _conditions(path):
-    mode = re.search(r'K(PL|REF)(?=_|$)', path.stem, re.I)
-    return (parse_drr_acquisition_conditions(path.name), extract_wavelength_center_nm(path.name),
-            mode[1].lower() if mode else None)
+    return name_conditions(path.name)
 
 
 @dataclass(frozen=True)
@@ -565,33 +563,23 @@ class _ReferenceMatch:
 
 def _match_reference(path, entry, measurement, sample):
     """Check the filename and acquisition log together, including pending BN."""
-    conditions, center, mode = _conditions(path)
-    target, target_center, target_mode = _conditions(measurement)
-    if (center, mode) != (target_center, target_mode):
-        return None
-    if _kind(path) != 'bn':
-        return _ReferenceMatch() if conditions == target and entry.settings == sample.settings else None
+    found = compare(path.name, measurement.name, entry.settings, sample.settings, bn=_kind(path) == 'bn')
+    return _ReferenceMatch(found.counts) if found.usable else None
 
-    # A BN spot is physically separate. Its filename may reuse the sample's
-    # point label, so neither agreement nor disagreement is evidence.
-    if (replace(conditions, position=None, accumulation=None)
-            != replace(target, position=None, accumulation=None)):
-        return None
-    # Logged settings are (center_nm, exposure_ms, accumulations, setup).
-    # Legacy files without a log have an empty tuple. Never relax exposure.
-    ref, selected = entry.settings, sample.settings
-    if ref[:2] != selected[:2] or ref[3:] != selected[3:]:
-        return None
-    counts = (target.accumulation, conditions.accumulation)
-    if selected and selected[2] != ref[2]:
-        counts = (selected[2], ref[2])
-    if counts[0] == counts[1]:
-        return _ReferenceMatch()
-    if target.exposure is None and not (selected and selected[1]):
-        return None
-    if not all(str(n).isdecimal() and int(n) > 0 for n in counts):
-        return None
-    return _ReferenceMatch((str(counts[0]), str(counts[1])))
+
+def reference_gate_problem(path, entry) -> str:
+    """Why the frames of a finished reference cannot be used, or an empty text."""
+    try:
+        _inspect(path, entry, reference=True)
+    except OSError:
+        return ''  # In use. That says nothing about it.
+    except (ValueError, csv.Error, IndexError, StopIteration):
+        try:
+            varies = _profile(path, _stamp(path)).varies
+        except (OSError, ValueError, csv.Error, IndexError, StopIteration):
+            varies = None
+        return 'Gate voltages change' if varies else 'Incomplete frames'
+    return ''
 
 
 def _validate_group(paths, catalog):

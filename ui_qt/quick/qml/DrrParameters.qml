@@ -201,6 +201,15 @@ Rectangle {
                 wrapMode: Text.Wrap
                 font.pointSize: 8
             }
+            Text {
+                objectName: "drr_background_mismatch"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: root.state.backgroundMismatch || ""
+                color: root.colors.error
+                wrapMode: Text.Wrap
+                font.pointSize: 8
+            }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 4

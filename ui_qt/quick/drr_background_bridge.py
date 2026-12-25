@@ -247,7 +247,8 @@ class DrrBackgroundBridge(QObject):
         files = self._background_files()
         if self._inline_selection_session != session or not chooser.snapshot["selectionOpen"]:
             self._inline_selection_session = session
-            chooser.open_inline_selection(self._context.folder, self._draft.kind, files)
+            chooser.open_inline_selection(self._context.folder, self._draft.kind, files,
+                                          scans=self._context.measurements)
             self._inline_binding = (files, chooser.portable_selection())
         else:
             if self._inline_binding is None or self._inline_binding[0] != files:
@@ -1337,7 +1338,8 @@ class DrrBackgroundBridge(QObject):
         chooser = self.fileSelectionBridge
         files = self._pn_files[role] if role in {"P", "N"} else self._background_files()
         chooser.open_selection(self._context.folder, self._draft.kind if self._draft.kind in {"bn", "p", "n", "pn", "custom"} else "pn", files, role=role,
-                               multiple=role in {"P", "N"} and self._generation == "reconstruction")
+                               multiple=role in {"P", "N"} and self._generation == "reconstruction",
+                               scans=self._context.measurements)
         self._file_selection_session = (self._context, self._draft.kind, self._method, role)
         self.fileSelectionRequested.emit()
 

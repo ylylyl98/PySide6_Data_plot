@@ -22,6 +22,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
 
     selectionCancelled = Signal()
     selectionEdited = Signal("QVariantList")
+    _ranked = Signal(int, object)
 
     def __init__(self, *, settings, parent=None, inline=False, inventory_kind='drr'):
         super().__init__(settings=settings, parent=parent)
@@ -36,12 +37,122 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         self._show_all_files = False
         self._selection_open = False
         self._selection_touched = False
+        self._held_order = None
         self._selection_token = 0
         self._only_new = False
         self._include_backgrounds = True
         self._bn_header_cache = OrderedDict()
         self._bn_header_lock = Lock()
         self._hidden_bn = set()
+        self._scans = ()
+        self._fits, self._name_fits, self._shown_scans = {}, {}, ()
+        self._rank_scope = self._rank_cancel = None
+        self._rank_token = 0
+        self._ranking = False  # the order can still change
+        self._ranked.connect(self._apply_rank)
+
+    def _set_scans(self, scans, root):
+        """The scans that the list is sorted for."""
+        scans = tuple(dict.fromkeys(self._local_path(value, root) for value in scans))
+        if scans == self._scans:
+            return
+        self._stop_rank()
+        self._scans, self._fits, self._name_fits = scans, {}, {}
+        self._shown_scans = []
+        from core.drr_reference_match import File
+        for path in scans:
+            try:
+                modified = Path(path).stat().st_mtime
+            except OSError:
+                modified = None
+            self._shown_scans.append(File(path, time=modified))
+
+    def _stop_rank(self):
+        if self._rank_cancel is not None:
+            self._rank_cancel.cancel()
+        self._rank_token += 1
+        self._rank_scope = self._rank_cancel = None
+        self._ranking = False
+
+    def _fit(self, row):
+        """How a file fits the scans: from its name at once, later also from its header and the logs."""
+        from core.drr_reference_match import File, fit
+        path, modified = row["id"], row.get("modified")
+        checked = self._fits.get(path)
+        if checked is not None and checked[0] == modified:
+            return checked[1]
+        known = self._name_fits.get(path)
+        if known is None or known[0] != modified:
+            label = row.get("kind") or self._label(path)
+            known = self._name_fits[path] = modified, fit(File(path, label, time=modified), self._shown_scans,
+                                                          complete=self._inventory_kind == 'drr')
+        return known[1]
+
+    @staticmethod
+    def _label(path):
+        from core.drr_reference_match import reference_kind
+        return reference_kind(Path(path).name)
+
+    def _order(self):
+        held = self._held_order
+        return held[1] if held is not None and held[0] is self._catalog else None
+
+    def _described(self, row):
+        if not self._scans:
+            return row
+        found = self._fit(row)
+        return {**row, "mismatch": found.note, "missing": found.unknown}
+
+    def _start_rank(self):
+        """Compare headers, logs and gates on the worker. The list is usable meanwhile."""
+        if not (self._scans and self._selection_open and self._catalog_validated) or self._closed:
+            return
+        outside = tuple(path for path in self._selected if path not in self._lookup)
+        scope = (self._scans, self._source_kind, self._role, self._show_all_files, outside)
+        if self._rank_scope is not None and self._rank_scope[0] is self._catalog and self._rank_scope[1] == scope:
+            return
+        self._stop_rank()
+        self._rank_scope = self._catalog, scope
+        from core.load_cancellation import LoadCancellation, load_scope
+        token, cancellation = self._rank_token, LoadCancellation()
+        self._rank_cancel = cancellation
+        self._ranking = True
+        folder, scans, complete = self._folder, self._scans, self._inventory_kind == 'drr'
+        rows = [row for row in self._catalog["files"] if self._show_all_files or self._matches_kind(row)
+                or row["id"] in self._selected]
+        times = {**dict.fromkeys(outside), **{row["id"]: row["modified"] for row in rows}}
+        files = [(row["id"], row["kind"]) for row in rows] + [(path, self._label(path)) for path in outside]
+
+        def run():
+            from core.drr_reference_match import rank
+            try:
+                with load_scope(cancellation):
+                    for fits in rank(folder, files, scans, complete=complete):
+                        if self._closed or cancellation.cancelled:
+                            return
+                        self._ranked.emit(token, {path: (times[path], value) for path, value in fits.items()})
+            except Exception:
+                pass  # The order by name and time stays.
+            if not self._closed:
+                self._ranked.emit(token, None)
+        self._executor.submit(run)
+        self.snapshotChanged.emit()
+
+    @Slot(int, object)
+    def _apply_rank(self, token, fits):
+        if self._closed or token != self._rank_token:
+            return
+        if fits is None:
+            self._ranking = False
+            self.snapshotChanged.emit()
+            return
+        if any(self._fits.get(path) != value for path, value in fits.items()):
+            if self._selection_touched and self._order() is None:
+                # Never move a row under the pointer. Its note is still updated.
+                rows = sorted(self._catalog["files"], key=lambda row: self._fit(row).key)
+                self._held_order = self._catalog, {row["id"]: index for index, row in enumerate(rows)}
+            self._fits = fits
+            self._refresh_models()
 
     def _protect_measured_bn(self):
         return self._inventory_kind == 'drr' and self._source_kind == 'bn' and self._role == 'background'
@@ -98,6 +209,8 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
                      sourceKindLabel=label, acceptLabel="Use selected", showAllFiles=self._show_all_files,
                      multipleSelection=self._multiple,
                      inlineSelection=self._inline_selection,
+                     busy=self._busy or self._ranking,
+                     scanKey="\n".join(self._scans),
                      editEnabled=self._selection_open and self._editing_enabled,
                      selectionOpen=self._selection_open, selectionToken=self._selection_token,
                      canAccept=self._selection_open and self._editing_enabled and can_accept,
@@ -107,16 +220,18 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
                          f"{len(self._files.rows)} files · {len(self._selected)} chosen"))
         return state
 
-    def open_selection(self, folder, kind, selected, *, role="background", multiple=False):
+    def open_selection(self, folder, kind, selected, *, role="background", multiple=False, scans=()):
         if kind not in _LABELS or role not in {"background", "P", "N"}:
             raise ValueError("Choose a supported background source kind and role.")
         root = Path(folder).resolve()
         reuse_catalog = self._can_reuse_catalog(root)
         self._stop_selection()
         self._selection_token += 1
+        self._set_scans(scans, root)
         self._selection_open = True
         self._editing_enabled = True
         self._selection_touched = False
+        self._held_order = None
         self._source_kind, self._role = kind, role
         self._multiple = bool(multiple) or role == "background"
         self._query, self._show_all_files, self._include_all = "", False, False
@@ -127,15 +242,17 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         if self._configure("drr", str(root), selected, False):
             self._resume_selection_catalog(reuse_catalog)
 
-    def open_inline_selection(self, folder, kind, selected):
+    def open_inline_selection(self, folder, kind, selected, *, scans=()):
         """Rebind the draft editor, reusing validated same-folder metadata."""
         if not self._inline_selection or kind not in _LABELS:
             raise ValueError("Choose a supported inline background source kind.")
         root = Path(folder).resolve()
         reuse_catalog = self._can_reuse_catalog(root)
         self._stop_selection()
+        self._set_scans(scans, root)
         self._selection_open, self._editing_enabled = True, True
         self._selection_touched = False
+        self._held_order = None
         self._source_kind, self._role = kind, "background"
         self._multiple = True
         self._query, self._show_all_files, self._include_all = "", False, False
@@ -322,8 +439,12 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
                 if any(term not in searchable for term in terms):
                     continue
             rows.append(row)
+        if self._scans:
+            held = self._order()
+            rows.sort(key=lambda row: self._fit(row).key if held is None else held[row["id"]])
         self._groups.replace([])
-        self._show_files(rows)
+        self._show_files(map(self._described, rows))
+        self._start_rank()
 
     def _chosen_paths(self):
         """Keep previous draft identities, but never show a managed BN as raw."""
@@ -339,6 +460,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         else:
             self._hidden_bn.intersection_update(self._selected)
             self._refresh_selection()
+            self._start_rank()  # A file from elsewhere is compared as well.
         self.selectionEdited.emit(list(self._selected))
 
     @Slot(str, "QVariant")
@@ -400,6 +522,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         self._generation += 1
         self._busy = False
         self._stop_watches()
+        self._stop_rank()
 
     def _watch_refresh(self):
         if self._selection_open:

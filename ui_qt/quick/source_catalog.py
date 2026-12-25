@@ -1035,6 +1035,9 @@ class SourceCatalogBridge(QObject):
     def _chosen_paths(self):
         return self._selected
 
+    def _described(self, row):
+        return row
+
     def _refresh_selection(self):
         selected = set(self._selected)
         changed = self._marked_paths ^ selected
@@ -1047,7 +1050,7 @@ class SourceCatalogBridge(QObject):
             row = self._lookup.get(path)
             if row is None:
                 row = dict(id=path, name=Path(path).name, source=path, status="external", detail="Selected external file")
-            chosen.append(dict(row, selected=True))
+            chosen.append(dict(self._described(row), selected=True))
         self._chosen.replace_chosen(chosen)
         self.snapshotChanged.emit()
 

@@ -21,6 +21,12 @@ ListView {
         return true
     }
 
+    function showTop() {
+        scrollAnchor = null
+        ++restoreGeneration
+        positionViewAtBeginning()
+    }
+
     function rememberPosition() {
         ++restoreGeneration
         // Inventory preview and final history can reset the model in one turn.
