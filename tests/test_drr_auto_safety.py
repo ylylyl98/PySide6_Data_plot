@@ -179,47 +179,95 @@ class NothingIsReplacedTests(Case):
                         auto._leased_survey(ledger.FolderLease(), str(self.root), since=0., backlog=False, skipped={})
         self.assertFalse(list(self.root.rglob("*.dat")))
 
+    def need_links(self):
+        """Skip where this Windows user may not create symbolic links. Any other error is a failure."""
+        probe = self.root / "link probe"
+        try:
+            probe.symlink_to("missing")
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Windows does not let this user create symbolic links (WinError 1314).")
+        probe.unlink()
+
+    def save_while_a_name_is_taken(self, step, ending, width, take, kept):
+        """``take`` gives a name of the result to another program right before it is used."""
+        real, stem = export._promote, export._unique_result_stem
+        dual_run(self.root, f"scan{step}", ["TGonly"], sample=f"YZ900_p{step}")
+        prepared, _ = self.prepare()
+        params = auto.display_params(self.settings, prepared, width=width)
+        foreign = []
+
+        def write(path):
+            if not foreign:
+                foreign.append(path)
+                take(path)
+
+        def promote(temporary, path, exclusive):
+            self.assertTrue(exclusive)
+            if path.name.endswith(ending):
+                write(path)
+            real(temporary, path, exclusive)
+
+        def choose(folder, base, suffixes):
+            name = stem(folder, base, suffixes)
+            if ending in ("chosen", "link"):
+                write(folder / f"{name}.dat")
+            return name
+        with patch.object(export, "_promote", promote), patch.object(export, "_unique_result_stem", choose):
+            entry, paths, errors = auto.save(prepared, params)
+        path, = foreign
+        self.assertEqual((entry["complete"], errors), (True, ()))
+        self.assertTrue(kept(path))
+        self.assertNotIn(path, paths)
+        self.assertNotIn(path.name, ledger.automatic(self.root))
+        for name in (n for r in entry["results"].values() for n in r["metadata"]):
+            self.assertEqual(len(ledger.outputs_of(self.root, name)), 3 if width == 1. else 4)
+            self.assertNotIn(path, ledger.outputs_of(self.root, name))
+        self.drain()
+
     def test_files_written_meanwhile_by_another_program_are_kept(self):
         """At any moment and for any of the files, also for a link to a missing file."""
-        real, stem, step = export._promote, export._unique_result_stem, 0
+        step = 0
         for width in 1., 1.5:
             for ending in ".dat", "_Self.png", f"_{width}x.png", ".metadata.json", "chosen", "link":
                 if ending == f"_{width}x.png" and width == 1.:
                     continue
                 step += 1
                 with self.subTest(ending=ending, width=width):
-                    dual_run(self.root, f"scan{step}", ["TGonly"], sample=f"YZ900_p{step}")
-                    prepared, _ = self.prepare()
-                    params = auto.display_params(self.settings, prepared, width=width)
-                    foreign = []
+                    if ending == "link":
+                        self.need_links()
+                        self.save_while_a_name_is_taken(step, ending, width, lambda p: p.symlink_to("missing"), Path.is_symlink)
+                    else:
+                        self.save_while_a_name_is_taken(step, ending, width, lambda p: p.write_bytes(b"by hand"),
+                                                        lambda p: p.read_bytes() == b"by hand")
 
-                    def write(path):
-                        if not foreign:
-                            foreign.append(path)
-                            path.symlink_to("missing") if ending == "link" else path.write_bytes(b"by hand")
+    def test_a_simulated_link_to_a_missing_file_keeps_its_name(self):
+        """The same without the right to create links: the system reports the name as taken, but no file is there."""
+        lexists = os.path.lexists
+        for step, width in enumerate((1., 1.5), 1):
+            with self.subTest(width=width):
+                taken, refused, seen = set(), [], []
 
-                    def promote(temporary, path, exclusive):
-                        self.assertTrue(exclusive)
-                        if path.name.endswith(ending):
-                            write(path)
-                        real(temporary, path, exclusive)
+                def creating(real):
+                    def create(source, target, *args, **kwargs):
+                        if Path(target) in taken:
+                            refused.append(Path(target))
+                            raise FileExistsError(errno.EEXIST, "exists", str(target))
+                        return real(source, target, *args, **kwargs)
+                    return create
 
-                    def choose(folder, base, suffixes):
-                        name = stem(folder, base, suffixes)
-                        if ending in ("chosen", "link"):
-                            write(folder / f"{name}.dat")
-                        return name
-                    with patch.object(export, "_promote", promote), patch.object(export, "_unique_result_stem", choose):
-                        entry, paths, errors = auto.save(prepared, params)
-                    path, = foreign
-                    self.assertEqual((entry["complete"], errors), (True, ()))
-                    self.assertTrue(path.is_symlink() if ending == "link" else path.read_bytes() == b"by hand")
-                    self.assertNotIn(path, paths)
-                    self.assertNotIn(path.name, ledger.automatic(self.root))
-                    for name in (n for r in entry["results"].values() for n in r["metadata"]):
-                        self.assertEqual(len(ledger.outputs_of(self.root, name)), 3 if width == 1. else 4)
-                        self.assertNotIn(path, ledger.outputs_of(self.root, name))
-                    self.drain()
+                def listed(path):
+                    if Path(path) in taken:
+                        seen.append(Path(path))
+                        return True
+                    return lexists(path)
+                # Windows creates a new file by renaming, the others by a hard link.
+                with patch("os.rename", creating(os.rename)), patch("os.link", creating(os.link)), \
+                        patch("os.path.lexists", listed):
+                    self.save_while_a_name_is_taken(step, "link", width, taken.add, lambda p: not lexists(p))
+                self.assertEqual(refused, list(taken))  # Tried once, then another name was chosen.
+                self.assertIn(refused[0], seen)
 
     def test_a_new_file_is_only_created_also_without_hard_links(self):
         path, other = self.root / "a.dat", self.root / "b.tmp"
