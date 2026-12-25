@@ -7,8 +7,8 @@ from threading import Event
 from time import perf_counter
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from core.megasweep import display_axis_name
-from ui_qt.quick.megasweep_state import new_state, restore_export_resolution
-from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits
+from ui_qt.quick.megasweep_state import PAGE_KEYS, new_state, restore_export_resolution
+from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits, shown_limits, undrawn_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
 _BACKGROUND_OPTIONS = (('custom', 'Custom'), ('p', 'P'), ('n', 'N'), ('bn', 'BN'))
@@ -52,6 +52,28 @@ def _resolve_reflection_energies(data, values):
         values.update(energy_min=lo, energy_max=hi)
     if values['auto_energy_target']:
         values['energy_target'] = float(measured[np.argmin(np.abs(measured - (lo + hi) / 2))])
+
+
+def _resolve_ratio(data, path, values):
+    if data.get('top_gate_axis') not in ('x', 'y'):
+        return
+    if 'recorded_ratio' not in data:
+        from core.megasweep.acquisition import recorded_ratio
+        data['recorded_ratio'] = recorded_ratio(path)
+    if data['recorded_ratio'] is not None:
+        values['ratio'] = data['recorded_ratio']
+
+
+def _in_both_coordinates(data, result, values, other, backgrounds, cancelled):
+    """(result, parameters) of the shown gate map in gate voltages and in doping and E-field."""
+    from core.megasweep.workflow import analyze
+    second = analyze(data, other, backgrounds, cancelled)
+    maps = [(result, values), (second, undrawn_limits(other, second))]
+    maps.sort(key=lambda item: item[1]['transformed'])
+    changed, parameters = maps[1]
+    maps[1] = dict(changed, export_label=changed.get('export_label', changed['title']) + '_D-E'), parameters
+    return maps
+
 
 class MegasweepBridge(MegasweepPlotMixin, QObject):
     snapshotChanged = Signal()
@@ -246,6 +268,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if self._mode == 'Reflection' and 'auto_scale_windows' not in saved and 'background_scale_windows' in saved:
                 from core.megasweep import has_legacy_scale_windows
                 state['values']['auto_scale_windows'] = has_legacy_scale_windows(saved['background_scale_windows'])
+            if saved and 'auto_ratio' not in saved:
+                # Earlier sessions stored the default ratio without anyone choosing it.
+                state['values']['auto_ratio'] = (saved.get('ratio', 1.0) == 1.0 and not saved.get('transformed'))
             for key, value in saved.items():
                 if key in state['values'] or key in ('movie_first', 'movie_last', 'movie_stride'): state['values'][key] = value
             restore_export_resolution(state['values'])
@@ -283,7 +308,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         return next((data for key, data in self._dataset_cache.items() if key[0] == path and key[1] == mode), None)
 
     def _effective_values(self):
-        values = deepcopy(self._state['values'])
+        values = {key: deepcopy(value) for key, value in self._state['values'].items() if key not in PAGE_KEYS}
         values['background_groups'] = deepcopy(self._state['background_groups'])
         values.update(color_min=None if values['color_auto'] else values['vmin'], color_max=None if values['color_auto'] else values['vmax'], x_limits=None if values['x_auto'] else (values['xmin'], values['xmax']), y_limits=None if values['y_auto'] else (values['ymin'], values['ymax']))
         return values
@@ -291,12 +316,24 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
     def _export_values(self):
         values = self._effective_values()
         if self._canvas and self._canvas.figure.axes:
-            axis = self._canvas.figure.axes[0]
-            for name, bounds in (('x', axis.get_xlim()), ('y', axis.get_ylim())):
-                first, last = map(float, bounds)
-                values.update({name + '_auto': False, name + '_reverse': first > last,
-                               name + 'min': min(first, last), name + 'max': max(first, last)})
+            values = shown_limits(values, self._canvas.figure.axes[0])
         return values
+
+    def _can_save_both(self, data):
+        values = self._state['values']
+        return (self._mode != 'Transport' and values['view'] != 'slice' and self._saved_figure is None
+                and data is not None and data.get('top_gate_axis') in ('x', 'y'))
+
+    def _other_coordinates(self, values):
+        """The export parameters of the shown map after a change of its coordinates."""
+        other = dict(values, transformed=not values['transformed'])
+        defaults = new_state(self._mode)['values']
+        saved = values['_display_states'].get(
+            values['view'] + ('/transformed' if other['transformed'] else '/original'), {})
+        for name in _DISPLAY_KEYS:
+            if name[0] in 'xy':  # Both maps show the same colors.
+                other[name] = saved.get(name, defaults[name])
+        return other
 
     def open_saved_figure(self, record):
         """Open the original scan with the exported recipe in an isolated workspace."""
@@ -355,6 +392,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         values = state['values']
         params = recipe['parameters']
         values.update({key: deepcopy(params[key]) for key in values if key in params})
+        # A reopened figure keeps its ratio and is saved alone, so that it replaces itself.
+        values.update(auto_ratio=False, save_both_maps=False)
         restore_export_resolution(values)
         if mode == 'Reflection':
             # Early exports recorded the actual energies without their later Auto flags.
@@ -619,6 +658,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 if info.get('windows') and has_legacy_scale_windows(values['background_scale_windows']):
                     values['background_scale_windows'] = list(info['windows'])
             values[key] = value
+            if key == 'save_both_maps':
+                self._save(); self.snapshotChanged.emit(); return
+            if key == 'ratio':
+                values['auto_ratio'] = False
             if self._mode == 'Reflection' and key in ('energy_min', 'energy_max'):
                 values['auto_energy_window'] = False
             if self._mode == 'Reflection' and key == 'energy_target':
@@ -738,6 +781,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         state = self._state; path = state['source']; mode = self._mode
         if not path or self._closed: return
         values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
+        auto_ratio = state['values']['auto_ratio']
         self._status = 'Processing Megasweep…'
         def work(cancel):
             from core.megasweep.workflow import analyze
@@ -746,6 +790,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if cancel.is_set(): raise InterruptedError('Cancelled')
             if mode == 'Reflection':
                 _resolve_reflection_energies(data, values)
+            if auto_ratio and mode != 'Transport':
+                _resolve_ratio(data, path, values)
             if mode == 'Transport':
                 suggestion = data.get('axis_suggestion', {})
                 values['x_column'] = values['x_column'] or suggestion.get('x') or ''
@@ -836,6 +882,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if self._mode == 'Reflection':
                 for key in ('energy_min', 'energy_max', 'energy_target'):
                     self._state['values'][key] = used_values[key]
+            if self._mode != 'Transport':
+                self._state['values']['ratio'] = used_values['ratio']
             if self._mode == 'Transport':
                 for key in ('x_column', 'y_column', 'channel', 'view', 'cut_type', 'cut_value'): self._state['values'][key] = used_values[key]
             self._dataset_cache = {key: value for key, value in self._dataset_cache.items() if key[1] != cache_key[1]}
@@ -1011,10 +1059,15 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             cached = self._cached_dataset(path, mode)
             if action in ('export', 'save'):
                 values = self._export_values()
+            other = (self._other_coordinates(values) if action in ('export', 'save')
+                     and state['values']['save_both_maps'] and self._can_save_both(cached) else None)
             self._export_root = str(state.get('source_root') or Path(path).parent)
             directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(self._export_root) / 'Processed Data' / 'Megasweep' / Path(path).stem)
             def work(cancel):
                 from core.megasweep.workflow import export_result, export_batch, export_video
+                if other is not None:
+                    maps = _in_both_coordinates(cached, result, values, other, backgrounds, cancel.is_set)
+                    return [path for item, used in maps for path in export_result(item, directory, parameters=used)]
                 if action in ('export', 'save'): return export_result(result, directory, parameters=values)
                 data = _scan_snapshot(cached, path, mode, values)
                 if action == 'export-batch': return export_batch(data, values, backgrounds, directory, cancelled=cancel.is_set)
@@ -1144,7 +1197,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             axes[axis] = f'{axis.upper()} ({display_axis_name(name)})' if name else axis.upper()
         labels = dict(energy_target='Target energy (eV)', x_column='X column', y_column='Y column',
                       transformed='Use doping / E-field coordinates', tg_is_y='Top gate (TG)', auto_scale_windows='Auto-select scale windows',
-                      convention='Doping (D) and E-field (E)', ratio='Lever-arm ratio (r)',
+                      convention='Doping (D) and E-field (E)', ratio='Lever-arm ratio (r)', save_both_maps='Save BG–TG and D–E maps',
                       background_scale_x='Reference ' + axes['x'], background_scale_y='Reference ' + axes['y'],
                       background_scale_frame='Reference frame (blank uses X/Y)')
         choices['tg_is_y'] = [(True, axes['y']), (False, axes['x'])]
@@ -1205,6 +1258,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if view != 'slice' or cut_coordinates == 'follow_map':
                 if top_gate is not None or values['transformed']:
                     gate_fields.append(field('transformed'))
+            both = self._can_save_both(current_data)
+            if both:
+                gate_fields.append(field('save_both_maps'))
+                uses_gate_transform = uses_gate_transform or values['save_both_maps']
             if uses_gate_transform and top_gate is not None:
                 if top_gate == 'manual':
                     gate_fields.append(field('tg_is_y'))

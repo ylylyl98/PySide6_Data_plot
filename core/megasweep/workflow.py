@@ -287,6 +287,7 @@ def export_result(result,directory,*,parameters=None):
     import filecmp, json, os, re, shutil, tempfile
     import pandas as pd
     from matplotlib.figure import Figure
+    from core.typography import undisturbed_render
     p=_params(parameters if parameters is not None else result.get('parameters'))
     # Export can override display settings; record the transform actually used for this result.
     for key in ('transformed', 'tg_is_y', 'ratio', 'convention', 'auto_scale_windows', 'background_scale_windows'):
@@ -307,23 +308,24 @@ def export_result(result,directory,*,parameters=None):
     stem = _export_stem(folder, result['source_path'], label)
     with tempfile.TemporaryDirectory(prefix='.megasweep-export-',dir=folder) as temporary:
         stage=Path(temporary); csv=stage/'output.csv'; png=stage/'output.png'; metadata=stage/'output.json'
-        if result['kind']=='slice':
-            a.save_line_csv(result['data'],str(csv))
-            fig,ax=a.plot_line_cut_spectrogram(result['data'],title=result['title'],z_label=result['signal_label'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None,ylim=ylim)
-        elif result['kind']=='curve':
-            pd.DataFrame({result['data'].get('x_name',result['data'].get('axis',result['x_label'])):result['x'],result['data'].get('channel',result['signal_label']):result['values']}).to_csv(csv,index=False)
-            fig=Figure(); ax=fig.add_subplot(111); ax.plot(result['x'],result['values']); ax.set_xlabel(result['x_label']); ax.set_ylabel(result['y_label'])
-        else:
-            raw=result['data']
-            if 'samples' in raw: raw['samples'].to_csv(csv,index=False)
-            else: pd.DataFrame({raw.get('x_name',result['x_label']):raw['x_flat'],raw.get('y_name',result['y_label']):raw['y_flat'],result['signal_label']:raw['z_flat']}).to_csv(csv,index=False)
-            fig,ax=a.plot_map(result['x'],result['y'],result['z'],x_label=result['x_label'],y_label=result['y_label'],z_label=result['signal_label'],title=result['title'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None)
-        if xlim: ax.set_xlim(xlim)
-        if ylim: ax.set_ylim(ylim)
-        ax.xaxis.set_inverted(p['x_reverse'])
-        ax.yaxis.set_inverted(p['y_reverse'])
-        _save_result_png(fig, ax, png, dpi)
-        fig.clear()
+        with undisturbed_render():
+            if result['kind']=='slice':
+                a.save_line_csv(result['data'],str(csv))
+                fig,ax=a.plot_line_cut_spectrogram(result['data'],title=result['title'],z_label=result['signal_label'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None,ylim=ylim)
+            elif result['kind']=='curve':
+                pd.DataFrame({result['data'].get('x_name',result['data'].get('axis',result['x_label'])):result['x'],result['data'].get('channel',result['signal_label']):result['values']}).to_csv(csv,index=False)
+                fig=Figure(); ax=fig.add_subplot(111); ax.plot(result['x'],result['values']); ax.set_xlabel(result['x_label']); ax.set_ylabel(result['y_label'])
+            else:
+                raw=result['data']
+                if 'samples' in raw: raw['samples'].to_csv(csv,index=False)
+                else: pd.DataFrame({raw.get('x_name',result['x_label']):raw['x_flat'],raw.get('y_name',result['y_label']):raw['y_flat'],result['signal_label']:raw['z_flat']}).to_csv(csv,index=False)
+                fig,ax=a.plot_map(result['x'],result['y'],result['z'],x_label=result['x_label'],y_label=result['y_label'],z_label=result['signal_label'],title=result['title'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None)
+            if xlim: ax.set_xlim(xlim)
+            if ylim: ax.set_ylim(ylim)
+            ax.xaxis.set_inverted(p['x_reverse'])
+            ax.yaxis.set_inverted(p['y_reverse'])
+            _save_result_png(fig, ax, png, dpi)
+            fig.clear()
         metadata.write_text(json.dumps(dict(source_path=result['source_path'],mode=result['mode'],kind=result['kind'],title=result['title'],background_paths=result.get('background_paths',[]),background_role=result.get('background_role'),background_sources=result.get('background_sources',[]),units=result.get('units',{}),parameters=p,diagnostics=result['diagnostics']),default=_json_default,indent=2,ensure_ascii=False),encoding='utf8')
         with _export_lock:
             version_pattern = re.compile(re.escape(os.path.normcase(stem)) + r'(?:_(\d{3,}))?\.(csv|png|json)')

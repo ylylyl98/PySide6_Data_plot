@@ -11,6 +11,37 @@ def auto_map_limits(result):
     return result['_auto_map_limits']
 
 
+def draw_map(ax, result, **colors):
+    import numpy as np
+    z = np.asarray(result['z'])
+    if z.ndim == 1:
+        return ax.scatter(result['x'], result['y'], c=z, **colors)
+    return ax.pcolormesh(result['x'], result['y'], z, shading='auto', **colors)
+
+
+def shown_limits(values, axis):
+    """The limits of the drawn axes, as an export records them."""
+    limits = {}
+    for name, bounds in (('x', axis.get_xlim()), ('y', axis.get_ylim())):
+        first, last = map(float, bounds)
+        limits.update({name + '_auto': False, name + '_reverse': first > last,
+                       name + 'min': min(first, last), name + 'max': max(first, last)})
+    return dict(values, **limits)
+
+
+def undrawn_limits(values, result):
+    """:func:`shown_limits` of a map that is saved without being shown."""
+    from matplotlib.figure import Figure
+    ax = Figure().add_subplot(111)
+    draw_map(ax, result)
+    for name, setter in (('x', ax.set_xlim), ('y', ax.set_ylim)):
+        if not values[name + '_auto']:
+            setter(values[name + 'min'], values[name + 'max'])
+    ax.xaxis.set_inverted(values['x_reverse'])
+    ax.yaxis.set_inverted(values['y_reverse'])
+    return shown_limits(values, ax)
+
+
 class MegasweepPlotMixin:
     def _map_color_limits(self):
         values = self._state['values']
@@ -37,14 +68,8 @@ class MegasweepPlotMixin:
             if result.get('kind') in ('curve', 'line'):
                 ax.plot(result['x'], result.get('values', result.get('y')))
             else:
-                import numpy as np
-                z = np.asarray(result['z'])
                 low, high = self._map_color_limits()
-                colors = dict(cmap=values['cmap'], vmin=low, vmax=high)
-                if z.ndim == 1:
-                    image = ax.scatter(result['x'], result['y'], c=z, **colors)
-                else:
-                    image = ax.pcolormesh(result['x'], result['y'], z, shading='auto', **colors)
+                image = draw_map(ax, result, cmap=values['cmap'], vmin=low, vmax=high)
                 fig.colorbar(image, ax=ax, label=result.get('signal_label', ''))
             ax.set(xlabel=result.get('x_label', ''), ylabel=result.get('y_label', ''), title=result.get('title', ''))
             if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])

@@ -197,8 +197,15 @@ DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目
 | `center_wavelength_nm` | 图，可省略 | 中心波长，单位 nm |
 | `integration_seconds` | 图，可省略 | 单次积分时间，单位 s |
 | `accumulations` | 图，可省略 | 累计次数，整数 |
+| `map_quantity` | Megasweep 二维图，可省略 | 画的量：`rc_energy`、`rc_p2p`、`rc_peak`、`intensity`、`peak`、`ibias` 或 `resistance` |
+| `map_coordinates` | Megasweep 二维图，可省略 | `BG-TG` 或 `D-E`（掺杂–电场） |
+| `energy_ev` | Megasweep 二维图，可省略 | 固定能量，单位 eV |
+| `energy_range_ev` | Megasweep 二维图，可省略 | 能量范围 `[低, 高]`，单位 eV |
+| `lever_arm_ratio` | `D-E` 图，可省略 | 换算掺杂和电场所用的比值 r |
+| `map_background` | 反射二维图，可省略 | 参考谱：`N`、`P`、`BN` 或 `Custom` |
 
-- 数值只取自来源文件名，且全部来源一致时才写。缺少的键表示未登记，不能推断。
+- 探测器和采集条件只取自来源文件名，且全部来源一致时才写。`map_` 和能量字段取自随图保存的设置。缺少的键表示未登记，不能推断。
+- 一次保存的 `BG-TG` 和 `D-E` 是两张独立的图，`energy_ev`（或 `energy_range_ev`）和 `map_background` 相同。
 - 同一次扫描的两个探测器是两份 DAT，各有独立的图 ID、`card` 和 `drr_group`，不要合并。
 - 没有实测背景时，Self First 和 Self Last 是同一 `drr_group` 里的两张图，`drr_background` 分别为 `First` 和 `Last`。
 - 首次登记前，DPTK 按样品编号检查总目录：`YZ900`、`YZD900` 和 `D900` 视为同一样品。已有报告、无法读取的

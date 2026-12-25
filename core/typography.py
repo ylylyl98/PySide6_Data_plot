@@ -30,6 +30,13 @@ def try_render_lock():
             _RENDER_LOCK.release()
 
 
+@contextmanager
+def undisturbed_render():
+    """Draw with the current rcParams while no font context changes them in another thread."""
+    with _RENDER_LOCK:
+        yield
+
+
 def matplotlib_font_settings():
     """Arial faces for ordinary and mathematical text; symbols can fall back.
 

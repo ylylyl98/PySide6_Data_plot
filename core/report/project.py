@@ -400,6 +400,8 @@ class Report:
             # Only automatic reports publish these fields. Others stay exactly as they were.
             if (fields := entry.pop("_acquisition", None)) and self.data.get("automatic"):
                 entry["acquisition"] = fields
+            if (fields := entry.pop("_gate_map", None)) and self.data.get("automatic"):
+                entry["gate_map"] = fields
         previews = {}
         for entry in eligible:
             if settings := entry.pop("_drr_preview", None):
@@ -470,7 +472,7 @@ class Report:
             accepted.append(entry)
         self.data["figures"] = list(figures.values())
         for entry in accepted:
-            for name in ("drr_background", "acquisition"):
+            for name in ("drr_background", "acquisition", "gate_map"):
                 if entry.get(name):
                     row = figures[entry["id"]]
                     if row["png_sha256"] == entry["png_sha256"] and row["dat_sha256"] == entry["dat_sha256"]:

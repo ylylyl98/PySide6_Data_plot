@@ -3,7 +3,7 @@
 import math
 import re
 
-from . import acquisition, backgrounds
+from . import acquisition, backgrounds, gate_maps
 from .render import _page_data
 
 
@@ -115,6 +115,7 @@ def _projection(report, published=(), withheld=()) -> dict:
             figure["drr_background"] = item["drr_background"]
         # Present only in automatic reports. An unknown value has no key.
         figure.update({k: v for k, v in (row.get("acquisition") or {}).items() if k in acquisition.FIELDS})
+        figure.update({k: v for k, v in (row.get("gate_map") or {}).items() if k in gate_maps.FIELDS})
         if "gate" in item:
             figure["gate"] = item["gate"]
         if backgrounds.enabled(report):

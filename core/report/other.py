@@ -10,6 +10,7 @@ import re
 
 from PIL import Image
 
+from . import acquisition, gate_maps
 from .catalog import _date, _inside, _shared_conditions, _source_key, _source_name
 
 
@@ -169,6 +170,10 @@ def workflow_figures(root, batch, workflow):
                 sources = [{"filename": fallback}]
             fields = _shared_conditions(sources, kind,
                                         {"y_axis_label": _SCANS.get(kind, "")}, {})
+            if kind == "megasweep":
+                names = [_source_name(s) for s in sources]
+                fields.update(_acquisition={**gate_maps.center_wavelength(names), **acquisition.shared(names)},
+                              _gate_map=gate_maps.fields(png, payload))
             source_keys = [_source_key(s) for s in sources]
             identity = [kind, product, digest, source_keys or [png.parent.name, png.name]]
             series = sha256(json.dumps([kind, product, source_keys], sort_keys=True).encode()).hexdigest()
