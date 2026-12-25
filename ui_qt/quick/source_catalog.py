@@ -459,7 +459,7 @@ class SourceCatalogBridge(QObject):
         self._workflow,self._folder,self._query="pl","",""
         self._type=str(settings.value("quick/catalog/plType","PL"))
         self._megasweep_type="All"
-        self._megasweep_mode="PL";self._megasweep_scope="experiment";self._megasweep_experiment=""
+        self._megasweep_mode="PL";self._megasweep_scope="folder";self._megasweep_experiment=""
         self._compare_options=None;self._compare_status="all"
         self._status_filter=str(settings.value("pl/source_filter","all"))
         self._saved_only=self._include_all=self._include_backgrounds=False
