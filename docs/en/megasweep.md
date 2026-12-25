@@ -11,21 +11,24 @@ backgrounds, parameters and display settings.
 
 Use the application's **Folder…** and **File…** actions, or **Open file…** in the
 workspace. The shared source picker supports search, optical/transport candidate
-filters and external files. Classification uses headers only; actual compatibility
-is checked when loading. Generated `Processed Data/` and `*_outputs/` directories
-are excluded from the measurement inventory.
+filters and external files. **Optical** lists spectral scans whose points move two
+coordinates independently. This is judged from the column names and a few rows of
+each table, so renamed scans are found as well. Single gate sweeps, reference
+spectra, `_pairs` tables and the generated `Processed Data/` and `*_outputs/`
+directories are left out. The tables of several detectors stand together, and each
+names the others under **Same scan**. Tables that did not change are not opened again.
 
-By default, the picker lists compatible files in the current mode's remembered
-folder and reveals its selected file. PL, Reflection and Transport separately
+By default, the picker lists compatible files in the whole experiment folder,
+which can be a sample folder or any folder above it, and reveals its selected file. PL, Reflection and Transport separately
 remember their browsing folder, last file and search scope across restarts.
 Remembered files are not automatically loaded or analyzed. Reopening clears old
 search text so it cannot hide the selected file.
 
 | Search scope | Files shown |
 | --- | --- |
-| Current folder (default) | CSVs in the browsing folder |
+| Current folder | CSVs in the browsing folder |
 | Include subfolders | The browsing folder and its subfolders |
-| Entire experiment | The experiment root and its subfolders |
+| Entire experiment (default) | The experiment root and its subfolders |
 
 Choosing a new Folder prioritizes that folder without clearing loaded data.
 Selecting a file moves the next File picker to its parent directory. For an
@@ -79,13 +82,13 @@ identify its origin. Turn off **Auto** and widen the limits to inspect isolated 
 1. Use **Open scan…** below the mode tabs in the left sidebar. Check the resolved X and Y columns, then use **Background** to select a reference with matching wavelength channels.
 2. In **Analysis map**, select **Map quantity** to switch between peak-to-peak RC, RC at one energy, peak position or an available electrical signal. The automatic target for fixed-energy RC is the measured channel nearest the midpoint of the energy range. Edit it to use a specific energy. **Plot limits** above the plot groups the X, Y and color bounds. Type a bound and press Enter or leave the field to update that range. Each axis direction button immediately reverses that axis. Choose **RdBu_r** (default) or **RdBu** in the Color group. Turning on **Color → Auto** updates the color scale immediately.
 3. In **Reference spectra**, type an X or Y coordinate and press Enter or leave the field. The preview selects the nearest measured value on that axis, then the closest available value on the other axis. Both fields show the selected scan point. Use Repeat for duplicate measurements. The RC plot marks the selected measurement. Selecting a matching background opens this preview automatically. New scans use the measured background at scale 1. Under **Background → Normalization**, turn on **Auto Background Scale** to estimate one multiplier for the entire scan. **Auto-select scale windows** selects stable intervals of the calibration spectrum/background ratio from the current file and displays their energy bounds. Review them for broad features. Turn off automatic window selection to edit the intervals under **Advanced reference settings**. Reopening a scan restores its saved settings.
-4. In **Spectral cut**, choose the direction and fixed coordinate. To follow X, hold Y constant. To follow doping, hold E-field constant and choose the gate formula. The cut includes measured points within the coordinate tolerance. Previous and Next step through available cuts.
+4. In **Spectral cut**, choose the direction and fixed coordinate. To follow X, hold Y constant. To follow doping, hold E-field constant and choose the gate formula. The cut includes measured points within the coordinate tolerance. **Fixed value** starts at the measured value nearest to 0. Type any number and press Enter to go to the nearest measured value, or use the arrows, the Up and Down keys or the mouse wheel to go to the next one. For doping and E-field, values with few points are skipped. The title states the sample, point, fixed value, ratio, detector and background, and the temperature and field when they are recorded. Files are named by the fixed value, for example `slice_y_-2.png`.
 
 **Gate coordinates** assigns TG and BG from the selected column names. If both names are ambiguous, enabling a gate transform reveals **Top gate (TG)**. Select one paired definition under **Doping (D) and E-field (E)**: either D = TG + r × BG and E = TG − r × BG, or D = r × TG + BG and E = r × TG − BG. Both equations use the same lever-arm ratio r. The same choice applies to maps and spectral cuts.
 
 Inside the per-scan folder, filenames use the analysis quantity, and its energy setting, for example `rc_at_1.65eV.csv` or `rc_p2p_1.6-1.7eV.png`. Map titles show the same setting. Peak-position exports also identify the peak, dip or automatic feature selection. Identical CSV, PNG and JSON exports reuse the existing files. Changed results add a suffix such as `_002`. The matching JSON records the full source path.
 
-In Reflection mode, **Gate coordinates → Save BG–TG and D–E maps** is on by default, so one save writes both maps. The BG–TG map keeps its usual filename and the doping–electric-field map adds `_D-E`, for example `rc_at_1.65eV_D-E.png`. The ratio r comes from the acquisition record, and a typed value takes precedence. Without a record, type r first, or only the BG–TG map is saved. Turn the option off to save only the displayed map.
+In Reflection mode, **Gate coordinates → Save BG–TG and D–E maps** is on by default, so one save writes both maps. The BG–TG map keeps its usual filename and the doping–electric-field map adds `_D-E`, for example `rc_at_1.65eV_D-E.png`. The ratio r comes from the acquisition record of the scan. Without one, it comes from the doping and E-field columns, another scan of the same sample or a doping or E-field sweep, and the field's tooltip names the source. A typed value takes precedence. If nothing states the ratio, the field stays empty. Type r first, or only the BG–TG map is saved. Turn the option off to save only the displayed map.
 
 ## Reflection backgrounds
 

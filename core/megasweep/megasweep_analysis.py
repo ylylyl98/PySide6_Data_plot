@@ -32,6 +32,7 @@ from scipy import optimize
 from scipy.signal import find_peaks, savgol_filter, medfilt2d
 
 from core.megasweep import display_axis_name
+from core.megasweep.axis_names import classify_axis_role, guess_sweep_axis_columns, normalize_axis_name
 from core.spectral_header import parse_spectral_column_name
 
 
@@ -282,11 +283,6 @@ def spectral_axes_match(left, right, atol=1e-3):
     return False
 
 
-def normalize_axis_name(name):
-    """Normalize a column name for axis-role matching."""
-    return ''.join(ch for ch in str(name).lower() if ch.isalnum())
-
-
 def find_ibias_column(columns) -> str | None:
     """Return the most likely measured bias-current column, if present."""
     preferred_names = {
@@ -332,91 +328,6 @@ def find_vbias_column(columns) -> str | None:
         ):
             candidates.append((10, index, column))
     return str(min(candidates)[2]) if candidates else None
-
-
-def classify_axis_role(name):
-    """
-    Classify a column name as a likely sweep-axis role.
-
-    Returns one of: 'tg', 'bg', 'doping', 'efield', 'vbias', or 'unknown'.
-    """
-    text = normalize_axis_name(name)
-    role_tokens = [
-        ('doping', ('dopingset', 'doping', 'carrierdensity', 'carrier', 'density')),
-        ('efield', ('efieldset', 'efield', 'electricfield', 'fieldset', 'field')),
-        ('vbias', ('vbiasset', 'vbias', 'biasset', 'bias')),
-        # axis_a_set / axis_b_set describe sweep order, not physical gate roles.
-        ('tg', ('vtg', 'topgate', 'topg', 'gatea', 'tg')),
-        ('bg', ('vbg', 'backgate', 'bottomgate', 'bottomg', 'gateb', 'bg')),
-    ]
-    matches = []
-    for role, tokens in role_tokens:
-        for priority, token in enumerate(tokens):
-            if token in text:
-                matches.append((len(token), -priority, role))
-                break
-    if not matches:
-        return 'unknown'
-    matches.sort(reverse=True)
-    return matches[0][2]
-
-
-def guess_sweep_axis_columns(columns):
-    """
-    Return the most likely (x, y) sweep columns.
-
-    Explicit acquisition markers take precedence: axis_a_set is X and
-    axis_b_set is Y. Physical-role matching is only a fallback for older files
-    that do not carry those markers.
-    """
-    candidates = list(columns)
-    if not candidates:
-        return "", ""
-
-    def first_with_token(token, exclude=""):
-        for column in candidates:
-            if column != exclude and token in normalize_axis_name(column):
-                return column
-        return ""
-
-    x_marked = first_with_token("axisaset")
-    y_marked = first_with_token("axisbset", exclude=x_marked)
-    if x_marked and y_marked:
-        marked_roles = {
-            classify_axis_role(x_marked),
-            classify_axis_role(y_marked),
-        }
-        # Preserve the application's established raw-gate orientation.
-        if marked_roles == {'bg', 'tg'}:
-            bg_column = x_marked if classify_axis_role(x_marked) == 'bg' else y_marked
-            tg_column = x_marked if classify_axis_role(x_marked) == 'tg' else y_marked
-            return bg_column, tg_column
-        # Likewise Doping is always X, whichever axis the acquisition swept
-        # first (e.g. Vbias_axis_a_set with Doping_axis_b_set).
-        if marked_roles in ({'doping', 'vbias'}, {'doping', 'efield'}):
-            if classify_axis_role(x_marked) != 'doping':
-                return y_marked, x_marked
-        return x_marked, y_marked
-
-    def first_with_role(role, exclude=""):
-        for column in candidates:
-            if column != exclude and classify_axis_role(column) == role:
-                return column
-        return ""
-
-    for x_role, y_role in (
-        ("doping", "efield"),
-        ("doping", "vbias"),
-        ("bg", "tg"),
-    ):
-        x_guess = first_with_role(x_role)
-        y_guess = first_with_role(y_role, exclude=x_guess)
-        if x_guess and y_guess:
-            return x_guess, y_guess
-
-    x_guess = candidates[0]
-    y_guess = next((column for column in candidates if column != x_guess), "")
-    return x_guess, y_guess
 
 
 def validate_axis_selection(x_name, y_name):

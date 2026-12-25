@@ -14,6 +14,8 @@ Item {
     readonly property real lower: descriptor.min === undefined ? -Number.MAX_VALUE : descriptor.min
     readonly property real upper: descriptor.max === undefined ? Number.MAX_VALUE : descriptor.max
     readonly property real minimumReadableWidth: Math.max(92, Math.ceil(metrics.averageCharacterWidth * 9 + 32))
+    // The only values this field can take, in any order. A typed number is matched by the bridge.
+    readonly property var choices: descriptor.choices || []
     property bool invalid: false
     property bool dirty: false
     property bool committing: false
@@ -55,6 +57,16 @@ Item {
         if (descriptor.readOnly) return
         let draft = dirty ? parsedDraft() : numericValue
         if (draft === undefined) { invalid = true; return }
+        if (choices.length) {
+            // To the neighbouring value, and no further than the last one.
+            let ahead = choices.filter(value => (value - draft) * direction > 1e-9 * Math.max(1e-3, Math.abs(draft)))
+            dirty = invalid = false
+            committing = true
+            if (ahead.length) bridge.setParameter(descriptor.key, direction > 0 ? Math.min(...ahead) : Math.max(...ahead))
+            committing = false
+            refreshText()
+            return
+        }
         let number = Math.max(lower, Math.min(upper, draft + direction * step))
         if (!isFinite(number) || (NumericFormat.policy(descriptor).integer && number !== Math.trunc(number))) {
             invalid = true
@@ -72,6 +84,15 @@ Item {
     onDescriptorChanged: refreshText()
     Component.onCompleted: refreshText()
 
+    WheelHandler {
+        enabled: editor.choices.length > 0
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        property real turned: 0
+        onWheel: event => {
+            turned += event.angleDelta.y
+            for (; Math.abs(turned) >= 120; turned -= 120 * Math.sign(turned)) editor.nudge(Math.sign(turned))
+        }
+    }
     Rectangle {
         anchors.fill: parent
         radius: 4
@@ -109,7 +130,7 @@ Item {
         Keys.onEscapePressed: editor.resetDraft()
         Basic.ToolTip.visible: hovered && !activeFocus
         Basic.ToolTip.text: editor.invalid ? "Enter a number between " + editor.lower + " and " + editor.upper
-                                         : NumericFormat.exact(editor.numericValue) + (editor.descriptor.description ? "\n" + editor.descriptor.description : "")
+                                         : (editor.descriptor.valueText ?? NumericFormat.exact(editor.numericValue)) + (editor.descriptor.description ? "\n" + editor.descriptor.description : "")
     }
     Column {
         id: steps

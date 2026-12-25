@@ -167,6 +167,7 @@ MegasweepWorkspace { bridge: win.bridge; colors: win.colors; Layout.fillWidth: t
         button = find(name)
         box = button.mapRectToScene(button.boundingRect())
         assert sidebar_box.contains(box) and box.top() >= tabs_bottom, name
+    QTest.qWait(80)  # The mode adds a button, which moves this one.
     click("megasweep_reflection_preview")
     assert ("reflection-preview", None) in bridge.actions
     assert find("megasweep_preview_notice").isVisible()

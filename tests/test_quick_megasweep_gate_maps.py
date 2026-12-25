@@ -335,10 +335,11 @@ def more(temp):
             save_session(temp / name / "sessions", str(table), mode, dict(old, **values), [])
         return before
 
-    # A doping cut chosen with the earlier default ratio keeps its points. An untouched map follows the record.
+    # Earlier sessions stored the default ratio 1. The record of the scan takes its place, and the cut stays measured.
     cut = float(TG[0] + BG[2])
     bridge = opened("cut", "PL", earlier("cut", "PL", view="slice", cut_type="doping", cut_value=cut, cut_coordinates="transformed"))
-    assert bridge._current() and bridge.snapshot["values"]["ratio"] == 1.0, bridge.snapshot["error"]
+    assert bridge._current() and bridge.snapshot["values"]["ratio"] == RATIO, bridge.snapshot["error"]
+    assert len(bridge._result["data"]["axis_values"]) > 1
     change(bridge, "view", "intensity")
     assert bridge.snapshot["values"]["ratio"] == RATIO
     # After a reopened figure the choices for the next scan are kept again.

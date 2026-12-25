@@ -164,7 +164,9 @@ def _filename_preview(root, workflow, records):
             background = is_background_name(path.name)
             kind = "background" if background else path.suffix[1:].upper()
         elif workflow == "megasweep":
-            kind, background = "CSV", False
+            from core.megasweep.scan_table import is_no_scan, planned_size
+            # Until its rows are checked, only a name that announces a map is shown as one.
+            kind, background = "Optical" if planned_size(path.name) and not is_no_scan(source) else "Other", False
         else:
             kind = classify_pl_source(source)
             background = kind == "REF"
@@ -340,7 +342,7 @@ def _compare_catalog_rows(root,files,options,cancellation=None):
 
 def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellation=None,force=False,_uncached=False,
                  publish_cached=None,publish_inventory=None,compare_options=None,parallel_inspection=True,
-                 preview_history=True,defer_write=None):
+                 preview_history=True,defer_write=None,rows=None):
     from core.load_cancellation import load_scope
     root=Path(folder).resolve()
     with load_scope(cancellation):
@@ -351,7 +353,9 @@ def scan_catalog(folder,workflow,*,include_all=False,cache_path=None,cancellatio
             return _compare_catalog_rows(root,base["files"],compare_options,cancellation)
         if workflow=="megasweep":
             from core.megasweep_catalog import scan
-            return scan(root, cancellation, recursive=include_all)
+            return scan(root, cancellation, recursive=include_all, rows=rows,
+                        cache_path=Path(cache_path).with_suffix(".tables.json") if cache_path is not None else None,
+                        publish=publish_inventory)
         if workflow=="pl" and not _uncached and cache_path is not None:
             from core.source_catalog_cache import SourceCatalogCache
             cache=SourceCatalogCache(str(root),workflow+"-"+str(int(include_all)),cache_root=Path(cache_path).parent/"inventory")
@@ -455,7 +459,7 @@ class SourceCatalogBridge(QObject):
         self._workflow,self._folder,self._query="pl","",""
         self._type=str(settings.value("quick/catalog/plType","PL"))
         self._megasweep_type="All"
-        self._megasweep_mode="PL";self._megasweep_scope="folder";self._megasweep_experiment=""
+        self._megasweep_mode="PL";self._megasweep_scope="experiment";self._megasweep_experiment=""
         self._compare_options=None;self._compare_status="all"
         self._status_filter=str(settings.value("pl/source_filter","all"))
         self._saved_only=self._include_all=self._include_backgrounds=False
@@ -564,8 +568,8 @@ class SourceCatalogBridge(QObject):
         mode=str(mode)
         if mode not in {"PL","Reflection","Transport"}:raise ValueError("Unknown Megasweep mode")
         folder=str(Path(folder).resolve()); experiment=str(Path(experiment_root or folder).resolve())
-        scope=str(self.settings.value("quick/catalog/megasweepScope/"+mode,"folder"))
-        if scope not in {"folder","subfolders","experiment"}:scope="folder"
+        scope=str(self.settings.value("quick/catalog/megasweepScope/"+mode,"experiment"))
+        if scope not in {"folder","subfolders","experiment"}:scope="experiment"
         changed=(self._workflow!="megasweep" or folder!=self._folder or experiment!=self._megasweep_experiment
                  or mode!=self._megasweep_mode or scope!=self._megasweep_scope)
         self._megasweep_mode,self._megasweep_experiment,self._megasweep_scope=mode,experiment,scope
@@ -698,7 +702,7 @@ class SourceCatalogBridge(QObject):
             # typical detector folders. Avoid even the pool's extra stat pass.
             csv_bytes = sum(size for name, size, _ in inventory if name.lower().endswith(".csv"))
             return inventory, dict(parallel_inspection=csv_bytes >= 128 * 1024**2)
-        return inventory, {}
+        return inventory, dict(rows=inventory) if workflow == "megasweep" else {}
 
     def _display_cache(self,folder,workflow,include_all,cache_path):
         from core.source_catalog_cache import SourceCatalogCache
@@ -741,7 +745,7 @@ class SourceCatalogBridge(QObject):
         from PySide6.QtCore import QSettings,QStandardPaths
         base=Path(self.settings.fileName()).parent if self.settings.format()==QSettings.IniFormat else Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation))
         cache_base=base/"quick-source-catalog"
-        if workflow=="megasweep":cache_base=cache_base/("megasweep-"+sha256(repr(active).encode()).hexdigest())
+        if workflow=="megasweep":cache_base=cache_base/("megasweep-v2-"+sha256(repr(active).encode()).hexdigest())
         cache=cache_base/(sha256(folder.casefold().encode()).hexdigest()+".json")
         self._preserve_catalog=validated
         self._quiet=bool(quiet and not force and validated and same_scope and workflow in {"drr","pl"})
@@ -852,6 +856,9 @@ class SourceCatalogBridge(QObject):
         if result is not None:self._catalog=result;self._catalog_validated=True;self._watch_signature=inventory
         if result is not None:self._sync_watches()
         self._status=error or f"{len(self._catalog['files'])} files · {len(self._catalog['groups'])} {'measurement' if self._workflow=='cmp' else 'acquisition'} groups"
+        if self._workflow=="megasweep" and not error:
+            shown=sum(self._megasweep_type in ("All",row["kind"]) for row in self._catalog["files"])
+            self._status=f"{shown} of {len(self._catalog['files'])} files"
         self._refresh_models()
         if self._dialog_open:self.statusMessage.emit(self._status)
         self.operationCompleted.emit("catalog",elapsed)
@@ -865,6 +872,10 @@ class SourceCatalogBridge(QObject):
         # Watch only the active experiment and discovered source directories.
         root=Path(self._active_scan_scope()[1])
         paths={str(root),*self._catalog.get("watch_dirs",())}
+        if self._workflow=="megasweep" and len(paths)>65:
+            # Adding hundreds of network folders would block the window. The newest
+            # scans are watched, and every opening of the picker checks all folders.
+            paths=set(list(dict.fromkeys([str(root),*(dirname(row["id"]) for row in self._catalog["files"])]))[:65])
         if self._workflow!="megasweep":
             paths.update(str(path) for path in (root/"Initial Data",root/"Initial Data"/"REF",root/"Processed Data",root/"Processed Data"/self._workflow.upper()))
         # QFileSystemWatcher drops removed directories. Only stat new watch

@@ -8,8 +8,10 @@ DEFAULT_EXPORT_DPI = 96
 
 def display_axis_name(name):
     """Format an axis label without loading the analysis and plotting backends."""
+    # The lever-arm ratio in a doping or E-field label can be an inverse such as 1/1.25.
+    name = re.sub(r'\d+\.\d{4,}(?=·)', lambda match: f'{float(match[0]):.4g}', str(name))
     return re.sub(r'(?<=\S)(?:_axis_[ab])?_set(?=\s*(?:\([^()]+\))?\s*$)',
-                  '', str(name), flags=re.IGNORECASE)
+                  '', name, flags=re.IGNORECASE)
 
 
 def has_legacy_scale_windows(windows):

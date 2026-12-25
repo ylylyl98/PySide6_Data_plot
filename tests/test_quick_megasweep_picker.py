@@ -88,6 +88,8 @@ def child(tmp):
         bridge.setSourcePath(str(experiment)); child.selectFiles([str(a/'pl.csv')]); wait_child()
         open_picker(); assert is_path(catalog.snapshot['folder'], a), catalog.snapshot
         assert catalog.snapshot['selected']==[str((a/'pl.csv').resolve())]
+        assert catalog.snapshot['megasweepScope']=='experiment' and str((nested/'nested.csv').resolve()) in paths()
+        catalog.setParameter('megasweepScope','folder'); wait(lambda: not catalog.snapshot['busy'], 'folder scope')
         assert str((a/'pl.csv').resolve()) in paths() and str((nested/'nested.csv').resolve()) not in paths()
         scope=find('megasweep_picker_scope'); click('megasweep_picker_scope'); QTest.keyClick(window,Qt.Key_Down); QTest.keyClick(window,Qt.Key_Return); app.processEvents()
         wait(lambda: not catalog.snapshot['busy'], 'subfolder scope')
@@ -112,7 +114,7 @@ def child(tmp):
         child.setParameter('mode','Reflection'); child.selectFiles([str(b/'reflection.csv')]); wait_child()
         child.openFiles('background',[str(background_dir/'reference.csv')]); wait_child()
         assert is_path(child.snapshot['backgroundFolder'],background_dir)
-        open_picker(); assert is_path(catalog.snapshot['folder'],b); assert catalog.snapshot['megasweepScope']=='folder'
+        open_picker(); assert is_path(catalog.snapshot['folder'],b); assert catalog.snapshot['megasweepScope']=='experiment'
         click('source_catalog_browse'); chooser=find('app_file_dialog'); wait(lambda: chooser.property('visible'),'external file dialog')
         QMetaObject.invokeMethod(chooser,'reject'); app.processEvents(); assert find('quick_source_catalog').property('visible')
         bridge.acceptFiles('megasweep','catalog',[QUrl.fromLocalFile(str(external/'outside.csv'))]); app.processEvents()
@@ -120,7 +122,7 @@ def child(tmp):
         click('source_catalog_load'); wait_child(); assert is_path(child.snapshot['sourceFile'],external/'outside.csv')
         assert is_path(child.snapshot['backgroundFolder'],background_dir)
         child.setParameter('mode','Transport'); child.selectFiles([str(b/'transport.csv')]); wait_child()
-        open_picker(); assert is_path(catalog.snapshot['folder'],b); assert catalog.snapshot['megasweepScope']=='folder'; close_picker()
+        open_picker(); assert is_path(catalog.snapshot['folder'],b); assert catalog.snapshot['megasweepScope']=='experiment'; close_picker()
         child.setParameter('mode','PL'); wait_child(); open_picker()
         assert catalog.snapshot['megasweepScope']=='experiment'
         assert is_path(catalog.snapshot['folder'],b)

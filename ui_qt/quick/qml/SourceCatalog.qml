@@ -264,6 +264,7 @@ Basic.Dialog {
                         Text { Layout.fillWidth: true; text: (fileRow.entry.channel ? fileRow.entry.channel + " · " : "") + fileRow.entry.kind + (fileRow.entry.processedAt ? " · " + fileRow.entry.processedAt.substring(0,16) : ""); color: dialog.colors.muted; font.pixelSize: 11; elide: Text.ElideRight }
                     }
                     Text { Layout.fillWidth: true; visible: dialog.backgroundSelection; text: fileRow.entry.summary || fileRow.entry.source; color: dialog.colors.muted; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: 11 }
+                    Text { objectName: "source_catalog_scan_" + fileRow.entry.name; Layout.fillWidth: true; visible: text.length > 0; text: fileRow.entry.scan || ""; color: dialog.colors.muted; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
                     Text { objectName: "source_catalog_note_" + fileRow.entry.name; Layout.fillWidth: true; visible: text.length > 0; text: fileRow.entry.mismatch || (fileRow.entry.missing ? "Not recorded: " + fileRow.entry.missing : ""); color: fileRow.entry.mismatch ? dialog.colors.error : dialog.colors.muted; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
                 }
             }

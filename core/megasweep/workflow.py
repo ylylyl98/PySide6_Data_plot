@@ -4,6 +4,7 @@ import numpy as np
 from . import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS, has_legacy_scale_windows
 from . import megasweep_analysis as a
 from . import transport_analysis as t
+from .axis_names import axis_decimals, axis_text
 from .spectral_processing import process_spectral_slice
 
 
@@ -108,7 +109,16 @@ def _cut(data,p,spectra):
 
 
 def slice_values(dataset,parameters):
+    """Every measured value of the fixed axis. Kept with the dataset, as each step asks again."""
     p=_params(parameters, dataset)
+    key=tuple(p[k] for k in ('cut_type','ratio','epsilon','min_points','tg_is_y','convention','exact_coordinates','y_column'))
+    known=dataset.get('_slice_values')
+    if known is None or known[0] != key:
+        known=dataset['_slice_values']=(key, _slice_values(dataset,p))
+    return list(known[1])
+
+
+def _slice_values(dataset,p):
     if dataset['mode']=='Transport':
         col=p['cut_type'] if p['cut_type'] in dataset['columns'] else p['y_column']
         return sorted(float(x) for x in dataset['df'][col].dropna().unique())
@@ -116,6 +126,70 @@ def slice_values(dataset,parameters):
         min_points=int(p['min_points']),tg_is_y=bool(p['tg_is_y']),convention=p['convention'],
         axis_space=_cut_axis_space(dataset),x_axis_name=dataset['x_name'],y_axis_name=dataset['y_name'],
         exact_coordinates=bool(p['exact_coordinates']))
+
+
+def uses_ratio(dataset,parameters):
+    """Whether the lever-arm ratio changes this result."""
+    p=_params(parameters, dataset)
+    if dataset['mode']=='Transport' or dataset.get('top_gate_axis') is None: return False
+    return p['cut_type'] in ('doping','efield') if p['view']=='slice' else bool(p['transformed'])
+
+
+def slice_point_counts(dataset,parameters,values):
+    """How many measured points each of these cuts holds."""
+    p=_params(parameters, dataset)
+    first,second,_,_=a._line_cut_coordinates(dataset['x_data'],dataset['y_data'],p['cut_type'],float(p['ratio']),bool(p['tg_is_y']),
+        p['convention'],_cut_axis_space(dataset),dataset['x_name'],dataset['y_name'])
+    fixed=first if p['cut_type'] in ('x','doping') else second
+    fixed=np.sort(np.asarray(fixed,float)[np.isfinite(first)&np.isfinite(second)])
+    exact=p['cut_type'] in ('x','y') or p['exact_coordinates']
+    reach=float(p['epsilon']) if exact else max(float(p['epsilon']),1e-3)
+    values=np.asarray(values,float)
+    return np.searchsorted(fixed,values+reach+1e-9,side='right')-np.searchsorted(fixed,values-reach-1e-9)
+
+
+def slice_choices(dataset,parameters):
+    """The fixed values worth a picture. Lines through the corners of a gate map hold only a few points."""
+    try:
+        values=slice_values(dataset,parameters)
+    except ValueError:
+        return []  # These axes have no such cut.
+    if dataset['mode']=='Transport' or not values: return values
+    counts=slice_point_counts(dataset,parameters,values)
+    return [v for v,n in zip(values,counts) if n >= .2*counts.max()]
+
+
+def _fixed_axis(dataset,p,cut):
+    """Short name and unit of the fixed axis."""
+    names={'tg':'TG','bg':'BG','doping':'D','efield':'E','vbias':'Vbias'}
+    label=str(cut['fixed_axis_label'])
+    role=p['cut_type'] if p['cut_type'] in ('doping','efield') else a.classify_axis_role(label)
+    if role in names: return names[role],'V'
+    import re
+    match=re.fullmatch(r'(.*?)\s*\(([^()]*)\)\s*',label)
+    return (a.display_axis_name(match[1]),match[2].strip()) if match else (a.display_axis_name(label),'')
+
+
+def _slice_labels(dataset,p,cut):
+    """The conditions of a cut in one line, and the name of its files."""
+    from .acquisition import scan_conditions
+    if '_conditions' not in dataset:
+        dataset['_conditions']=scan_conditions(dataset['source_path'])
+    scan=dataset['_conditions']
+    fixed=float(cut['c_value_used'])
+    try: decimals=axis_decimals([*slice_values(dataset,p),fixed])
+    except ValueError: decimals=axis_decimals([fixed])
+    value=axis_text(fixed,decimals)
+    name,unit=_fixed_axis(dataset,p,cut)
+    parts=[scan['sample'],scan['point'],f'{name} = {value} {unit}'.rstrip()]
+    if uses_ratio(dataset,dict(p,view='slice')):
+        definition='' if p['convention']=='TG+rBG' else ' (D = r·TG + BG)'
+        parts.append(f"r = {float(p['ratio']):.4g}{definition}")
+    parts.append(scan['detector'])
+    if dataset['mode']=='Reflection':
+        parts.append({'p':'P','n':'N','bn':'BN'}.get(p['background_role'],'custom')+' background')
+    parts+=[scan['temperature'],scan['field']]
+    return ' · '.join(filter(None,parts)), f"slice_{p['cut_type']}_{value}"
 
 
 def rc_map_labels(parameters):
@@ -126,13 +200,15 @@ def rc_map_labels(parameters):
     view = parameters['view']
     if view == 'rc_energy':
         target = energy('energy_target')
-        return f'RC at {target} eV', f'rc_at_{target}eV'
+        return f"RC at {axis_text(float(parameters['energy_target']), 4)} eV", f'rc_at_{target}eV'
     low, high = energy('energy_min'), energy('energy_max')
+    # The file name states the window exactly. A title needs no more than the spectrometer resolves.
+    window = '–'.join(axis_text(float(parameters[key]), 4) for key in ('energy_min', 'energy_max'))
     if view == 'rc_p2p':
-        return f'RC peak-to-peak ({low}–{high} eV)', f'rc_p2p_{low}-{high}eV'
+        return f'RC peak-to-peak ({window} eV)', f'rc_p2p_{low}-{high}eV'
     feature = str(parameters['rc_feature']).strip().lower()
     description = {'peak': 'peak position', 'dip': 'dip position', 'auto': 'feature position (auto)'}[feature]
-    return f'RC {description}, {low}–{high} eV', f'rc_position_{feature}_{low}-{high}eV'
+    return f'RC {description}, {window} eV', f'rc_position_{feature}_{low}-{high}eV'
 
 
 def _estimate_reference_scale(p, sample, background, energy):
@@ -162,6 +238,10 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
         raw=t.transport_map(dataset,x,y,channel,**kw)
         if view=='slice':
             cut=t.transport_cut(raw,p['cut_type'],p['cut_value'])
+            decimals=axis_decimals([*slice_values(dataset,p),float(p['cut_value'])])
+            unit=str(units.get(p['cut_type'],'')).strip()
+            base['export_label']='slice'
+            base['title']=f"{a.display_axis_name(p['cut_type'])} = {axis_text(p['cut_value'],decimals)} {unit}".rstrip()
             return dict(base,kind='curve',x=cut['coordinates'],values=cut['values'],x_label=label(cut['axis'],axis=True),y_label=signal_label,signal_label=signal_label,data=cut)
         return dict(base,kind='map',x=raw['X2D'],y=raw['Y2D'],z=raw['Z2D'],x_label=label(x,axis=True),y_label=label(y,axis=True),signal_label=signal_label,data=raw)
     spectra=dataset['Intensity']; diagnostics={'background_average':p['background_average']} if mode=='Reflection' else {}
@@ -184,12 +264,15 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
             scale,info=_estimate_reference_scale(p, spectra[frame], bg, dataset['energy'])
             diagnostics.update(background_scale=scale,background_scale_info=info,background_scale_frame=frame)
         diagnostics['background_scale']=float(scale)
-        spectra=a.compute_rc_spectra(spectra,bg,scale)
+        if view!='slice': spectra=a.compute_rc_spectra(spectra,bg,scale)
     _check(cancelled)
     if view=='slice':
         cut=_cut(dataset,p,spectra)
+        # Stepping through cuts needs only the spectra it shows.
+        if mode=='Reflection': cut['spectra']=a.compute_rc_spectra(cut['spectra'],bg,scale)
         if not len(cut['axis_values']): raise ValueError('No measured points match this slice coordinate.')
         cut=process_spectral_slice(cut,p['derivative'],int(p['derivative_window']),is_rc=mode=='Reflection')
+        base['title'],base['export_label']=_slice_labels(dataset,p,cut)
         x,y=np.meshgrid(cut['energy'],cut['axis_values'])
         return dict(base,kind='slice',x=x,y=y,z=cut['spectra'],x_label='Energy (eV)',y_label=a.display_axis_name(cut['axis_label']),signal_label=cut['signal_label'],diagnostics=diagnostics,data=cut)
     lo=float(p['energy_min']); hi=float(p['energy_max']); energy=dataset['energy']
@@ -266,7 +349,8 @@ def _save_result_png(fig, ax, path, dpi):
     fig.set_layout_engine('none')
     fig.set_size_inches(canvas_width, canvas_height, forward=False)
     ax.set_position(rectangle(left, plot_width))
-    ax.set_title(ax.get_title(), fontsize=9, pad=4)
+    title_text = ax.get_title()
+    ax.set_title(title_text, fontsize=9, pad=4)
     for item in fig.axes:
         item.tick_params(axis='both', labelsize=8, pad=2, length=3)
         for axis in (item.xaxis, item.yaxis):
@@ -278,7 +362,15 @@ def _save_result_png(fig, ax, path, dpi):
         colorbar.set_box_aspect(None)
         colorbar.set_aspect('auto')
         colorbar.set_position(rectangle(left + plot_width + 0.05, 0.09))
-    FigureCanvasAgg(fig)
+    canvas = FigureCanvasAgg(fig)
+    # The conditions of a cut can be longer than the plot. They use the whole width, in one line.
+    title = ax.title
+    width = title.get_window_extent(canvas.get_renderer()).width / fig.dpi
+    room = canvas_width - 0.16
+    if width > 2 * (canvas_width - 0.08 - left - plot_width / 2):
+        size = max(5, 9 * min(1, room / width))
+        ax.set_title('')
+        fig.text(0.5, (bottom + plot_height + 4 / 72) / canvas_height, title_text, fontsize=size, ha='center', va='bottom')
     fig.savefig(path, dpi=dpi, bbox_inches=fig.bbox_inches, pad_inches=0)
 
 
@@ -431,7 +523,7 @@ def export_batch(dataset,parameters,background_paths,directory,cancelled=None):
         try:
             if cancelled and cancelled(): raise InterruptedError()
             result=analyze(dataset,q,background_paths,cancelled)
-            result['title']=f"slice_{q['cut_type']}_{value:.9g}"
+            if result['kind']=='curve': result['export_label']=f"slice_{q['cut_type']}_{value:.9g}"
             exported=export_result(result,directory,parameters=q)
         except InterruptedError as exc:
             rows[i]['status']='cancelled'; write_index()

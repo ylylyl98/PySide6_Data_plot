@@ -65,6 +65,8 @@ ColumnLayout {
         objectName: "megasweep_limits_group_" + (info.key || "")
         spacing: 2
         function formatted(value) {
+            if (info.decimals !== undefined)
+                return String(Number(Number(value).toFixed(info.decimals)) + 0)
             const autoColor = info.key === "color_auto" && info.automatic
             const rounded = Number(Number(value).toPrecision(autoColor ? 4 : 6))
             const magnitude = Math.abs(rounded)
@@ -164,7 +166,7 @@ ColumnLayout {
                 LimitValue {
                     id: minimum
                     objectName: "megasweep_limit_min_" + row.info.key
-                    fullValueText: !edited && text === row.formatted(row.info.low) ? String(row.info.low) : text
+                    fullValueText: !edited && text === row.formatted(row.info.low) && row.info.decimals === undefined ? String(row.info.low) : text
                     Accessible.name: row.info.axis + " minimum " + row.info.label
                     onTextEdited: { edited = true; automatic.checked = false }
                     onEditingFinished: row.commit(false)
@@ -178,7 +180,7 @@ ColumnLayout {
                 LimitValue {
                     id: maximum
                     objectName: "megasweep_limit_max_" + row.info.key
-                    fullValueText: !edited && text === row.formatted(row.info.high) ? String(row.info.high) : text
+                    fullValueText: !edited && text === row.formatted(row.info.high) && row.info.decimals === undefined ? String(row.info.high) : text
                     Accessible.name: row.info.axis + " maximum " + row.info.label
                     onTextEdited: { edited = true; automatic.checked = false }
                     onEditingFinished: row.commit(false)

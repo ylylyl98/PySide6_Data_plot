@@ -212,7 +212,7 @@ def resolve_sequence_view(cut_factory, values, ranges=None, color_mode='global',
     xlim, ylim = manual['x'] or (xmin, xmax), manual['y'] or (ymin, ymax)
     clim = (_limits(dict(colors, auto=False), (low, high)) if color_mode == 'manual'
             else _signal_limits(low, high, derivative) if color_mode == 'global' else None)
-    precision = spectral_title_precision(visible_values)
+    precision = spectral_title_precision(visible_values, 4)
     numeric_width = max(len(f'{value:.{precision}g}') for value in visible_values)
     return dict(xlim=xlim, ylim=ylim, clim=clim, color_mode=color_mode,
                 values=visible_values, skipped=skipped, title_precision=precision,

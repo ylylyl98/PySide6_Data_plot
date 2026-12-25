@@ -71,7 +71,11 @@ class MegasweepPlotMixin:
                 low, high = self._map_color_limits()
                 image = draw_map(ax, result, cmap=values['cmap'], vmin=low, vmax=high)
                 fig.colorbar(image, ax=ax, label=result.get('signal_label', ''))
-            ax.set(xlabel=result.get('x_label', ''), ylabel=result.get('y_label', ''), title=result.get('title', ''))
+            ax.set(xlabel=result.get('x_label', ''), ylabel=result.get('y_label', ''))
+            title = result.get('title', '')
+            # The conditions of a cut stay on one line, also in a narrow window.
+            room = fig.get_figwidth() * 72 / max(1, .55 * len(title))
+            ax.set_title(title, fontsize=max(6, min(11, room)) if result.get('kind') == 'slice' else None)
             if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
             if not values['y_auto']: ax.set_ylim(values['ymin'], values['ymax'])
             ax.xaxis.set_inverted(values['x_reverse'])
@@ -125,7 +129,9 @@ class MegasweepPlotMixin:
                     title = f'{metric} · {title}'
                 scan = data['dataset']
                 x_name, y_name = (display_axis_name(scan[f'{axis}_name']) for axis in ('x', 'y'))
-                title += f" · {x_name} = {data['x']:g}, {y_name} = {data['y']:g}"
+                from core.megasweep.axis_names import axis_decimals, axis_text
+                x, y = (axis_text(data[axis], axis_decimals(scan[axis + '_data'])) for axis in ('x', 'y'))
+                title += f" · {x_name} = {x}, {y_name} = {y}"
                 self._mark_rc_measurement(bottom, data)
             fig.suptitle(title)
             self._style_axes(fig)

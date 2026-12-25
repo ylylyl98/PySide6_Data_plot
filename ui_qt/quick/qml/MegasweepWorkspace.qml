@@ -36,8 +36,8 @@ Rectangle {
             ToolbarButton { objectName: "megasweep_return_to_map"; text: "Analysis map"; visible: page.state.mode === "Reflection"; checked: !page.state.reflectionPreviewVisible && page.state.values?.view !== "slice"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: if (!checked) page.bridge.invoke("return-to-map") }
             ToolbarButton { objectName: "megasweep_reflection_preview"; text: "Reference spectra"; visible: page.state.mode === "Reflection"; checked: page.state.reflectionPreviewVisible === true; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: if (!page.state.reflectionPreviewVisible) page.bridge.invoke("reflection-preview") }
             ToolbarButton { objectName: "megasweep_spectral_cut"; text: "Spectral cut"; visible: page.state.mode === "Reflection"; checked: !page.state.reflectionPreviewVisible && page.state.values?.view === "slice"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: if (!checked) page.bridge.invoke("show-spectral-cut") }
-            ToolbarButton { objectName: "megasweep_slice_previous"; text: "‹ Slice"; description: "Previous slice"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: page.bridge.invoke("slice-previous") }
-            ToolbarButton { objectName: "megasweep_slice_next"; text: "Slice ›"; description: "Next slice"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: page.bridge.invoke("slice-next") }
+            ToolbarButton { objectName: "megasweep_slice_previous"; text: "‹ Slice"; description: "Previous slice"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-previous") }
+            ToolbarButton { objectName: "megasweep_slice_next"; text: "Slice ›"; description: "Next slice"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-next") }
             ToolbarButton { objectName: "megasweep_export_batch"; text: "Batch export"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: page.bridge.invoke("export-batch") }
             ToolbarButton { objectName: "megasweep_export_video"; text: "Export video…"; visible: page.state.mode !== "Transport"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: movieDialog.open() }
             ToolbarButton { objectName: "megasweep_cancel"; text: "Cancel"; visible: page.state.busy; onClicked: page.bridge.invoke("cancel") }
@@ -91,7 +91,7 @@ Rectangle {
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
                         Accessible.name: "Sample " + coordinate.axis.toUpperCase() + " " + (referencePicker.point[coordinate.axis + "Name"] || "")
                         Accessible.description: "Enter a coordinate to preview the nearest measured value."
-                        readonly property string measured: NumericFormat.exact(referencePicker.point[coordinate.axis])
+                        readonly property string measured: referencePicker.point[coordinate.axis + "Text"] ?? NumericFormat.exact(referencePicker.point[coordinate.axis])
                         property bool edited: false
                         onMeasuredChanged: if (!edited) text = measured
                         Component.onCompleted: text = measured
