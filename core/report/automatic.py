@@ -20,7 +20,7 @@ import tempfile
 import time
 from uuid import uuid4
 
-from core.measurement_activity import RECENT_DAYS, measured_recently
+from core.measurement_activity import RECENT_DAYS, measured_recently, saved_recently
 from core.sample_folder import sample_root
 
 from .project import _BUSY_DELAYS, Report, encode, read_json, write
@@ -114,7 +114,7 @@ def check(cfg, folder, *, manual=False):
     if not manual:
         if record(cfg, sample.root):
             raise NotCreated("unlinked", f"You unlinked the report of {sample.device}.")
-        if not measured_recently(sample.root):
+        if not measured_recently(sample.root) and not saved_recently(sample.root):
             raise NotCreated("old", f"No confirmed measurement of {sample.device} in {RECENT_DAYS} days.")
     return sample
 

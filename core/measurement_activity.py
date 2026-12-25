@@ -55,3 +55,25 @@ def measured_recently(sample, now=None, *, records=None) -> bool:
                     if r[0].name.lower().endswith(_RECORDS) and r[2] / 1e9 >= now - RECENT_DAYS * _DAY),
                    key=lambda r: r[2], reverse=True)
     return any(is_recent(_finishes(*r), now) for r in fresh)
+
+
+def saved_recently(sample, now=None) -> bool:
+    """Whether Auto Save has saved a scan that its records confirm as finished in the last days.
+
+    The run it belongs to may still measure other scans, or may have been cancelled.
+    """
+    from core import drr_auto_ledger
+    from core.drr_quick_review import review_catalog
+    try:
+        entries = [x for x in drr_auto_ledger.read(sample).values() if x.get("complete")]
+        root, catalog, _ = review_catalog(sample).snapshot if entries else (None, {}, {})
+        for entry in entries:
+            paths = [root / name for name in entry["files"]]
+            captures = [catalog.get(path) for path in paths]
+            if (all(c is not None and c.run and (c.proof is None or c.proof.evidence) for c in captures)
+                    and [[i.st_size, i.st_mtime_ns] for i in (path.stat() for path in paths)] == entry.get("stamps")
+                    and is_recent([max(2 * c.midpoint - c.start for c in captures)], now)):
+                return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass  # Being written, locked or damaged: no evidence now.
+    return False

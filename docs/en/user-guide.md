@@ -575,7 +575,8 @@ automatically**. The choice is kept. When a sample folder (named like YZ900, YZD
 gets its first complete DR/R result, DPTK creates a report in `Reports/<sample>`, links the folder, adds all
 existing results and waits to publish it on the NAS. Automatic and manual saves both count. Parent, temporary,
 backup and network folders and unclear names are left alone. A sample whose acquisition records confirm no
-measurement finished in the last 7 days only shows a **Create report** button. Copying or touching CSV files does not
+measurement finished in the last 7 days only shows a **Create report** button. A single finished scan that Auto Save
+has saved is enough, also while its run goes on or after it was cancelled. Copying or touching CSV files does not
 count, and older data without records waits as well. The status bar says whether the report is published, waits for the NAS, or was not
 created and why. When you choose `Initial Data/REF` in DR/R, DPTK uses the sample folder it belongs to and saves in that
 sample's `Processed Data`, never beside the raw data. Results saved in REF earlier stay as they are.

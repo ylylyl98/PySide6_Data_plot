@@ -388,6 +388,40 @@ class ReplacementTests(Stages):
         self.assertEqual({k: v for k, v in self.results().items() if k in kept}, kept)
 
 
+class ReportTests(Stages):
+    def test_the_first_saved_scan_of_a_running_run_is_enough_for_a_report(self):
+        from core.report import automatic
+        from core.report.library import ReportLibrary
+        library = ReportLibrary(self.root.parent / "settings" / "report-links.json")
+        automatic.set_folders(library, data=[self.root.parent])
+
+        def refused(code):
+            with self.assertRaises(automatic.NotCreated) as caught:
+                automatic.create(library, str(self.root))
+            self.assertEqual(caught.exception.code, code)
+        self.measure([(LINE(0), 7), (LINE(2), 7)])
+        self.show(1, partial=3)
+        refused("old")  # Finished, but not saved yet.
+        self.drain()
+        with patch("core.measurement_activity.time.time", lambda: time() + 8 * 86400):
+            refused("old")
+        _, info, _ = automatic.create(library, str(self.root))
+        self.assertEqual((info["device"], len(library.reports())), ("YZ900", 1))
+        refused("linked")
+        self.show(2, status="completed")
+        self.drain()
+        refused("linked")
+        automatic.unlink(library, str(self.root))
+        refused("unlinked")
+
+    def test_an_unfinished_scan_is_not_enough(self):
+        from core.measurement_activity import saved_recently
+        self.measure([(LINE(0), 7), (LINE(2), 7)])
+        self.show(0, partial=5, status="cancelled", stopped=True)
+        self.drain()
+        self.assertFalse(saved_recently(self.root))
+
+
 class OtherPageTests(process.AutoSaveTests):
     """Only what is new here, with the window of the other tests."""
 
