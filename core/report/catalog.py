@@ -16,7 +16,7 @@ from PIL import Image
 from core.pptx_figure_edit import figure_params
 from core.pptx_figure_index import FigureIndex
 from core.provenance import sha256_file
-from . import acquisition
+from . import acquisition, fixed_gate
 from .average_key import average_fields
 
 
@@ -212,7 +212,8 @@ def _entry(root, record, payload, dat_digest, png_digest):
                 metadata=record.metadata_path.relative_to(root).as_posix(),
                 png_sha256=png_digest, dat_sha256=dat_digest,
                 workflow=record.workflow.upper(), product=product, title=str(title),
-                source=source, _acquisition=acquisition.shared([_source_name(item) for item in sources]), date=day, date_source=basis, editable=editable,
+                source=source, _acquisition=acquisition.shared([_source_name(item) for item in sources]),
+                _gate_sources=fixed_gate.places(root, sources), date=day, date_source=basis, editable=editable,
                 view_group=_view_group(record, payload, figure, conditions),
                 **conditions, **average_fields(root, record, payload, sources, conditions, product))
     if record.workflow == "drr":

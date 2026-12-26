@@ -12,7 +12,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from core.measurement_activity import is_recent, measured_recently
-from core.report import acquisition, automatic, nas, watch as watcher
+from core.report import acquisition, automatic, fixed_gate, nas, watch as watcher
 from core.report.__main__ import main
 from core.report.automatic import NotCreated, create, sample_key
 from core.report.library import ReportLibrary
@@ -578,6 +578,49 @@ class AutomaticReportTests(unittest.TestCase):
         from core.report.public import public_report
         model = public_report(Report(report.folder, "YZ301"))
         self.assertFalse("map_placeholder" in model or any(names & f.keys() for f in model["figures"]))
+
+    def raw(self, root, stem, rows, header="Vbg_set,Vbg_meas,Vtg_set,Vtg_meas,Ibg,759.9,760.1"):
+        path = root / "Initial Data" / "REF" / f"{stem}.csv"
+        path.write_text("\n".join([header, *(",".join(map(str, row)) for row in rows)]) + "\n", encoding="utf-8")
+        return path
+
+    def test_the_gate_that_stays_fixed_is_published_once_the_website_accepts_it(self):
+        root = self.sample()
+        self.six(root)
+        names = [PIXIS.format("YZ900", scan) for scan in SCANS]
+        tg = self.raw(root, names[0], [(1.5, 1.49 + i / 100, i, i, 1e-9, 10, 11) for i in range(3)])
+        self.raw(root, names[1], [(i, i, -.0, .01 * i, 1e-9, 10, 11) for i in range(3)])
+        self.raw(root, names[2], [(i, i, i, i, 1e-9, 10, 11) for i in range(3)])
+        create(self.library, root)
+        self.publish()
+        before = self.index()
+        fixed = lambda index: {(f["detector"], f["scan"]): {k: f[k] for k in f if k.startswith("fixed_")}
+                               for f in index["figures"] if any(k.startswith("fixed_") for k in f)}
+        self.assertEqual(fixed(before), {})
+        expected = {("PIXIS", "TG"): dict(fixed_bg_v=1.5), ("PIXIS", "BG"): dict(fixed_tg_v=0.)}
+        with patch.object(acquisition, "WEBSITE_READY", True):
+            for _ in range(2):  # The second time the original CSV is gone.
+                self.publish()
+                after = self.index()
+                self.assertEqual(fixed(after), expected)
+                tg.unlink(missing_ok=True)
+        self.assertGreater(after["revision"], before["revision"])
+        self.assertEqual([(f["id"], f["versions"]) for f in after["figures"]], [(f["id"], f["versions"]) for f in before["figures"]])
+
+    def test_a_fixed_gate_needs_set_voltages_that_agree(self):
+        root = self.sample()
+        scan = [(1.5, 1.5, i, i, 0, 1, 1) for i in range(3)]
+        source = lambda path, **more: dict(role="measurement", name=path.relative_to(root).as_posix(), **more)
+        a, b = self.raw(root, "a", scan), self.raw(root, "b", scan)
+        self.assertEqual(fixed_gate.read(root, fixed_gate.places(root, [source(a), source(b, size_bytes=b.stat().st_size)])), dict(fixed_bg_v=1.5))
+        other = self.raw(root, "c", [(2, *row[1:]) for row in scan])
+        measured = self.raw(root, "d", scan, "Vbg_meas,Vbg,Vtg_meas,Vtg,Ibg,759.9,760.1")
+        still = self.raw(root, "e", scan[:1] * 3)
+        broken = self.raw(root, "f", [*scan, (1.5,)])
+        for sources in ([source(a), source(other)], [source(measured)], [source(still)], [source(broken)],
+                        [source(a, size_bytes=1)], [dict(role="measurement", name="Initial Data/REF/TGonly.csv")],
+                        [dict(role="measurement", name="../a.csv")], []):
+            self.assertEqual(fixed_gate.read(root, fixed_gate.places(root, sources)), {}, sources)
 
     def test_names_state_only_what_all_sources_agree_on(self):
         name = PIXIS.format("YZ900", "TGonly") + ".csv"

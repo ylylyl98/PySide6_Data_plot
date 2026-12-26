@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .render import render_html
 from . import unified
+from . import acquisition, fixed_gate
 from .acquisition import label
 
 
@@ -398,6 +399,9 @@ class Report:
                     and (not f["device"] or f["device"].casefold() == expected)]
         for entry in eligible:
             # Only automatic reports publish these fields. Others stay exactly as they were.
+            sources = entry.pop("_gate_sources", None)
+            if sources and self.data.get("automatic") and acquisition.WEBSITE_READY:
+                entry["_acquisition"] = {**(entry.get("_acquisition") or {}), **fixed_gate.read(root, sources)}
             if (fields := entry.pop("_acquisition", None)) and self.data.get("automatic"):
                 entry["acquisition"] = fields
             if (fields := entry.pop("_gate_map", None)) and self.data.get("automatic"):
@@ -476,7 +480,10 @@ class Report:
                 if entry.get(name):
                     row = figures[entry["id"]]
                     if row["png_sha256"] == entry["png_sha256"] and row["dat_sha256"] == entry["dat_sha256"]:
-                        row[name] = entry[name]
+                        # A fixed gate stays known after its original CSV was moved away.
+                        known = {k: v for k, v in (row.get(name) or {}).items() if k in fixed_gate.FIELDS} \
+                            if name == "acquisition" and not any(k in entry[name] for k in fixed_gate.FIELDS) else {}
+                        row[name] = {**known, **entry[name]} if known else entry[name]
         if backgrounds.enabled(self):
             backgrounds.assign(figures, eligible, accepted)
         if previews:

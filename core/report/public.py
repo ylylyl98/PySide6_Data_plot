@@ -114,7 +114,7 @@ def _projection(report, published=(), withheld=()) -> dict:
         if item.get("drr_background") in ("BN", "N", "P", "P+N", "First", "Last", "Fitted"):
             figure["drr_background"] = item["drr_background"]
         # Present only in automatic reports. An unknown value has no key.
-        figure.update({k: v for k, v in (row.get("acquisition") or {}).items() if k in acquisition.FIELDS})
+        figure.update({k: v for k, v in (row.get("acquisition") or {}).items() if k in acquisition.published()})
         figure.update({k: v for k, v in (row.get("gate_map") or {}).items() if k in gate_maps.FIELDS})
         if "gate" in item:
             figure["gate"] = item["gate"]
