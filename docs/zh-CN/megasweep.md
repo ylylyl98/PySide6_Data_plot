@@ -147,3 +147,14 @@ FFmpeg 由 `imageio-ffmpeg` 提供，已纳入应用打包配置。视频窗口�
 
 集成检查使用合成数据和临时配置，覆盖三个模式及导出，并在 `build/megasweep/`
 生成截图和报告，不操作实验源文件。
+
+`check_megasweep_scan.py` 用真实扫描离屏走一遍页面：标峰、点标线填范围、两种坐标的图、切片、
+**Export all slices** 和视频，或 PL 强度和峰能。
+
+```powershell
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "扫描.csv" --background "背景.csv" --role n --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "扫描.csv" --mode PL --range 1.62 1.66 --output D:\check
+```
+
+每次运行在 `--output` 下新建一个文件夹，存放截图、导出文件和 `report.json`（每步的耗时和报错）。
+这个路径要短。源扫描和正式结果目录只读不写。

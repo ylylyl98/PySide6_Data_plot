@@ -21,7 +21,7 @@ def in_lines(title, count):
         return title
     if len(parts) < 2:
         width = -(-len(title) // count)
-        while len(lines := textwrap.wrap(title, width)) > count: width += 1
+        while len(lines := textwrap.wrap(title, width, break_on_hyphens=False)) > count: width += 1
         return '\n'.join(lines)
     choices = [(' · '.join(parts[:i]), ' · '.join(parts[i:])) for i in range(1, len(parts))]
     first, rest = min(choices, key=lambda c: max(len(c[0]) * (count - 1), len(c[1])))

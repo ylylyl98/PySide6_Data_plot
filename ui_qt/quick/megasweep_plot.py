@@ -227,6 +227,7 @@ class MegasweepPlotMixin:
         if figure._suptitle: self._fit_title(figure, self._title)
         if self._pair_axes:
             for ax, place in zip(self._pair_axes, _pair_places(figure)): ax.set_subplotspec(place)
+            self._fit_pair_titles()
         if self._cut_map is None: return
         places, cut_places = _cut_places(figure, len(self._cut_map.axes) > 1)
         for ax, place in zip((*self._cut_map.axes, figure.axes[0], *self._cut_curves), (*places, *cut_places)):
@@ -244,6 +245,12 @@ class MegasweepPlotMixin:
         self._title = title
         if title: fit_title(fig._suptitle or fig.suptitle(''), title, .98 * fig.bbox.width, size=11, smallest=8, lines=3)
 
+    def _fit_pair_titles(self):
+        """Each map has half of the page for its name and its color scale."""
+        from core.megasweep.figure_text import fit_title
+        for ax, part in zip(self._pair_axes, maps_of(self._result)):
+            fit_title(ax.title, part['quantity'], .38 * ax.figure.bbox.width, size=11, smallest=8, lines=3)
+
     def _draw_second(self, fig, ax, place):
         """The other quantity beside the map. Both share their axes, so zoom and limits are the same."""
         values, second = self._state['values'], self._result['second']
@@ -252,10 +259,9 @@ class MegasweepPlotMixin:
         image = draw_map(other, second, cmap=values['second_cmap'], vmin=low, vmax=high)
         fig.colorbar(image, ax=other, label=second.get('signal_label', ''))
         other.set(xlabel=second.get('x_label', ''), ylabel=second.get('y_label', ''))
-        other.set_title(second['quantity'], fontsize=11)
-        ax.set_title(self._result['quantity'], fontsize=11)
-        self._fit_title(fig, self._result['conditions'])
         self._pair_axes = ax, other
+        self._fit_pair_titles()
+        self._fit_title(fig, self._result['conditions'])
         self._pointer = _LinkedPointer(self._canvas, (ax, other))
 
     def _draw_curves(self, fig, ax, places):

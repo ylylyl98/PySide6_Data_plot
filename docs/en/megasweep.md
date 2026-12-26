@@ -180,3 +180,14 @@ other Quick workspaces. No standalone Widgets window is created.
 The integration check generates synthetic files and isolated settings, exercises
 three modes and exports, and writes screenshots/reporting beneath `build/megasweep/`.
 It does not operate on experimental source files.
+
+`check_megasweep_scan.py` walks through the page with a real scan, without a window: peak marks, ranges, maps in both
+coordinates, slices, **Export all slices** and the video, or the PL intensity and peak energy.
+
+```powershell
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "SCAN.csv" --background "REFERENCE.csv" --role n --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "SCAN.csv" --mode PL --range 1.62 1.66 --output D:\check
+```
+
+Each run makes a new folder in `--output` with the pictures, the exports and `report.json`, which holds the time and the
+errors of each step. Keep that path short. The scan and the usual results folder are only read.
