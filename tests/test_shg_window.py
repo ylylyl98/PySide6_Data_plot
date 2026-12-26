@@ -60,6 +60,20 @@ class WindowTest(unittest.TestCase):
             self.assertFalse(found.window.found)
             self.assertIn("not the one that changes with the angle", found.problem)
 
+    def test_a_peak_that_turns_itself_counts_beside_a_background_that_turns_more(self):
+        broad = 400 * np.exp(-((WAVES - 443.) / 3.) ** 2 / 2) / (1 + np.exp((WAVES - 450.) / .8))
+        for own, found in ((.4, True), (0., False)):
+            data = sweep(height=0., noise=2., spikes=0, factor=1)
+            turn = np.cos(np.deg2rad(4 * (ANGLES - 20)))
+            data.spectra[:] += np.outer(300 * (1 + own * turn), line(450.9, 1., 1.2)(WAVES)) + np.outer(.36 + .35 * turn, broad)
+            result = analyze(data, 450.)
+            self.assertEqual((result.window.found, result.fit is not None), (found, found), result.problem)
+            if found:
+                self.assertAlmostEqual(result.fit.x_center_deg, 20, delta=.5)
+                self.assertIn("changes with the angle as well", result.window.message)
+            else:
+                self.assertIn("not the one that changes with the angle", result.problem)
+
     def test_a_background_that_turns_too_enters_the_error(self):
         step = 40 / (1 + np.exp((WAVES - 451.) / .5)) * np.exp(-((WAVES - 447.) / 12.) ** 2)
         errors = []

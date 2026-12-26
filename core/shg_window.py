@@ -4,7 +4,7 @@ The peak is looked for near half the excitation wavelength, in two spectra made
 from all angles: their average, and the typical spectrum of the bright angles.
 Neither follows a spike in a single spectrum. All angles share one window. Its
 width follows from the width of the peak at half its height, never from its
-faint edges. What changes with the angle must peak at the same place.
+faint edges. The peak itself must change with the angle if another signal does.
 Without a reliable peak the usual window is kept and ``found`` is false: no
 angle from such a window may be shown as certain.
 """
@@ -18,6 +18,7 @@ SEARCH_NM = 6.        # the peak is accepted this far from where it is expected
 MIN_HALF_NM, USUAL_HALF_NM, MAX_HALF_NM = 2., 3., 5.  # half the width of the window
 MAX_FWHM_NM = 6.      # a broader signal is no SHG
 MIN_SNR = 6.
+MIN_CHANGE = .05      # of its mean height that a peak must change with the angle to be SHG for certain
 _BANDS_NM = 8., 14.   # background beside the search range, as distances from the expected position
 
 
@@ -163,6 +164,35 @@ def _turning(spectra, wavelength, angles, expected):
     return None if best is None else best[1]
 
 
+def _own_change(spectra, wavelength, angles, window):
+    """How much the peak itself changes with the angle, in four or eight lobes, relative to its mean height.
+
+    The background beside it is subtracted at every angle, so a background that
+    turns as well does not count. Neither does a steady peak beside which only
+    the background changes. None if no change is certain.
+    """
+    def level(segment):
+        inside = (wavelength >= segment[0]) & (wavelength <= segment[1])
+        return spectra[:, inside].mean(axis=1), np.mean(segment)
+    peak, center = level((window.peak_nm - window.fwhm_nm / 2, window.peak_nm + window.fwhm_nm / 2))
+    (left, a), (right, b) = level(window.left), level(window.right)
+    part = {"left": 0., "right": 1.}.get(window.sides, (center - a) / (b - a))
+    net = peak - (left if part == 0 else right if part == 1 else (1 - part) * left + part * right)
+    best = None
+    for lobes in (4, 8):
+        phase = np.deg2rad(lobes * angles)
+        design = np.column_stack((np.ones(len(angles)), (angles - angles.mean()) / np.ptp(angles), np.cos(phase), np.sin(phase)))
+        both = np.column_stack((net, peak))
+        found, *_ = np.linalg.lstsq(design, both, rcond=None)
+        error = np.maximum(np.sqrt(((both - design @ found) ** 2).sum(axis=0) / (len(angles) - 4) * 2 / len(angles)), 1e-12)
+        change = float(np.hypot(*found[2:, 0]))
+        # The peak before subtraction must change in the same direction.
+        certain = min(change / error[0], float(found[2:, 0] @ found[2:, 1]) / max(change, 1e-12) / error[1])
+        if certain >= MIN_SNR and (best is None or certain > best[0]):
+            best = certain, change / max(float(net.mean()), 1e-12)
+    return best[1] if best is not None and best[1] >= MIN_CHANGE else None
+
+
 def _peak(spectrum, wavelength, expected):
     """(position, FWHM, SNR, shape) of the peak in one combined spectrum."""
     try:
@@ -236,16 +266,22 @@ def find_window(data, expected_nm, settings) -> Window:
             other = None  # Weak in the average. The bright angles decide.
         if other is not None and abs(other - position) > max(1., fwhm / 2):
             raise _NoPeak(f"the average peaks at {other:.2f} nm, the bright angles at {position:.2f} nm")
-        turning = _turning(cleaned[np.isfinite(angles)], wavelength, angles[np.isfinite(angles)], expected_nm)
-        if turning is not None and abs(turning - position) > max(1., fwhm / 2):
-            raise _NoPeak(f"the strongest signal at {position:.2f} nm is not the one that changes with the angle, at {turning:.2f} nm")
         half = float(np.ceil(10 * _half_width(fwhm)) / 10)
         room = min(position - wavelength[0], wavelength[-1] - position)
         if room < MIN_HALF_NM:
             raise _NoPeak("the peak lies at the end of the spectrum")
         position, half = round(position, 2), min(half, float(np.floor(100 * (room - .01)) / 100))
-        return _window(position, half, settings, (shape,), found=True, peak_nm=position, expected_nm=float(expected_nm), fwhm_nm=round(fwhm, 2),
+        window = _window(position, half, settings, (shape,), found=True, peak_nm=position, expected_nm=float(expected_nm), fwhm_nm=round(fwhm, 2),
                        snr=round(snr, 1), message=f"Peak found at {position:g} nm, window {position - half:g}–{position + half:g} nm.")
+        known = np.isfinite(angles)
+        turning = _turning(cleaned[known], wavelength, angles[known], expected_nm)
+        if turning is None or abs(turning - position) <= max(1., fwhm / 2):
+            return window
+        # A background that changes more than the peak is no reason against the peak, if that changes as well.
+        change = _own_change(cleaned[known], wavelength, angles[known], window)
+        if change is None:
+            raise _NoPeak(f"the strongest signal at {position:.2f} nm is not the one that changes with the angle, at {turning:.2f} nm")
+        return replace(window, message=f"{window.message} The signal at {turning:.2f} nm changes with the angle as well.")
     except _NoPeak as exc:
         half = (settings.gate_max_nm - settings.gate_min_nm) / 2
         return _window(float(expected_nm), half, settings, found=False, peak_nm=None, expected_nm=float(expected_nm),
