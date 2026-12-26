@@ -216,8 +216,9 @@ def _run_isolated():
                     settle()
                     self.assertEqual(calls, ["added", "removed"])
                     # The oldest file is written again: it moves up when the picker is opened the next time.
+                    # A new file that is a little older than it does not follow it to the end of the list.
                     write("sample_PL_p5")
-                    late = write("sample_PL_p9")
+                    late = write("sample_PL_p9", .5)
                     bridge._directory_changed(str(folder))
                     wait(lambda: len(model.rows) == 7 and not bridge._busy)
                     self.assertEqual((model.rows[0]["id"], model.rows[-1]["id"]), (str(late), str(old[5])))

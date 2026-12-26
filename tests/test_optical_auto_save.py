@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication
 
 from core import measurement_kind as kinds
 from core import optical_auto as auto
@@ -113,7 +113,7 @@ class SurveyTests(Case):
 class SavingTests(Case):
     @classmethod
     def setUpClass(cls):
-        cls.app = QGuiApplication.instance() or QGuiApplication([])
+        cls.app = QApplication.instance() or QApplication([])   # Other tests in this process need widgets.
 
     def bridge(self, **values):
         from ui_qt.quick.application_bridge import QuickApplicationBridge

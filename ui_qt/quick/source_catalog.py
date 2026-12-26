@@ -939,16 +939,16 @@ class SourceCatalogBridge(QObject):
         moved=kept!=[row["id"] for row in rows if row["id"] in known]
         if not moved and all("group" not in row for row in rows):return list(rows),False
         order=list(kept)
-        above=None
+        rank={row["id"]:index for index,row in enumerate(rows)}
         for row in rows:
             identity=row["id"]
-            if identity not in known:
-                # Tables of one scan stay next to each other, all others follow the row above them.
-                index=None if row.get("group") is None else next(
-                    (i for i,other in enumerate(order) if found[other].get("group")==row["group"]),None)
-                if index is None:index=order.index(above)+1 if above is not None else 0
-                order.insert(index,identity)
-            above=identity
+            if identity in known:continue
+            # Tables of one scan stay next to each other, all others go above the first row that belongs
+            # below them. A file that was written again can still stand far below its place.
+            index=None if row.get("group") is None else next(
+                (i for i,other in enumerate(order) if found[other].get("group")==row["group"]),None)
+            if index is None:index=next((i for i,other in enumerate(order) if rank[other]>rank[identity]),len(order))
+            order.insert(index,identity)
         return [found[identity] for identity in order],moved
 
     def _concerns_list(self,inventory):
