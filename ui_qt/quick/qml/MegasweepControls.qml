@@ -40,7 +40,10 @@ Basic.Control {
         modal: true
         visible: panel.backgroundOpen && panel.state.mode === "Reflection"
         onAboutToShow: referenceTabs.currentIndex = 0
-        onClosed: panel.backgroundOpen = false
+        onClosed: {
+            panel.backgroundOpen = false
+            if (panel.bridge?.restBackgroundList) panel.bridge.restBackgroundList()
+        }
         background: Rectangle { color: panel.colors.surface; border.color: panel.colors.border; radius: 6 }
         contentItem: ColumnLayout {
             spacing: 7

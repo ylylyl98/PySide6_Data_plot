@@ -39,15 +39,23 @@ Basic.Control {
         let schema = groups.map(function(group) {
             let groupKey = group.key || group.title || "controls"
             headings[groupKey] = group
-            let rows = [], values = group.fields || []
+            let rows = [], values = group.fields || [], folded = false
             for (let index = 0; index < values.length; ++index) {
                 let field = values[index], key = field.key || field.id
                 fields[key] = field
                 let next = values[index + 1]
+                if (field.fold && !folded) {
+                    folded = true
+                    rows.push({key: "fold:" + groupKey, type: "fold"})
+                }
                 if (field.type === "number" && field.pair && next && next.type === "number" && next.pair === field.pair) {
                     let nextKey = next.key || next.id
                     fields[nextKey] = next
                     rows.push({key: "pair:" + field.pair, type: "pair", first: key, second: nextKey})
+                    ++index
+                } else if (field.equals && next && (next.key || next.id) === field.equals) {
+                    fields[field.equals] = next
+                    rows.push({key: "equals:" + key, type: "equals", first: key, second: field.equals})
                     ++index
                 } else if (field.type === "action") {
                     let keys = [key]
@@ -57,7 +65,7 @@ Basic.Control {
                         keys.push(actionKey)
                     }
                     rows.push({key: "actions:" + key, type: "actions", keys: keys})
-                } else rows.push({key: key, type: field.type})
+                } else rows.push(field.fold ? {key: key, type: field.type, fold: true} : {key: key, type: field.type})
             }
             return {key: groupKey, rows: rows,
                     pinned: group.pinned === true || (pinDataGroup && groupKey.toLowerCase() === "data")}
@@ -78,6 +86,12 @@ Basic.Control {
     function toggleGroup(key) {
         let next = Object.assign({}, expandedGroups)
         next[key] = !isExpanded(key)
+        expandedGroups = next
+    }
+    function isUnfolded(key) { return expandedGroups[key + ":fold"] === true }
+    function toggleFold(key) {
+        let next = Object.assign({}, expandedGroups)
+        next[key + ":fold"] = !isUnfolded(key)
         expandedGroups = next
     }
     onGroupsChanged: synchronizeSchema()
@@ -105,6 +119,8 @@ Basic.Control {
                     bridge: pane.bridge
                     colors: pane.colors
                     expanded: true
+                    unfolded: pane.isUnfolded(modelData.key)
+                    onFoldToggled: pane.toggleFold(modelData.key)
                 }
             }
         }
@@ -140,6 +156,8 @@ Basic.Control {
                         colors: pane.colors
                         expanded: pane.isExpanded(modelData.key)
                         onToggleRequested: pane.toggleGroup(modelData.key)
+                        unfolded: pane.isUnfolded(modelData.key)
+                        onFoldToggled: pane.toggleFold(modelData.key)
                     }
                 }
                 ColorRangeSidebar {
@@ -159,6 +177,8 @@ Basic.Control {
                         colors: pane.colors
                         expanded: pane.isExpanded(modelData.key)
                         onToggleRequested: pane.toggleGroup(modelData.key)
+                        unfolded: pane.isUnfolded(modelData.key)
+                        onFoldToggled: pane.toggleFold(modelData.key)
                     }
                 }
             }

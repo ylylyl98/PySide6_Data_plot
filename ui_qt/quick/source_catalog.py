@@ -90,7 +90,8 @@ class CatalogModel(QAbstractListModel):
         else:
             self.replace(rows)
 
-    def replace(self,rows):
+    def replace(self,rows,grow=False):
+        """``grow`` adds new rows without moving a list that was complete before."""
         if rows==self.rows:return
         if [row["id"] for row in rows]==[row["id"] for row in self.rows]:
             changed=[index for index,(old,new) in enumerate(zip(self.rows,rows)) if old!=new]
@@ -101,8 +102,29 @@ class CatalogModel(QAbstractListModel):
                     if index==last+1:last=index;continue
                     self.dataChanged.emit(self.index(first),self.index(last),[self.EntryRole]);first=last=index
                 self.dataChanged.emit(self.index(first),self.index(last),[self.EntryRole])
-        else:
+        elif not (grow and self._insert_new(rows)):
             self.beginResetModel();self.rows=rows;self._index_rows();self.endResetModel()
+
+    def _insert_new(self, rows):
+        """Add the few rows that are new and leave all others as they are on the screen."""
+        known = {row["id"] for row in self.rows}
+        runs = []
+        for index, row in enumerate(rows):
+            if row["id"] not in known:
+                if runs and runs[-1][1] == index - 1:
+                    runs[-1][1] = index
+                else:
+                    runs.append([index, index])
+        kept = [row["id"] for row in rows if row["id"] in known]
+        if not self.rows or not runs or len(runs) > 20 or kept != [row["id"] for row in self.rows]:
+            return False
+        for first, last in runs:
+            self.beginInsertRows(QModelIndex(), first, last)
+            self.rows = [*self.rows[:first], *rows[first:last + 1], *self.rows[first:]]
+            self._index_rows()
+            self.endInsertRows()
+        self.replace(rows)
+        return True
 
 
 def _saved_drr_inventory(root):
@@ -498,6 +520,9 @@ class SourceCatalogBridge(QObject):
         self._watch_signature=None
         self._watch_candidate=None;self._watch_candidate_since=0.
         self._watch_settle_ms=3000
+        self._order_stale=False
+        self._resort=False
+        self._quiet_before=None
         self._prepare_timer=QTimer(self);self._prepare_timer.setSingleShot(True);self._prepare_timer.setInterval(150)
         self._prepare_timer.timeout.connect(self._prepare_refresh)
 
@@ -533,6 +558,7 @@ class SourceCatalogBridge(QObject):
             self._prepare_pending=False;self._prepare_timer.stop()
             self._watch_active=True
             scope=self._active_scan_scope()
+            self._resort=True
             # Opening a picker changes selection, not its source inventory.
             # Reuse an ongoing inspection or the last validated list; a small
             # asynchronous inventory probe catches changes while it was hidden.
@@ -586,7 +612,7 @@ class SourceCatalogBridge(QObject):
         if self._cancel:self._cancel.cancel()
         self._generation+=1;self._busy=False;self._scan_scope=None
         self._stop_watches();self._catalog=dict(files=[],groups=[],sources=())
-        self._catalog_validated=False;self._watch_signature=None
+        self._catalog_validated=False;self._watch_signature=None;self._order_stale=False
 
     @Slot(str,str)
     def prepare(self,workflow,folder):
@@ -748,15 +774,16 @@ class SourceCatalogBridge(QObject):
         if workflow=="megasweep":cache_base=cache_base/("megasweep-v2-"+sha256(repr(active).encode()).hexdigest())
         cache=cache_base/(sha256(folder.casefold().encode()).hexdigest()+".json")
         self._preserve_catalog=validated
-        self._quiet=bool(quiet and not force and validated and same_scope and workflow in {"drr","pl"})
+        self._quiet=bool(quiet and not force and validated and same_scope and workflow in {"drr","pl","megasweep"})
         cold = not self._catalog["files"]
         previous = ((self._catalog, self._watch_signature) if self._preserve_catalog and
                     same_scope and workflow == "drr" and self._watch_signature is not None else None)
+        unchanged=self._quiet and workflow=="megasweep" and not self._error
         self._busy=True;self._catalog_validated=False;self._error=""
         if not self._quiet:
             self._status=("Source inventory is available; checking acquisition grids and processing history…"
                           if self._preserve_catalog else "Inspecting sources and saved processing history…")
-        self.snapshotChanged.emit()
+        if not unchanged:self.snapshotChanged.emit()
         extra=self._scan_options()
         preserve=self._preserve_catalog
         trust_scope=self._trust_stored_list and workflow in {"drr","pl"}
@@ -833,6 +860,7 @@ class SourceCatalogBridge(QObject):
             # Saved results may arrive between the filename and grouped previews.
             self._catalog = dict(self._catalog, files=[*self._catalog["files"], *result["files"]])
             self._refresh_models()
+        elif self._quiet and self._workflow=="megasweep":return
         elif self._preserve_catalog or saved_preview and have_raw:self.snapshotChanged.emit()
         else:
             self._catalog=result;self._catalog_validated=False
@@ -852,20 +880,63 @@ class SourceCatalogBridge(QObject):
     @Slot(int,object,str,float,object)
     def _finish(self,generation,result,error,elapsed,inventory):
         if self._closed or generation!=self._generation:return
+        quiet=self._quiet_active() and self._workflow=="megasweep"
+        self._quiet_before=self.snapshot if quiet else None
         self._busy=self._quiet=False;self._error=error
+        self._order_stale=False
+        if quiet and result is not None and not self._resort:result=self._in_place(result)
         if result is not None:self._catalog=result;self._catalog_validated=True;self._watch_signature=inventory
         if result is not None:self._sync_watches()
         self._status=error or f"{len(self._catalog['files'])} files · {len(self._catalog['groups'])} {'measurement' if self._workflow=='cmp' else 'acquisition'} groups"
         if self._workflow=="megasweep" and not error:
             shown=sum(self._megasweep_type in ("All",row["kind"]) for row in self._catalog["files"])
-            self._status=f"{shown} of {len(self._catalog['files'])} files"
+            self._status=f"{shown} file{'s'*(shown!=1)}"
         self._refresh_models()
-        if self._dialog_open:self.statusMessage.emit(self._status)
+        self._quiet_before=None
+        if self._dialog_open and not quiet:self.statusMessage.emit(self._status)
         self.operationCompleted.emit("catalog",elapsed)
         # A file may have changed while the first scan had no directory watches
         # yet. Recheck its inventory without re-entering the visible busy state.
         self._refresh_pending=False
         if self._watch_active and result is not None:self._watch_timer.start(350)
+
+    def _rechecks_quietly(self):
+        """Whether new files join the list without a busy picker."""
+        return self._workflow=="megasweep"
+
+    def _in_place(self,result):
+        """The new list in the order that is on the screen. A growing scan does not move, a new one is added."""
+        old={row["id"]:row for row in self._catalog["files"]}
+        found={row["id"]:row for row in result["files"]}
+        def shown(row):return {key:value for key,value in row.items() if key not in ("modified","size")}
+        for identity,row in old.items():
+            if identity in found and shown(found[identity])==shown(row):found[identity]=row
+        files=[found[identity] for identity in old if identity in found]
+        self._order_stale=[row["id"] for row in files]!=[row["id"] for row in result["files"] if row["id"] in old]
+        above=None
+        for row in result["files"]:
+            if row["id"] in old:
+                above=row
+                continue
+            # Tables of one scan stay next to each other, all others follow the row above them.
+            index=next((i for i,other in enumerate(files) if other.get("group")==row["group"]),None)
+            if index is None:index=files.index(above)+1 if above is not None else 0
+            files.insert(index,found[row["id"]])
+            above=found[row["id"]]
+        return dict(result,files=files)
+
+    def _concerns_list(self,inventory):
+        """Whether a change of the files can add, remove or reclassify a Megasweep."""
+        from core.megasweep.scan_table import is_no_scan
+        old,new=({row[0]:tuple(row[1:]) for row in rows} for rows in (self._watch_signature or (),inventory))
+        root=Path(self._scan_scope[1])
+        for name in old.keys()|new.keys():
+            if old.get(name)==new.get(name) or is_no_scan(name) and self._megasweep_type!="All":continue
+            if name not in old or name not in new:return True
+            # A scan that has begun is recognized once it holds enough points. After that it only grows.
+            row=self._lookup.get(str(root/name))
+            if row is None or row["kind"] not in {"Optical","Transport"}:return True
+        return False
 
     def _sync_watches(self):
         if not self._watch_active:return
@@ -938,7 +1009,11 @@ class SourceCatalogBridge(QObject):
         self._watch_probe_running=False;self._watch_cancel=None
         explicit,self._check_requested=self._check_requested,False
         pending,self._refresh_pending=self._refresh_pending,False
-        if inventory is None or inventory==self._watch_signature:
+        megasweep=self._workflow=="megasweep" and self._catalog_validated and self._watch_signature is not None
+        self._resort=explicit
+        if megasweep and inventory is not None and not explicit and not self._concerns_list(inventory):
+            self._watch_signature=inventory;self._order_stale=True
+        if inventory is None or inventory==self._watch_signature and not (megasweep and explicit and self._order_stale):
             # A failed probe is not evidence of changed sources. Do not create
             # a scan -> failed post-scan probe -> scan feedback loop.
             self._watch_candidate=None;self._watch_candidate_since=0.
@@ -951,10 +1026,11 @@ class SourceCatalogBridge(QObject):
         if explicit or membership:
             # Rewritten or growing files keep their rows; recheck them without
             # blocking the list that is already shown.
-            self.refresh(quiet=not membership)
+            self.refresh(quiet=self._rechecks_quietly() or not membership)
             return
         now=perf_counter()
-        if inventory!=self._watch_candidate:
+        # A running scan never settles, but its next points can make it a map.
+        if self._watch_candidate is None or inventory!=self._watch_candidate and not megasweep:
             self._watch_candidate=inventory;self._watch_candidate_since=now
         remaining=self._watch_settle_ms-(now-self._watch_candidate_since)*1000
         if remaining>0:
@@ -985,7 +1061,7 @@ class SourceCatalogBridge(QObject):
             self._indexed_catalog=self._catalog
             self._file_filter = None
             self._lookup={row["id"]:row for row in self._catalog["files"]}
-            self._counts={status:sum(row["status"]==status for row in self._catalog["files"] if not row["saved"]) for status in ("new","processed","unknown")}
+            self._counts={status:sum(row["status"]==status for row in self._catalog["files"] if not row["saved"] and self._workflow!="megasweep") for status in ("new","processed","unknown")}
         terms=self._query.casefold().replace("−","-").split()
         pinned = frozenset(path for path in self._selected if path in self._lookup and self._pinned_file(self._lookup[path]))
         filters = (self._workflow, self._saved_only, tuple(terms), self._include_backgrounds, self._only_new,
@@ -1014,7 +1090,7 @@ class SourceCatalogBridge(QObject):
             visible_ids[row["id"]] = len(visible_ids)
         for group in self._catalog["groups"]:
             if any(path in visible_ids for path in group["members"]):groups.append(group)
-        self._groups.replace(groups)
+        self._groups.replace(groups,grow=self._quiet_before is not None)
         self._file_filter = filters
         self._visible_order = visible_ids
         self._visible_group = None
@@ -1040,7 +1116,8 @@ class SourceCatalogBridge(QObject):
 
     def _show_files(self, rows):
         selected=set(self._selected)
-        self._files.replace([{**row,"selected":row["id"] in selected,"focused":row["id"]==self._focused} for row in rows])
+        self._files.replace([{**row,"selected":row["id"] in selected,"focused":row["id"]==self._focused} for row in rows],
+                            grow=self._quiet_before is not None)
         self._refresh_selection()
 
     def _chosen_paths(self):
@@ -1063,7 +1140,7 @@ class SourceCatalogBridge(QObject):
                 row = dict(id=path, name=Path(path).name, source=path, status="external", detail="Selected external file")
             chosen.append(dict(self._described(row), selected=True))
         self._chosen.replace_chosen(chosen)
-        self.snapshotChanged.emit()
+        if self._quiet_before is None or self.snapshot!=self._quiet_before:self.snapshotChanged.emit()
 
     @Slot(str,"QVariant")
     def setParameter(self,key,value):
@@ -1074,7 +1151,10 @@ class SourceCatalogBridge(QObject):
             if value==self._megasweep_scope:return
             self._megasweep_scope=value;self.settings.setValue("quick/catalog/megasweepScope/"+self._megasweep_mode,value)
             self._query="";self._reset_megasweep_scope();self._watch_active=True;self.refresh();return
-        elif key=="megasweepType" and value in {"All","Optical","Transport"}:self._megasweep_type=str(value)
+        elif key=="megasweepType" and value in {"All","Optical","Transport"}:
+            self._megasweep_type=str(value)
+            # References and point records were not followed while they were hidden.
+            if value=="All" and self._order_stale and self._watch_active:self._check_on_open()
         elif key=="type":self._type=str(value);self.settings.setValue("quick/catalog/plType",self._type)
         elif key=="compareStatus" and value in {"all","new","processed","partial","unknown"}:self._compare_status=str(value)
         elif key=="statusFilter":self._status_filter=str(value);self.settings.setValue("pl/source_filter",self._status_filter)
@@ -1155,11 +1235,14 @@ class SourceCatalogBridge(QObject):
                 target=self._focused if self._focused in paths else paths[-1]
                 self._pending_load_position=(scope,paths,target)
                 self._dialog_open=False
+                if self._workflow=="megasweep":self._stop_watches()
                 self.setForegroundBusy(True)
                 self.selectionAccepted.emit(self._workflow,list(self._selected))
             return
         elif action=="cancel":
             self._dialog_open=False
+            # The next opening looks again. Until then the disk belongs to the measurement.
+            if self._workflow=="megasweep":self._stop_watches()
         self._refresh_models()
 
     def next_unprocessed(self,completed):
