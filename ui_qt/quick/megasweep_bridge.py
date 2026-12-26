@@ -8,15 +8,15 @@ from time import perf_counter
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from core.megasweep import display_axis_name
 from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_role
-from ui_qt.quick.megasweep_state import PAGE_KEYS, new_state, restore_export_resolution
-from ui_qt.quick.megasweep_peaks import MegasweepPeaksMixin
-from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits, shown_limits, undrawn_limits
+from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, display_places, new_state, restore_display,
+                                         restore_export_resolution, store_display)
+from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin
+from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
 _BACKGROUND_OPTIONS = (('custom', 'Custom'), ('p', 'P'), ('n', 'N'), ('bn', 'BN'))
 _MAP_COLORMAPS = ('RdBu_r', 'RdBu')
-
-_DISPLAY_KEYS = ('cmap','color_auto','vmin','vmax','x_auto','x_reverse','xmin','xmax','y_auto','y_reverse','ymin','ymax','export_dpi')
+_SECOND_KEYS = tuple('second_' + key for key in COLOR_KEYS)
 
 
 def _scan_snapshot(cached, path, mode, values):
@@ -119,7 +119,7 @@ def _map_of_cut(data, values, backgrounds, view, cancelled):
             energy = data['energy'][np.isfinite(data['energy'])]
             result = analyze(data, dict(values, view=view, energy_min=float(energy.min()), energy_max=float(energy.max())),
                              backgrounds, cancelled)
-        auto_map_limits(result)
+        for item in maps_of(result): auto_map_limits(item)
     except InterruptedError:
         raise
     except Exception:
@@ -142,28 +142,32 @@ class _Saved(list):
     error = notice = ''
 
 
-def _export_both(data, result, values, other, backgrounds, directory, cancelled):
-    """Save the shown gate map in gate voltages and in doping and E-field. Keep what was saved."""
+def _export_maps(data, shown, other, second_colors, backgrounds, directory, cancelled):
+    """Save every shown quantity, and with ``other`` parameters also in the other coordinates. Keep what was saved."""
     from core.megasweep.workflow import BatchCancelled, analyze, export_result
-    maps, saved = [(result, values)], _Saved()
-    try:
-        second = analyze(data, other, backgrounds, cancelled)
-        maps.append((second, undrawn_limits(other, second)))
-    except InterruptedError:
-        raise
-    except Exception as exc:
-        saved.error = str(exc) or type(exc).__name__
-    for item, used in sorted(maps, key=lambda pair: pair[1]['transformed']):
-        if cancelled():
-            raise BatchCancelled(saved)
-        unused = ('_display_states', 'cut_type', 'cut_axis', 'cut_coordinates',
-                  *(() if used['transformed'] else ('ratio', 'convention')))
-        if used['transformed']:
-            item = dict(item, export_label=item.get('export_label', item['title']) + '_D-E')
+    result, values = shown
+    sets, saved = [(result, values)], _Saved()
+    if other is not None:
         try:
-            saved += export_result(item, directory, parameters=used, unused=unused)
+            second = analyze(data, other, backgrounds, cancelled)
+            sets.append((second, undrawn_limits(other, second)))
+        except InterruptedError:
+            raise
         except Exception as exc:
             saved.error = str(exc) or type(exc).__name__
+    for item, used in sorted(sets, key=lambda pair: pair[1]['transformed']):
+        for part, colors in zip(maps_of(item), ({}, second_colors)):
+            if cancelled():
+                raise BatchCancelled(saved)
+            used = dict(used, **colors, view=part['parameters']['view'])
+            unused = ('_display_states', 'last_map_view', 'cut_type', 'cut_axis', 'cut_coordinates',
+                      *(() if used['transformed'] else ('ratio', 'convention')))
+            if used['transformed']:
+                part = dict(part, export_label=part.get('export_label', part['title']) + '_D-E')
+            try:
+                saved += export_result(part, directory, parameters=used, unused=unused)
+            except Exception as exc:
+                saved.error = str(exc) or type(exc).__name__
     if not saved:
         raise RuntimeError(saved.error)
     return saved
@@ -415,8 +419,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             name_fixed_axis(state['values'], self._mode)
             restore_export_resolution(state['values'])
             for display in (state['values'], *state['values']['_display_states'].values()):
-                if 'cmap' in display and display['cmap'] not in _MAP_COLORMAPS:
-                    display['cmap'] = _MAP_COLORMAPS[0]
+                for key in ('cmap', 'second_cmap'):
+                    if key in display and display[key] not in _MAP_COLORMAPS:
+                        display[key] = _MAP_COLORMAPS[0]
             state['background_groups'] = {role: list(data.get('background_groups', {}).get(role, [])) for role in _BACKGROUND_ROLES}
             state['backgrounds'] = list(state['background_groups'][state['values']['background_role']])
             if data.get('source_root'):
@@ -474,8 +479,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         """The export parameters of the shown map after a change of its coordinates."""
         other = dict(values, transformed=not values['transformed'])
         defaults = new_state(self._mode)['values']
-        saved = values['_display_states'].get(
-            values['view'] + ('/transformed' if other['transformed'] else '/original'), {})
+        saved = values['_display_states'].get(display_places(other)[0], {})
         for name in _DISPLAY_KEYS:
             if name[0] in 'xy':  # Both maps show the same colors.
                 other[name] = saved.get(name, defaults[name])
@@ -529,7 +533,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._dataset_cache = {}
         self._result = None
         if self._canvas:
-            self._canvas.figure.clear(); self._canvas.draw_idle()
+            self._clear_figure(); self._canvas.draw_idle()
         self._queue(immediate=True, force=True)
 
     def _reopened_state(self, root, recipe, source, backgrounds):
@@ -542,6 +546,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         values.update({key: deepcopy(params[key]) for key in values if key in params})
         # A reopened figure keeps its ratio and is saved alone, so that it replaces itself.
         values.update(auto_ratio=False, save_both_maps=False)
+        if values.get('last_map_view') == 'rc_both': values['last_map_view'] = 'rc_p2p'
         from core.megasweep.workflow import name_fixed_axis
         name_fixed_axis(values, mode)
         restore_export_resolution(values)
@@ -576,7 +581,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._dataset_cache = {key: value for key, value in self._dataset_cache.items() if key[1] != mode}
         self._result = None
         if self._canvas:
-            self._canvas.figure.clear(); self._canvas.draw_idle()
+            self._clear_figure(); self._canvas.draw_idle()
         self._queue(immediate=True, force=True, save=False)
 
     def saved_figure_export_request(self):
@@ -612,7 +617,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 self._canvas.figure.axes[0].set(xlim=xlim, ylim=ylim)
                 self._canvas.draw_idle()
         elif self._canvas:
-            self._canvas.figure.clear(); self._canvas.draw_idle()
+            self._clear_figure(); self._canvas.draw_idle()
         self.snapshotChanged.emit()
 
     def _queue(self, immediate=False, force=False, keep_reference=False, *, save=True):
@@ -728,7 +733,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             self._folder = self._picker_folder()
             self._save_locations()
             if self._canvas:
-                self._canvas.figure.clear(); self._canvas.draw_idle()
+                self._clear_figure(); self._canvas.draw_idle()
             self._queue(immediate=True); return
         values = self._state['values']
         if key == 'background_role':
@@ -783,7 +788,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if current: self._result_sequence = self._sequence
             self._save(); self.snapshotChanged.emit(); return
         if key not in values or key in ('cut_coordinates', 'cut_axis'): return
-        if key == 'cmap' and value not in _MAP_COLORMAPS: return
+        if key in ('cmap', 'second_cmap') and value not in _MAP_COLORMAPS: return
         old = values[key]
         try:
             if key in ('background_scale_frame','pass_index'): value = None if value in ('', None) else int(value)
@@ -813,8 +818,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if key in ('energy_min', 'energy_max', 'auto_energy_window'): self._pending_mark = None
             if value == old and key not in ('x_reverse', 'y_reverse'): return
             if key in ('view', 'transformed'):
-                display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
-                values['_display_states'][display_key] = {name: values[name] for name in _DISPLAY_KEYS}
+                store_display(values)
             if key == 'view' and old != 'slice':
                 if self._mode == 'Reflection': values['last_map_view'] = old
                 else: self._state['map_view'] = old
@@ -850,26 +854,23 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if cached and values['view'] == 'slice' and (key == 'cut_type' or key in _CUT_SETTINGS):
                 _settle_cut(cached, values, self._state.get('kept_cut'))
             if key in ('view', 'transformed'):
-                display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
-                saved = values['_display_states'].get(display_key, {})
-                defaults = new_state(self._mode)['values']
-                for name in _DISPLAY_KEYS: values[name] = saved.get(name, defaults[name])
-            if key in _DISPLAY_KEYS:
+                restore_display(values, new_state(self._mode)['values'])
+            if key in _DISPLAY_KEYS or key in _SECOND_KEYS:
                 color_artist = None
-                if (key in ('color_auto', 'cmap') and self._current() and not self._reflection_visible
-                        and self._canvas and self._canvas.figure.axes and self._canvas.figure.axes[0].collections):
-                    color_artist = self._canvas.figure.axes[0].collections[0]
-                    if key == 'color_auto' and not value:
-                        values['vmin'], values['vmax'] = map(float, color_artist.get_clim())
-                display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
-                values['_display_states'][display_key] = {name: values[name] for name in _DISPLAY_KEYS}
+                prefix = 'second_' if key in _SECOND_KEYS else ''
+                if (key[len(prefix):] in ('color_auto', 'cmap') and self._current() and not self._reflection_visible
+                        and (axes := self._map_axes(prefix)) is not None and axes.collections):
+                    color_artist = axes.collections[0]
+                    if key == prefix + 'color_auto' and not value:
+                        values[prefix + 'vmin'], values[prefix + 'vmax'] = map(float, color_artist.get_clim())
+                store_display(values)
                 self._save()
                 if self._reflection_visible: self._render_reflection_preview()
                 elif color_artist is not None:
-                    if key == 'cmap':
+                    if key == prefix + 'cmap':
                         color_artist.set_cmap(value)
                     else:
-                        color_artist.set_clim(*self._map_color_limits())
+                        color_artist.set_clim(*self._map_color_limits(prefix))
                     self._canvas.draw_idle()
                     self.plotLimitsChanged.emit()
                 elif key in ('x_reverse', 'y_reverse') and self._current() and self._canvas and self._canvas.figure.axes:
@@ -889,7 +890,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             else: self._queue(
                 # A map needs time, a cut is there at once. Its number and its picture never differ.
                 force=key in _CUT_KEYS and values['view'] == 'slice' and cached is not None,
-                keep_reference=self._mode == 'Reflection' and values['view'] in ('rc_p2p', 'rc_peak', 'rc_energy'))
+                keep_reference=self._mode == 'Reflection' and values['view'] in (*RANGE_VIEWS, 'rc_energy'))
         except (ValueError, TypeError) as exc: self._message('Invalid parameter: ' + str(exc), error=True)
 
     @Slot('QVariantList')
@@ -1000,10 +1001,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 result = analyze(data, values, backgrounds, cancelled=cancel.is_set); error = ''
                 if values['view'] == 'slice':
                     shown = dict(values, transformed=False) if unknown else values
-                    result['_map_of_cut'] = _map_of_cut(data, shown, backgrounds, map_view, cancel.is_set)
-                if values['color_auto'] and result['kind'] in ('map', 'slice') and not cancel.is_set():
+                    beside = result['_map_of_cut'] = _map_of_cut(data, shown, backgrounds, map_view, cancel.is_set)
+                    if beside is not None and 'second' in beside:
+                        # Both quantities along the cut, from the values of the two maps.
+                        result['_curves'] = [(part['data']['flat'][result['data']['frames']], part['signal_label']) for part in maps_of(beside)]
+                if result['kind'] in ('map', 'slice') and not cancel.is_set():
                     # Calculate the initial scale on the analysis worker.
-                    auto_map_limits(result)
+                    for part in maps_of(result): auto_map_limits(part)
             except Exception as exc:
                 result = None; error = str(exc) or type(exc).__name__
             return (cache_key, data, values, result, error)
@@ -1090,7 +1094,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             self._result_paths = [str(p) for p in (payload.values() if isinstance(payload, dict) else payload if isinstance(payload, (list, tuple)) else [payload])]
             self.exportCompleted.emit(self._export_root, list(self._result_paths))
             if getattr(payload, 'error', ''):
-                self._message('Only one map was saved: ' + payload.error, error=True)
+                self._message(('Only one map was saved: ' if len(payload) == 3 else 'Not every map was saved: ') + payload.error, error=True)
             else:
                 self._message(getattr(payload, 'notice', '') or 'Megasweep export complete.')
         self.operationCompleted.emit(kind, elapsed)
@@ -1187,7 +1191,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 self._render(); self.snapshotChanged.emit()
             else:
                 if self._canvas:
-                    self._canvas.figure.clear(); self._canvas.draw_idle()
+                    self._clear_figure(); self._canvas.draw_idle()
                 self._queue(immediate=True, force=True)
         elif action == 'select-files': self.sourceDialogRequested.emit('sources', False)
         elif action == 'choose-background':
@@ -1267,18 +1271,19 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                      and state['values']['save_both_maps'] and self._can_save_both(cached) else None)
             # Without a record nobody has chosen the ratio yet, unless its map is on the screen.
             unknown_ratio = other is not None and self._ratio_is_unknown(cached)
+            second_colors = {key: state['values']['second_' + key] for key in COLOR_KEYS}
+            second_colors.update(zip(('color_min', 'color_max'), (None, None) if second_colors['color_auto'] else (second_colors['vmin'], second_colors['vmax'])))
             self._export_root = str(state.get('source_root') or Path(path).parent)
             directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(self._export_root) / 'Processed Data' / 'Megasweep' / Path(path).stem)
             # The page names the fixed axis itself now, so these no longer tell two results apart.
-            unused = ('cut_axis', 'cut_coordinates', *(('cut_type',) if values['view'] != 'slice' else ()))
+            unused = ('_display_states', 'cut_axis', 'cut_coordinates', *(('cut_type', 'last_map_view') if values['view'] != 'slice' else ()))
             def work(cancel):
                 from core.megasweep.workflow import export_result, export_batch, export_video
-                if unknown_ratio:
-                    saved = _Saved(export_result(result, directory, parameters=values, unused=unused))
-                    saved.notice = 'Saved the BG–TG map. Enter the lever-arm ratio to save the D–E map too.'
+                if other is not None or action in ('export', 'save') and 'second' in result:
+                    saved = _export_maps(cached, (result, values), None if unknown_ratio else other, second_colors, backgrounds, directory, cancel.is_set)
+                    if unknown_ratio and not saved.error:
+                        saved.notice = 'Saved the BG–TG map. Enter the lever-arm ratio to save the D–E map too.'
                     return saved
-                if other is not None:
-                    return _export_both(cached, result, values, other, backgrounds, directory, cancel.is_set)
                 if action in ('export', 'save'): return export_result(result, directory, parameters=values, unused=unused)
                 data = _scan_snapshot(cached, path, mode, values)
                 if action == 'export-batch': return export_batch(data, values, backgrounds, directory, cancelled=cancel.is_set)
@@ -1331,12 +1336,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         values = self._state['values']
         bounds = [('x_auto', 'X', ax.get_xlabel(), ax.get_xlim()), ('y_auto', 'Y', ax.get_ylabel(), ax.get_ylim())]
         if self._result.get('kind') in ('map', 'slice') and ax.collections:
-            bounds.append(('color_auto', 'Color', self._result['signal_label'], ax.collections[0].get_clim()))
+            bounds += [(prefix + 'color_auto', 'Color', part['signal_label'], self._map_axes(prefix).collections[0].get_clim())
+                       for prefix, part in zip(('', 'second_'), maps_of(self._result))]
         rows = [dict(key=key, axis=axis, label=label, automatic=values[key], reversed=bool(limits[0] > limits[1]),
                      low=float(min(limits)), high=float(max(limits)), **self._limit_decimals(axis, limits))
                 for key, axis, label, limits in bounds]
-        if rows[-1]['key'] == 'color_auto':
-            rows[-1].update(cmap=values['cmap'], colormaps=list(_MAP_COLORMAPS))
+        for row in rows[2:]:
+            row.update(cmap=values[row['key'].replace('color_auto', 'cmap')], colormaps=list(_MAP_COLORMAPS))
         self._drawn_limits = rows
         return rows
 
@@ -1348,7 +1354,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         values = self._state['values']
         keys = [('x_auto', 'xmin', 'xmax'), ('y_auto', 'ymin', 'ymax')]
         if self._result.get('kind') in ('map', 'slice'):
-            keys.append(('color_auto', 'vmin', 'vmax'))
+            keys += [(prefix + 'color_auto', prefix + 'vmin', prefix + 'vmax')
+                     for prefix, _ in zip(('', 'second_'), maps_of(self._result))]
         if len(rows) == 1:
             keys = [entry for entry in keys if entry[0] == rows[0].get('key')]
         changes = {}
@@ -1363,13 +1370,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         except (ValueError, TypeError, KeyError):
             return 'Enter two finite numbers with Min below Max.'
         values.update(changes)
-        display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
-        values['_display_states'][display_key] = {key: values[key] for key in _DISPLAY_KEYS}
+        store_display(values)
         self._save()
         ax = self._canvas.figure.axes[0]
         for key, low, high in keys:
-            if key == 'color_auto':
-                ax.collections[0].set_clim(*self._map_color_limits())
+            if key.endswith('color_auto'):
+                prefix = key[:-len('color_auto')]
+                self._map_axes(prefix).collections[0].set_clim(*self._map_color_limits(prefix))
             else:
                 name = key[0]
                 axis = ax.xaxis if name == 'x' else ax.yaxis
@@ -1434,7 +1441,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     def _groups(self):
         values = self._state['values']; enabled = not (self._busy and self._operation == 'export')
         view = values['view']; mode = self._mode
-        choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
+        choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),*(() if self._saved_figure else (('rc_both','RC peak-to-peak + position'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
             'convention':[('TG+rBG', 'D = TG + r × BG\nE = TG − r × BG'),
                           ('rTG+BG', 'D = r × TG + BG\nE = r × TG − BG')],
             'derivative':[('spectrum','Spectrum'),('second_derivative','Second derivative')],
@@ -1506,9 +1513,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if mode == 'Transport': data += ['channel','direction','pass_index']
         processing=[]
         if mode != 'Transport':
-            if mode == 'Reflection' and view in ('rc_p2p', 'rc_peak'):
+            if mode == 'Reflection' and view in RANGE_VIEWS:
                 processing.append('auto_energy_window')
-            if view in ('intensity','rc_p2p','rc_peak'): processing += ['energy_min','energy_max']
+            if view in ('intensity', *RANGE_VIEWS): processing += ['energy_min','energy_max']
             if view == 'rc_energy': processing += ['auto_energy_target', 'energy_target']
             if view == 'intensity': processing += ['auto_baseline','baseline']
             if view == 'peak': processing += ['sg_window','sg_poly']
@@ -1546,9 +1553,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 group['fields'] += folded
             groups.insert(0, group)
         if processing:
-            title = {'rc_p2p': 'Energy window', 'rc_peak': 'Energy window', 'rc_energy': 'Target energy'}.get(view, 'Processing')
+            title = {**dict.fromkeys(RANGE_VIEWS, 'Energy window'), 'rc_energy': 'Target energy'}.get(view, 'Processing')
             groups.append(dict(key='processing', title=title, fields=[field(k) for k in processing]))
-        if view == 'rc_peak':
+        if view in ('rc_peak', 'rc_both'):
             groups.append(dict(key='peak_detection', title='Peak detection',
                                fields=[field(k) for k in ('rc_feature', 'sg_window', 'sg_poly')]))
         reference_groups = []

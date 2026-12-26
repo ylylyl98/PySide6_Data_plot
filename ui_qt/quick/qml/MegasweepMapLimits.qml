@@ -12,7 +12,8 @@ ColumnLayout {
     property var rows: []
     readonly property bool compactHeaders: width < (xEditor.singleLineWidth + yEditor.singleLineWidth
         + axesFlow.spacing + 2 * axesBar.padding
-        + (colorBar.visible ? colorEditor.singleLineWidth + 2 * colorBar.padding + bars.spacing : 0))
+        + (colorBar.visible ? colorEditor.singleLineWidth + 2 * colorBar.padding + bars.spacing : 0)
+        + (secondBar.visible ? secondEditor.singleLineWidth + 2 * secondBar.padding + bars.spacing : 0))
     readonly property int fieldWidth: width < 260 ? 59 : 69
     spacing: 3
     visible: active && rows.length > 0
@@ -64,10 +65,11 @@ ColumnLayout {
             ? Math.ceil(Math.max(fieldPairWidth, titleMetrics.advanceWidth, headerActions.implicitWidth)) : singleLineWidth
         objectName: "megasweep_limits_group_" + (info.key || "")
         spacing: 2
+        readonly property bool isColor: String(info.key || "").endsWith("color_auto")
         function formatted(value) {
             if (info.decimals !== undefined)
                 return String(Number(Number(value).toFixed(info.decimals)) + 0)
-            const autoColor = info.key === "color_auto" && info.automatic
+            const autoColor = isColor && info.automatic
             const rounded = Number(Number(value).toPrecision(autoColor ? 4 : 6))
             const magnitude = Math.abs(rounded)
             if (autoColor && magnitude > 0 && (magnitude < 0.001 || magnitude >= 10000))
@@ -121,7 +123,7 @@ ColumnLayout {
                 AppComboBox {
                     id: paletteChoice
                     objectName: "megasweep_colormap_" + (row.info.key || "")
-                    visible: row.info.key === "color_auto"
+                    visible: row.isColor
                     colors: panel.colors
                     model: row.info.colormaps || []
                     currentIndex: model.indexOf(row.info.cmap)
@@ -129,7 +131,7 @@ ColumnLayout {
                     implicitHeight: 24
                     TextMetrics { id: paletteMetrics; font: paletteChoice.font; text: "RdBu_r" }
                     Accessible.name: "Map colormap"
-                    onActivated: index => panel.bridge.setParameter("cmap", model[index])
+                    onActivated: index => panel.bridge.setParameter(row.info.key.replace("color_auto", "cmap"), model[index])
                 }
                 Basic.CheckBox {
                     id: automatic
@@ -241,6 +243,17 @@ ColumnLayout {
             contentItem: LimitGroup {
                 id: colorEditor
                 info: panel.rows[2] || ({})
+            }
+        }
+
+        LimitBar {
+            id: secondBar
+            objectName: "megasweep_second_color_limits_bar"
+            visible: panel.rows.length > 3
+            width: Math.min(bars.width, secondEditor.preferredWidth + 2 * padding)
+            contentItem: LimitGroup {
+                id: secondEditor
+                info: panel.rows[3] || ({})
             }
         }
     }

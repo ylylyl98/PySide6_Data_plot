@@ -286,7 +286,7 @@ def more(temp):
     from PySide6.QtGui import QGuiApplication
     from core.megasweep import workflow
     from core.megasweep_store import load_session, save_session
-    from ui_qt.quick.megasweep_bridge import MegasweepBridge, _export_both
+    from ui_qt.quick.megasweep_bridge import MegasweepBridge, _export_maps
     from ui_qt.quick.megasweep_state import PAGE_KEYS, new_state
     app = QGuiApplication([])
 
@@ -393,7 +393,7 @@ def more(temp):
     folder = temp / "cancelled"
     values, data = bridge._export_values(), bridge._cached_dataset(bridge._state["source"], "Reflection")
     with unittest.TestCase().assertRaises(InterruptedError):
-        _export_both(data, bridge._result, values, bridge._other_coordinates(values), (), folder, lambda: True)
+        _export_maps(data, (bridge._result, values), bridge._other_coordinates(values), {}, (), folder, lambda: True)
     assert not folder.exists()
     bridge.invoke("update")
     wait(bridge)

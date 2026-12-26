@@ -138,12 +138,12 @@ def main(temp):
 
     # The line and the frame of the cut have one color. The cut stays the first plot.
     figure = lambda: bridge._canvas.figure
-    line = lambda: bridge._cut_map._line
+    line = lambda: bridge._cut_map._lines[0]
     assert to_rgba(line().get_color()) == to_rgba(CUT_COLOR) == figure().axes[0].spines["left"].get_edgecolor()
-    assert figure().axes[0].get_xlabel() == "Energy (eV)" and bridge._cut_map.axes in figure().axes[1:]
+    assert figure().axes[0].get_xlabel() == "Energy (eV)" and bridge._cut_map.axes[0] in figure().axes[1:]
 
     def mouse(name, x, y, **more):
-        px, py = bridge._cut_map.axes.transData.transform((x, y))
+        px, py = bridge._cut_map.axes[0].transData.transform((x, y))
         MouseEvent(name, bridge._canvas, px, py, **more)._process()
 
     bridge._canvas.draw()

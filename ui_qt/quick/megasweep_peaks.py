@@ -1,7 +1,7 @@
 """Marks of likely peaks on the reference spectra, and the energy range chosen with them."""
 from threading import Event
 
-RANGE_VIEWS = ('rc_p2p', 'rc_peak')
+RANGE_VIEWS = ('rc_p2p', 'rc_peak', 'rc_both')
 _REACH = 6  # Pixels around a line that belong to it.
 
 

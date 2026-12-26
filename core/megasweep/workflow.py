@@ -308,6 +308,21 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
         base['title'],base['export_label']=_slice_labels(dataset,p,cut)
         x,y=np.meshgrid(cut['energy'],cut['axis_values'])
         return dict(base,kind='slice',x=x,y=y,z=cut['spectra'],x_label='Energy (eV)',y_label=a.display_axis_name(cut['axis_label']),signal_label=cut['signal_label'],diagnostics=diagnostics,data=cut)
+    if view=='rc_both':
+        # The same spectra for both, so the two maps always belong together.
+        maps=[]
+        for part in RC_PAIR:
+            q=dict(p,view=part)
+            maps.append(_analysis_map(dataset,q,dict(base,parameters=q,title=part),spectra,diagnostics)); _check(cancelled)
+        return dict(maps[0],second=maps[1])
+    return _analysis_map(dataset,p,base,spectra,diagnostics)
+
+
+RC_PAIR=('rc_p2p','rc_peak')
+
+
+def _analysis_map(dataset,p,base,spectra,diagnostics):
+    view=p['view']; diagnostics=dict(diagnostics)
     lo=float(p['energy_min']); hi=float(p['energy_max']); energy=dataset['energy']
     if view=='intensity':
         baseline=p['baseline']

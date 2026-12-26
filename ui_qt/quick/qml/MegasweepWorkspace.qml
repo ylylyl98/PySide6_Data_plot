@@ -48,7 +48,7 @@ Rectangle {
                 AppComboBox {
                     id: quantity
                     objectName: "megasweep_map_quantity"
-                    Layout.preferredWidth: 174
+                    Layout.preferredWidth: 206
                     implicitHeight: 26
                     colors: page.colors
                     readonly property var options: (page.state.parameterGroups || []).find(g => g.key === "data")?.fields.find(f => f.key === "view")?.options.filter(o => o.value !== "slice") || []
