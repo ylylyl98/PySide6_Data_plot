@@ -23,6 +23,9 @@ if __name__ == '__main__':
         from windows_source import acquire_source_instance
         if not acquire_source_instance():
             raise SystemExit(0)
+        if not getattr(sys, "frozen", False):
+            from scripts.source_dependencies import repair_in_background
+            repair_in_background()
 
 import sys
 import os
