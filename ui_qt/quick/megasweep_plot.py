@@ -42,7 +42,106 @@ def undrawn_limits(values, result):
     return shown_limits(values, ax)
 
 
+# The cut, on the map and where it is drawn itself.
+CUT_COLOR = '#0b9e4f'
+
+
+def _cut_places(figure):
+    """The map beside its cut, or above it in a narrow window."""
+    width, height = figure.get_size_inches()
+    if width >= height:
+        grid = figure.add_gridspec(1, 2, width_ratios=(2, 3))
+    else:
+        grid = figure.add_gridspec(2, 1, height_ratios=(2, 3))
+    return grid[0], grid[1]
+
+
+class _CutMap:
+    """The map on which a cut is chosen, with its line."""
+
+    def __init__(self, axes, result, weights, cmap):
+        from matplotlib import patheffects
+        self.axes, self.weights = axes, weights
+        low, high = auto_map_limits(result)
+        draw_map(axes, result, cmap=cmap, vmin=low, vmax=high)
+        axes.set(xlabel=result['x_label'], ylabel=result['y_label'])
+        axes.set_navigate(False)
+        self._limits = axes.get_xlim(), axes.get_ylim()
+        self._line, = axes.plot([], [], color=CUT_COLOR, linewidth=2, scalex=False, scaley=False,
+                                path_effects=[patheffects.withStroke(linewidth=4, foreground='white')])
+
+    def show(self, value):
+        (a, b), (x, y) = self.weights, self._limits
+        if abs(b) * abs(y[1] - y[0]) >= abs(a) * abs(x[1] - x[0]):
+            self._line.set_data(x, [(value - a * edge) / b for edge in x])
+        else:
+            self._line.set_data([(value - b * edge) / a for edge in y], y)
+
+    def value(self, event):
+        x, y = self.axes.transData.inverted().transform((event.x, event.y))
+        return float(self.weights[0] * x + self.weights[1] * y)
+
+
 class MegasweepPlotMixin:
+    _cut_map = None
+    _cut_drag = False
+    _cut_hand = False
+
+    def _need_canvas(self):
+        if self._canvas is not None: return
+        from matplotlib.figure import Figure
+        from matplotlib.backend_bases import NavigationToolbar2
+        from ui_qt.quick.plot_surface import QuickFigureCanvas
+        self._canvas = QuickFigureCanvas(Figure(figsize=(9, 6), dpi=100, layout='constrained'))
+        self._navigation = NavigationToolbar2(self._canvas)
+        self.plotBackendChanged.emit()
+        for name, act in (('button_press_event', self._press_cut), ('motion_notify_event', self._drag_cut),
+                          ('button_release_event', self._release_cut), ('resize_event', self._place_cut)):
+            self._canvas.mpl_connect(name, act)
+
+    def _add_cut_map(self, place):
+        """The map of the scan with the line of the shown cut."""
+        result, values = self._result, self._state['values']
+        beside = result.get('_map_of_cut')
+        data = self._cached_dataset(self._state['source'], self._mode)
+        if beside is None or data is None: return
+        from core.megasweep.workflow import cut_weights
+        used = result['parameters']
+        weights = cut_weights(data, used, bool(beside['parameters']['transformed']))
+        self._cut_map = _CutMap(self._canvas.figure.add_subplot(place), beside, weights, values['cmap'])
+        self._cut_map.show(used['cut_value'])
+
+    def _move_cut_line(self):
+        """The line answers at once. The cut follows when it is calculated."""
+        if self._cut_map is not None and self._steps_slice():
+            self._cut_map.show(self._state['values']['cut_value'])
+            self._canvas.draw_idle()
+
+    def _press_cut(self, event):
+        if event.button == 1 and self._cut_map is not None and event.inaxes is self._cut_map.axes and self._can_step():
+            self._cut_drag = True
+            self.setParameter('cut_value', self._cut_map.value(event))
+
+    def _drag_cut(self, event):
+        from matplotlib.backend_tools import Cursors
+        if self._cut_drag and 1 not in (getattr(event, 'buttons', None) or ()):
+            self._cut_drag = False  # Released outside the window.
+        if self._cut_drag and self._cut_map is not None and self._can_step():
+            self.setParameter('cut_value', self._cut_map.value(event))
+        hand = self._cut_drag or self._cut_map is not None and event.inaxes is self._cut_map.axes
+        if hand != self._cut_hand:
+            self._cut_hand = hand
+            self._canvas.set_cursor(Cursors.HAND if hand else Cursors.POINTER)
+
+    def _release_cut(self, event):
+        if event.button == 1: self._cut_drag = False
+
+    def _place_cut(self, event):
+        if self._cut_map is None: return
+        place, cut_place = _cut_places(self._canvas.figure)
+        self._cut_map.axes.set_subplotspec(place)
+        self._canvas.figure.axes[0].set_subplotspec(cut_place)
+
     def _map_color_limits(self):
         values = self._state['values']
         if values['color_auto']:
@@ -52,21 +151,18 @@ class MegasweepPlotMixin:
     def _render(self):
         if self._closed or not self._current(): return
         try:
-            from matplotlib.figure import Figure
-            from matplotlib.backend_bases import NavigationToolbar2
-            from ui_qt.quick.plot_surface import QuickFigureCanvas
-            if self._canvas is None:
-                self._canvas = QuickFigureCanvas(Figure(figsize=(9, 6), dpi=100, layout='constrained'))
-                self._navigation = NavigationToolbar2(self._canvas)
-                self.plotBackendChanged.emit()
+            self._need_canvas()
             fig = self._canvas.figure
             fig.clear()
             fig.set_facecolor(self._palette.get('inset', '#ffffff'))
-            ax = fig.add_subplot(111)
             result = self._result
             values = self._state['values']
+            self._cut_map = None
+            beside = result.get('_map_of_cut') is not None
+            place, cut_place = _cut_places(fig) if beside else (None, 111)
+            ax = fig.add_subplot(cut_place)
             if result.get('kind') in ('curve', 'line'):
-                ax.plot(result['x'], result.get('values', result.get('y')))
+                ax.plot(result['x'], result.get('values', result.get('y')), color=CUT_COLOR if beside else None)
             else:
                 low, high = self._map_color_limits()
                 image = draw_map(ax, result, cmap=values['cmap'], vmin=low, vmax=high)
@@ -75,7 +171,12 @@ class MegasweepPlotMixin:
             title = result.get('title', '')
             # The conditions of a cut stay on one line, also in a narrow window.
             room = fig.get_figwidth() * 72 / max(1, .55 * len(title))
-            ax.set_title(title, fontsize=max(6, min(11, room)) if result.get('kind') == 'slice' else None)
+            size = max(6, min(11, room)) if result.get('kind') == 'slice' else None
+            if beside:
+                fig.suptitle(title, fontsize=size or 11)
+                self._add_cut_map(place)
+            else:
+                ax.set_title(title, fontsize=size)
             if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
             if not values['y_auto']: ax.set_ylim(values['ymin'], values['ymax'])
             ax.xaxis.set_inverted(values['x_reverse'])
@@ -104,13 +205,8 @@ class MegasweepPlotMixin:
     def _render_reflection_preview(self):
         if self._closed or not self._reflection_preview: return
         try:
-            if self._canvas is None:
-                from matplotlib.figure import Figure
-                from matplotlib.backend_bases import NavigationToolbar2
-                from ui_qt.quick.plot_surface import QuickFigureCanvas
-                self._canvas = QuickFigureCanvas(Figure(figsize=(9, 6), dpi=100, layout='constrained'))
-                self._navigation = NavigationToolbar2(self._canvas)
-                self.plotBackendChanged.emit()
+            self._need_canvas()
+            self._cut_map = None
             fig = self._canvas.figure; fig.clear(); fig.set_facecolor(self._palette.get('inset', '#ffffff'))
             top, bottom = fig.subplots(2, 1, sharex=True)
             data = self._reflection_preview; x = data['energy']
@@ -185,7 +281,10 @@ class MegasweepPlotMixin:
             ax.set_facecolor(background)
             ax.tick_params(colors=text)
             ax.xaxis.label.set_color(text); ax.yaxis.label.set_color(text); ax.title.set_color(text)
-            for spine in ax.spines.values(): spine.set_color(text)
+            framed = self._cut_map is not None and ax is figure.axes[0]
+            for spine in ax.spines.values():
+                spine.set_color(CUT_COLOR if framed else text)
+                if framed: spine.set_linewidth(2)
             legend = ax.get_legend()
             if legend:
                 for label in legend.get_texts(): label.set_color(text)

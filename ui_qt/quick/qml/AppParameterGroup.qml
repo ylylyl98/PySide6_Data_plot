@@ -18,7 +18,10 @@ ColumnLayout {
     readonly property bool showEditors: !collapsible || expanded
     onShowEditorsChanged: if (showEditors) editorsCreated = true
     Component.onCompleted: if (showEditors) editorsCreated = true
+    // Rarely changed settings at the end of a group.
+    property bool unfolded: false
     signal toggleRequested()
+    signal foldToggled()
     spacing: 7
 
     Basic.ToolButton {
@@ -81,10 +84,77 @@ ColumnLayout {
                 readonly property var descriptor: group.descriptors[modelData.key] || ({})
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                visible: modelData.type === "pair"
+                visible: modelData.fold && !group.unfolded ? false : modelData.type === "pair"
                     ? ((group.descriptors[modelData.first] || {}).visible !== false || (group.descriptors[modelData.second] || {}).visible !== false)
                     : modelData.type === "actions" || descriptor.visible !== false
-                sourceComponent: modelData.type === "pair" ? pairEditor : modelData.type === "actions" ? actionsEditor : singleEditor
+                sourceComponent: modelData.type === "pair" ? pairEditor : modelData.type === "actions" ? actionsEditor
+                               : modelData.type === "equals" ? equalsEditor : modelData.type === "fold" ? foldEditor : singleEditor
+                Component {
+                    id: equalsEditor
+                    RowLayout {
+                        id: equation
+                        readonly property var choice: group.descriptors[row.modelData.first] || ({})
+                        readonly property var number: group.descriptors[row.modelData.second] || ({})
+                        spacing: 6
+                        AppParameterField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 76
+                            descriptor: equation.choice
+                            bridge: group.bridge
+                            colors: group.colors
+                            showLabel: false
+                        }
+                        Basic.Label { text: "="; color: group.colors.text }
+                        AppParameterField {
+                            Layout.preferredWidth: 104
+                            Layout.maximumWidth: 104
+                            descriptor: equation.number
+                            bridge: group.bridge
+                            colors: group.colors
+                            showLabel: false
+                        }
+                        Basic.Label {
+                            objectName: "app_parameter_unit_" + row.modelData.second
+                            visible: text.length > 0
+                            text: equation.number.unit || ""
+                            color: group.colors.text
+                        }
+                    }
+                }
+                Component {
+                    id: foldEditor
+                    Basic.ToolButton {
+                        id: fold
+                        readonly property string changed: group.descriptor.foldChanged || ""
+                        objectName: "app_parameter_fold_" + group.schema.key
+                        padding: 0
+                        implicitHeight: Math.max(24, (contentItem ? contentItem.implicitHeight : 0) + 6)
+                        hoverEnabled: true
+                        Accessible.name: group.descriptor.foldTitle || ""
+                        Accessible.description: changed
+                        onClicked: group.foldToggled()
+                        contentItem: RowLayout {
+                            spacing: 6
+                            Basic.Label {
+                                text: group.unfolded ? "▾" : "▸"
+                                color: group.colors.muted
+                            }
+                            Basic.Label {
+                                objectName: "app_parameter_fold_text_" + group.schema.key
+                                Layout.fillWidth: true
+                                text: (group.descriptor.foldTitle || "") + (fold.changed && !group.unfolded ? " · " + fold.changed : "")
+                                color: fold.changed && !group.unfolded ? group.colors.text : group.colors.muted
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                        background: Rectangle {
+                            radius: 4
+                            color: fold.down ? group.colors.pressed : fold.hovered ? group.colors.hover : "transparent"
+                            border.width: fold.visualFocus ? 2 : 0
+                            border.color: group.colors.focus
+                        }
+                    }
+                }
                 Component {
                     id: pairEditor
                     AppRangeField {

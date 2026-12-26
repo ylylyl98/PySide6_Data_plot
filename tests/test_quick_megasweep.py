@@ -274,7 +274,7 @@ with TemporaryDirectory() as directory:
         bridge._canvas.figure.axes[0].set_ylim(-.5, .5)
         bridge.setParameter('y_reverse', True)
         assert bridge._canvas.figure.axes[0].get_ylim() == (.5, -.5)
-        def held_export(result, directory, *, parameters=None):
+        def held_export(result, directory, *, parameters=None, unused=()):
             exported_parameters.update(parameters)
             assert gate.wait(5)
             output = root / 'receipt.csv'; output.write_text('saved')

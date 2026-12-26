@@ -170,6 +170,39 @@ def _fixed_axis(dataset,p,cut):
     return (a.display_axis_name(match[1]),match[2].strip()) if match else (a.display_axis_name(label),'')
 
 
+def name_fixed_axis(values,mode):
+    """Earlier pages could choose the fixed axis by its place on a map. Say which axis it is, for the same cut."""
+    if values['cut_coordinates'] != 'explicit':
+        if mode != 'Transport': values['cut_type']=_params(values)['cut_type']
+        values['cut_coordinates']='explicit'
+    return values
+
+
+def fixed_axis_unit(dataset,parameters):
+    p=_params(parameters, dataset)
+    if dataset['mode']=='Transport': return str(dataset.get('units',{}).get(p['cut_type'],'')).strip()
+    none=np.empty(0)
+    _,_,first,second=a._line_cut_coordinates(none,none,p['cut_type'],float(p['ratio']),bool(p['tg_is_y']),p['convention'],
+        _cut_axis_space(dataset),dataset['x_name'],dataset['y_name'])
+    return _fixed_axis(dataset,p,dict(fixed_axis_label=first if p['cut_type'] in ('x','doping') else second))[1]
+
+
+def cut_weights(dataset,parameters,transformed=False):
+    """(a, b) so that a·x + b·y is the fixed value at a point of the map, in its original or transformed axes."""
+    p=_params(parameters, dataset)
+    if dataset['mode']=='Transport':
+        return (1.,0.) if p['cut_type']==p['x_column'] else (0.,1.)
+    x,y=np.array([1.,0.]),np.array([0.,1.])
+    first,second,_,_=a._line_cut_coordinates(x,y,p['cut_type'],float(p['ratio']),bool(p['tg_is_y']),p['convention'],
+        _cut_axis_space(dataset),dataset['x_name'],dataset['y_name'])
+    weights=np.asarray(first if p['cut_type'] in ('x','doping') else second,float)
+    if transformed:
+        axes=a.compute_transformed_coords(x,y,float(p['ratio']),bool(p['tg_is_y']),p['convention'])
+        weights=np.linalg.solve(np.asarray(axes,float).T,weights)
+    weights=np.where(np.abs(weights)<1e-9*np.abs(weights).max(),0.,weights)
+    return float(weights[0]),float(weights[1])
+
+
 def _slice_labels(dataset,p,cut):
     """The conditions of a cut in one line, and the name of its files."""
     from .acquisition import scan_conditions

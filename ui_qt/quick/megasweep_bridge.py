@@ -55,7 +55,7 @@ def _resolve_reflection_energies(data, values):
         values['energy_target'] = float(measured[np.argmin(np.abs(measured - (lo + hi) / 2))])
 
 
-_CUT_KEYS = ('cut_type', 'cut_axis', 'cut_coordinates', 'cut_value')
+_CUT_KEYS = ('cut_type', 'cut_value')
 # Any of these can change which fixed values are measured.
 _CUT_SETTINGS = ('view', 'transformed', 'ratio', 'convention', 'tg_is_y', 'epsilon', 'min_points', 'exact_coordinates')
 
@@ -83,7 +83,7 @@ def _settle_cut(data, values, kept=False):
     """Move the fixed value of a cut to the nearest one that is measured. ``kept`` leaves a saved cut that has points."""
     from core.megasweep.workflow import slice_choices, slice_point_counts
     if data['mode'] != 'Transport' and data.get('axis_space') == 'generic' and data.get('top_gate_axis') is None:
-        if values['cut_coordinates'] == 'explicit' and values['cut_type'] in ('doping', 'efield'):
+        if values['cut_type'] in ('doping', 'efield'):
             values.update(cut_type='x', cut_value=0.)
     choices = slice_choices(data, values)
     if not choices:
@@ -91,6 +91,41 @@ def _settle_cut(data, values, kept=False):
     if kept and data['mode'] != 'Transport' and slice_point_counts(data, values, [values['cut_value']])[0]:
         return
     values['cut_value'] = min(choices, key=lambda value: abs(value - values['cut_value']))
+
+
+# What changes the map beside a cut. Its own settings do not.
+_MAP_SETTINGS = ('x_column', 'y_column', 'channel', 'direction', 'pass_index', 'transformed', 'energy_min', 'energy_max',
+                 'energy_target', 'baseline', 'auto_baseline', 'sg_window', 'sg_poly', 'rc_feature', 'background_role',
+                 'background_average', 'background_scale', 'auto_background_scale', 'background_scale_frame',
+                 'background_scale_x', 'background_scale_y', 'auto_scale_windows', 'background_scale_windows')
+
+
+def _map_of_cut(data, values, backgrounds, view, cancelled):
+    """The map on which the fixed value is chosen. Kept with the dataset, as each step asks again."""
+    import numpy as np
+    from core.megasweep.workflow import analyze
+    used = [values[key] for key in _MAP_SETTINGS]
+    if values['transformed']:
+        used += [values[key] for key in ('ratio', 'convention', 'tg_is_y')]
+    key = repr((view, used, backgrounds))
+    kept = data.get('_map_of_cut')
+    if kept is not None and kept[0] == key:
+        return kept[1]
+    result = None
+    try:
+        result = analyze(data, dict(values, view=view), backgrounds, cancelled)
+        if view == 'intensity' and not np.isfinite(np.asarray(result['z'], float)).any():
+            energy = data['energy'][np.isfinite(data['energy'])]
+            result = analyze(data, dict(values, view=view, energy_min=float(energy.min()), energy_max=float(energy.max())),
+                             backgrounds, cancelled)
+        auto_map_limits(result)
+    except InterruptedError:
+        raise
+    except Exception:
+        # The cut itself needs no map.
+        result = _map_of_cut(data, dict(values, transformed=False), backgrounds, view, cancelled) if values['transformed'] else None
+    data['_map_of_cut'] = key, result
+    return result
 
 
 def _forget_transformed_limits(values):
@@ -120,7 +155,8 @@ def _export_both(data, result, values, other, backgrounds, directory, cancelled)
     for item, used in sorted(maps, key=lambda pair: pair[1]['transformed']):
         if cancelled():
             raise BatchCancelled(saved)
-        unused = ('_display_states',) if used['transformed'] else ('_display_states', 'ratio', 'convention')
+        unused = ('_display_states', 'cut_type', 'cut_axis', 'cut_coordinates',
+                  *(() if used['transformed'] else ('ratio', 'convention')))
         if used['transformed']:
             item = dict(item, export_label=item.get('export_label', item['title']) + '_D-E')
         try:
@@ -362,6 +398,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 saved = {key: value for key, value in saved.items() if key != 'auto_ratio'}
             for key, value in saved.items():
                 if key in state['values'] or key in ('movie_first', 'movie_last', 'movie_stride'): state['values'][key] = value
+            from core.megasweep.workflow import name_fixed_axis
+            name_fixed_axis(state['values'], self._mode)
             restore_export_resolution(state['values'])
             for display in (state['values'], *state['values']['_display_states'].values()):
                 if 'cmap' in display and display['cmap'] not in _MAP_COLORMAPS:
@@ -491,6 +529,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         values.update({key: deepcopy(params[key]) for key in values if key in params})
         # A reopened figure keeps its ratio and is saved alone, so that it replaces itself.
         values.update(auto_ratio=False, save_both_maps=False)
+        from core.megasweep.workflow import name_fixed_axis
+        name_fixed_axis(values, mode)
         restore_export_resolution(values)
         if mode == 'Reflection':
             # Early exports recorded the actual energies without their later Auto flags.
@@ -533,7 +573,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             raise ValueError('Wait for the edited map or cut to finish processing before saving.')
         directory = self._saved_figure.png_path.parent
         result, values = self._result, self._export_values()
-        return lambda: export_result(result, directory, parameters=values)
+        return lambda: export_result(result, directory, parameters=values, unused=('cut_axis', 'cut_coordinates'))
 
     def close_saved_figure(self):
         if self._saved_figure is None: return
@@ -725,7 +765,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             self._invalidate()
             if current: self._result_sequence = self._sequence
             self._save(); self.snapshotChanged.emit(); return
-        if key not in values: return
+        if key not in values or key in ('cut_coordinates', 'cut_axis'): return
         if key == 'cmap' and value not in _MAP_COLORMAPS: return
         old = values[key]
         try:
@@ -757,8 +797,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if key in ('view', 'transformed'):
                 display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
                 values['_display_states'][display_key] = {name: values[name] for name in _DISPLAY_KEYS}
-            if self._mode == 'Reflection' and key == 'view' and old != 'slice':
-                values['last_map_view'] = old
+            if key == 'view' and old != 'slice':
+                if self._mode == 'Reflection': values['last_map_view'] = old
+                else: self._state['map_view'] = old
             if key == 'auto_scale_windows' and not value:
                 from core.megasweep import has_legacy_scale_windows
                 info = self._reference_scale_info()
@@ -778,17 +819,17 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 values['auto_energy_window'] = False
             if self._mode == 'Reflection' and key == 'energy_target':
                 values['auto_energy_target'] = False
-            if key in ('view', 'transformed') or key in _CUT_KEYS[:3]:
+            if key in ('view', 'transformed', 'cut_type'):
                 self._state['earlier_ratio'] = False  # Only the saved picture itself was made with 1.
             if key in _CUT_KEYS or key in _CUT_SETTINGS and values['view'] == 'slice' and key != 'view':
                 self._state['kept_cut'] = False
-            follows_map = key == 'transformed' and values['view'] == 'slice' and values['cut_coordinates'] == 'follow_map'
-            if key in _CUT_KEYS[:3] or follows_map:
+            if key == 'cut_value': self._move_cut_line()
+            if key == 'cut_type':
                 values['cut_value'] = 0.  # A value of the former axis says nothing about this one.
             if (key == 'view' and value == 'slice' and cached and not self._state.get('kept_cut') and self._ratio_is_unknown(cached)
-                    and values['cut_coordinates'] == 'explicit' and values['cut_type'] in ('doping', 'efield')):
+                    and values['cut_type'] in ('doping', 'efield')):
                 values['cut_type'] = 'y'  # Start with a cut that needs no ratio.
-            if cached and values['view'] == 'slice' and (key in _CUT_KEYS[:3] or key in _CUT_SETTINGS):
+            if cached and values['view'] == 'slice' and (key == 'cut_type' or key in _CUT_SETTINGS):
                 _settle_cut(cached, values, self._state.get('kept_cut'))
             if key in ('view', 'transformed'):
                 display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
@@ -902,6 +943,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
         auto_ratio = state['values']['auto_ratio']
         earlier_ratio, kept_cut = state.get('earlier_ratio'), state.get('kept_cut')
+        map_view = ('transport_map' if mode == 'Transport' else
+                    values['last_map_view'] if mode == 'Reflection' else state.get('map_view', 'intensity'))
         self._status = 'Processing Megasweep…'
         def work(cancel):
             from core.megasweep.workflow import analyze, uses_ratio
@@ -922,7 +965,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 suggested_channel = suggestion.get('channel')
                 if suggested_channel not in candidates: suggested_channel = ''
                 values['channel'] = values['channel'] or suggested_channel or (candidates[0] if candidates else '')
-                if values['cut_type'] not in data.get('columns', []):
+                if values['cut_type'] not in (values['x_column'], values['y_column']):
                     values['cut_type'] = values['x_column'] or values['y_column']
                     if values['cut_type']:
                         values['cut_value'] = 0.
@@ -934,6 +977,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 if values['view'] == 'slice':
                     _settle_cut(data, values, kept_cut and values['ratio'] == before)
                 result = analyze(data, values, backgrounds, cancelled=cancel.is_set); error = ''
+                if values['view'] == 'slice':
+                    shown = dict(values, transformed=False) if unknown else values
+                    result['_map_of_cut'] = _map_of_cut(data, shown, backgrounds, map_view, cancel.is_set)
                 if values['color_auto'] and result['kind'] in ('map', 'slice') and not cancel.is_set():
                     # Calculate the initial scale on the analysis worker.
                     auto_map_limits(result)
@@ -1196,15 +1242,17 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             unknown_ratio = other is not None and self._ratio_is_unknown(cached)
             self._export_root = str(state.get('source_root') or Path(path).parent)
             directory = (Path(state['output_directory']) / Path(path).stem if state.get('output_directory') else Path(self._export_root) / 'Processed Data' / 'Megasweep' / Path(path).stem)
+            # The page names the fixed axis itself now, so these no longer tell two results apart.
+            unused = ('cut_axis', 'cut_coordinates', *(('cut_type',) if values['view'] != 'slice' else ()))
             def work(cancel):
                 from core.megasweep.workflow import export_result, export_batch, export_video
                 if unknown_ratio:
-                    saved = _Saved(export_result(result, directory, parameters=values))
+                    saved = _Saved(export_result(result, directory, parameters=values, unused=unused))
                     saved.notice = 'Saved the BG–TG map. Enter the lever-arm ratio to save the D–E map too.'
                     return saved
                 if other is not None:
                     return _export_both(cached, result, values, other, backgrounds, directory, cancel.is_set)
-                if action in ('export', 'save'): return export_result(result, directory, parameters=values)
+                if action in ('export', 'save'): return export_result(result, directory, parameters=values, unused=unused)
                 data = _scan_snapshot(cached, path, mode, values)
                 if action == 'export-batch': return export_batch(data, values, backgrounds, directory, cancelled=cancel.is_set)
                 last_update = 0.
@@ -1336,16 +1384,34 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             return self._result.get('diagnostics', {}).get('background_scale_info', {})
         return {}
 
+    @staticmethod
+    def _fixed_axes(data, values):
+        """What a cut can hold fixed: the two axes of the scan, and doping and E-field of two gates."""
+        names = {'tg': 'TG', 'bg': 'BG', 'doping': 'Doping', 'efield': 'E-field'}
+        if not data:
+            return [(values['cut_type'], names.get(values['cut_type'], values['cut_type'].upper()))]
+        transport = data['mode'] == 'Transport'
+        columns = [values[axis + '_column'] or ('' if transport else data[axis + '_name']) for axis in 'xy']
+        roles = [classify_axis_role(column) for column in columns]
+        titles = [names.get(role) if roles.count(role) == 1 else None for role in roles]
+        titles = [title or display_axis_name(column) for title, column in zip(titles, columns)]
+        if transport:
+            return [(column, title) for column, title in zip(columns, titles) if column]
+        # A scan of doping and E-field themselves keeps the name under which its cut was chosen.
+        keys = [role if values['cut_type'] == role else axis for role, axis in zip(roles, 'xy')]
+        gates = data.get('top_gate_axis') is not None
+        return [*zip(keys, titles), *([('doping', 'Doping (D)'), ('efield', 'E-field (E)')] if gates else [])]
+
     def _groups(self):
         values = self._state['values']; enabled = not (self._busy and self._operation == 'export')
         view = values['view']; mode = self._mode
         choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
             'convention':[('TG+rBG', 'D = TG + r × BG\nE = TG − r × BG'),
-                          ('rTG+BG', 'D = r × TG + BG\nE = r × TG − BG')], 'cut_type':[('doping','Doping'),('efield','Electric field'),('x','Original X'),('y','Original Y')],
+                          ('rTG+BG', 'D = r × TG + BG\nE = r × TG − BG')],
             'derivative':[('spectrum','Spectrum'),('second_derivative','Second derivative')],
             'background_average':[('all_frames','All frames equally'),('file_equal','Files equally'),('first_frame','First frame'),('last_frame','Last frame')],
             'rc_feature':[('auto','Automatic'),('peak','Peak'),('dip','Dip')],
-            'cut_coordinates':[('explicit','Explicit cut type'),('follow_map','Follow map axes'),('original','Original axes'),('transformed','Transformed axes')], 'cut_axis':[('first','First axis'),('second','Second axis')], 'batch_axes':[('selected','Selected axis'),('both','Both axes')]}
+            'batch_axes':[('selected','Selected axis'),('both','Both axes')]}
         cache = next((data for key,data in self._dataset_cache.items() if key[0] == self._state['source'] and key[1] == mode), None)
         current_data = self._dataset_cache.get((self._state['source'], mode, values['x_column'], values['y_column']))
         axes = {}
@@ -1358,26 +1424,15 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                       background_scale_x='Reference ' + axes['x'], background_scale_y='Reference ' + axes['y'],
                       background_scale_frame='Reference frame (blank uses X/Y)')
         choices['tg_is_y'] = [(True, axes['y']), (False, axes['x'])]
-        if mode != 'Transport' and view == 'slice':
-            x, y = axes['x'], axes['y']
-            names = {'tg': 'TG', 'bg': 'BG', 'doping': 'Doping', 'efield': 'E-field'}
-            x, y = (names.get(classify_axis_role(axis), axis) for axis in (x, y))
-            directions = [('x', x), ('y', y), ('doping', 'Doping (D)'), ('efield', 'E-field (E)')]
-            # Other axes have no doping or E-field.
-            gates = not current_data or current_data.get('top_gate_axis') is not None
-            choices['cut_type'] = [item for item in directions if gates or item[0] in ('x', 'y', values['cut_type'])]
-            transformed = values['cut_coordinates'] == 'transformed' or (
-                values['cut_coordinates'] == 'follow_map' and values['transformed'])
-            axis_directions = directions[2:] if transformed else directions[:2]
-            choices['cut_axis'] = [(key, option[1]) for key, option in zip(('first', 'second'), axis_directions)]
-            labels.update(cut_type='Fixed axis', cut_axis='Fixed axis', cut_value='Fixed value', cut_coordinates='Axes', epsilon='Tolerance',
+        if view == 'slice':
+            choices['cut_type'] = self._fixed_axes(cache if mode == 'Transport' else current_data, values)
+            labels.update(cut_type='Fixed axis', cut_value='Fixed value', derivative='Curve', epsilon='Tolerance',
                           min_points='Minimum points')
         if cache:
             columns = cache['columns'] if mode == 'Transport' else cache['axis_columns']
             for key in ('x_column', 'y_column', 'channel'):
                 label = 'Select signal' if key == 'channel' else 'Detect from CSV'
                 choices[key] = [('', label)] + [(str(c), str(c)) for c in columns]
-            if mode == 'Transport': choices['cut_type'] = [(str(c),str(c)) for c in columns]
         def field(key):
             value=values[key]; item=dict(key=key,label=labels.get(key, key.replace('_',' ').title()),value=value,enabled=enabled)
             if key in ('x_column', 'y_column') and mode != 'Transport':
@@ -1398,7 +1453,17 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 if values['auto_ratio'] and current_data.get('ratio_source'):
                     from core.megasweep.acquisition import RATIO_SOURCES
                     item['description'] = RATIO_SOURCES[current_data['ratio_source']]
-            if key == 'cut_value' and current_data and view == 'slice':
+            if key == 'cut_type': item['equals'] = 'cut_value'
+            if key in ('cut_value', 'epsilon') and view == 'slice' and (current_data or mode == 'Transport' and cache):
+                from core.megasweep.workflow import fixed_axis_unit
+                item['unit'] = fixed_axis_unit(current_data or cache, values)
+                if key == 'epsilon' and item['unit']: item['label'] += f" ({item['unit']})"
+            if key == 'cut_value' and mode == 'Transport' and cache and view == 'slice':
+                from core.megasweep.workflow import slice_choices
+                item['choices'] = slice_choices(cache, values)
+                decimals = axis_decimals([*item['choices'], value])
+                item.update(displayDecimals=decimals, valueText=axis_text(value, decimals))
+            if key == 'cut_value' and current_data and mode != 'Transport' and view == 'slice':
                 from core.megasweep.workflow import slice_choices, uses_ratio
                 if self._ratio_is_unknown(current_data) and uses_ratio(current_data, values):
                     return dict(item, enabled=False, unset=True, valueText='')
@@ -1422,15 +1487,9 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                        fields=[field(k) for k in data])]
         if mode != 'Transport':
             top_gate = current_data.get('top_gate_axis') if current_data else None
-            cut_coordinates = values['cut_coordinates']
-            if view != 'slice' or cut_coordinates == 'follow_map':
-                uses_gate_transform = values['transformed']
-            elif cut_coordinates == 'explicit':
-                uses_gate_transform = values['cut_type'] in ('doping', 'efield')
-            else:
-                uses_gate_transform = cut_coordinates == 'transformed'
+            uses_gate_transform = values['cut_type'] in ('doping', 'efield') if view == 'slice' else values['transformed']
             gate_fields = []
-            if view != 'slice' or cut_coordinates == 'follow_map':
+            if view != 'slice':
                 if top_gate is not None or values['transformed']:
                     gate_fields.append(field('transformed'))
             both = self._can_save_both(current_data)
@@ -1444,17 +1503,19 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if gate_fields:
                 groups.append(dict(key='coordinates', title='Gate coordinates', fields=gate_fields))
         if view == 'slice':
-            if mode == 'Transport':
-                cut = ['cut_type', 'cut_value']
-            else:
-                cut_key = 'cut_type' if values['cut_coordinates'] == 'explicit' else 'cut_axis'
-                cut = [cut_key, 'cut_value', 'derivative']
-                if values['derivative'] != 'spectrum': cut.append('derivative_window')
-            groups.insert(0, dict(key='slice', title='Transport cut' if mode == 'Transport' else 'Spectral cut',
-                                  fields=[field(k) for k in cut]))
+            group = dict(key='slice', title='Fixed value', fields=[field(k) for k in ('cut_type', 'cut_value')])
             if mode != 'Transport':
-                groups.append(dict(key='slice_points', title='Cut selection', advanced=True,
-                                   fields=[field(k) for k in ('cut_coordinates', 'epsilon', 'min_points', 'exact_coordinates')]))
+                group['fields'].append(field('derivative'))
+                if values['derivative'] != 'spectrum': group['fields'].append(field('derivative_window'))
+                # Doping and E-field are calculated. Gate values are always compared exactly.
+                matching = ['epsilon', 'min_points', *(['exact_coordinates'] if values['cut_type'] in ('doping', 'efield') else [])]
+                folded = [dict(field(k), fold=True) for k in matching]
+                defaults = new_state(mode)['values']
+                group.update(foldTitle='Matching points', foldChanged=' · '.join(
+                    item['label'] if item['type'] == 'flag' else f"{labels[item['key']]} {item['valueText']} {item.get('unit', '')}".rstrip()
+                    for item in folded if item['value'] != defaults[item['key']]))
+                group['fields'] += folded
+            groups.insert(0, group)
         if processing:
             title = {'rc_p2p': 'Energy window', 'rc_peak': 'Energy window', 'rc_energy': 'Target energy'}.get(view, 'Processing')
             groups.append(dict(key='processing', title=title, fields=[field(k) for k in processing]))
