@@ -186,6 +186,23 @@ def main(temp):
     scan.energies[weak["peak"], frame] = kept
     page._draw_marks()
 
+    # There are two kinds of lines: a doubtful peak looks the same as one that was not found here, and can be clicked, too.
+    styles = lambda: {(line.get_linestyle(), line.get_alpha()) for line in page._mark_artists[::2]}
+    assert styles() == {("-", .9)}, styles()
+    scan.certain[weak["peak"]] = False
+    page._draw_marks()
+    doubtful, = weak_mark()
+    line = page._mark_artists[2 * page._marks.index(doubtful)]
+    assert doubtful["here"] and (line.get_linestyle(), line.get_alpha()) == ("--", .35) and styles() == {("-", .9), ("--", .35)}
+    click(strong["energy"])
+    settle()
+    assert values() != (low, high, False)
+    click(doubtful["energy"])
+    settle()
+    assert values() == (low, high, False)
+    scan.certain[weak["peak"]] = True
+    page._draw_marks()
+
     def drag(start, stop):
         mouse("button_press_event", start)
         for energy in np.linspace(start, stop, 6)[1:]:

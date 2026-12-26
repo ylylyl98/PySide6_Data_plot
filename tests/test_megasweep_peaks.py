@@ -159,11 +159,11 @@ class DenseTests(unittest.TestCase):
     def pair(self, center, width=.0016, phase=np.pi / 2):
         return (np.exp(1j * phase) * 1j / ((self.energy - np.broadcast_to(center, self.x.shape)[:, None]) / width + 1j)).real
 
-    def search(self, weak):
+    def search(self, weak, background=None):
         strong = .25 * (1 + .3 * self.doping)[:, None] * self.pair(1.75 + .005 * self.doping, .004, .7)
         spectra = strong + weak + np.random.default_rng(5).normal(0, .0006, strong.shape)
         return peaks.track_peaks(self.energy, spectra, self.x, self.y, grouping=peaks.gate_grouping(self.x, self.y, (1, 1), (-1, 1)),
-                                 background=np.full(self.energy.size, 1000.))
+                                 background=np.full(self.energy.size, 1000.) if background is None else background)
 
     def only_weak(self, found):
         """The one peak beside the strong one, and where it was found."""
@@ -208,6 +208,27 @@ class DenseTests(unittest.TestCase):
         self.assertGreater(there.mean(), .97)
         for places, expected in ((found.high, center), (found.low, center + .034)):
             self.assertLess(np.percentile(abs(places[i] - expected)[there], 99), .001)
+
+    def constant(self, curve):
+        """The same curve in every spectrum."""
+        return np.tile(curve, (self.x.size, 1))
+
+    def test_a_wide_peak_that_never_changes_is_marked_as_doubtful(self):
+        wide = .03 * np.exp(-.5 * ((self.energy - 1.85) / .005) ** 2) - .02 * np.exp(-.5 * ((self.energy - 1.865) / .005) ** 2)
+        i, there = self.only_weak(found := self.search(self.constant(wide)))
+        self.assertGreater(there.mean(), .85)
+        self.assertLess(np.nanpercentile(abs(found.energies[i] - 1.85), 99), .001)
+        self.assertEqual([mark["certain"] for mark in peaks.marks(None, scan=found)], [True, False])
+        chosen = peaks.recommend_range(found, i)
+        self.assertTrue(1.80 < chosen.low < 1.848 and 1.852 < chosen.high < 1.90, chosen)
+
+    def test_ripples_and_the_background_are_not_marked(self):
+        dent = np.exp(-.5 * ((self.energy - 1.85) / .004) ** 2)
+        ripple = .015 * np.sin(2 * np.pi * (self.energy - 1.70) / .028)
+        for name, curve, background in (("ripple", ripple, None), ("background", .05 * dent - .02 * np.roll(dent, 35), 1000 * (1 - .05 * dent))):
+            with self.subTest(name=name):
+                found = self.search(self.constant(curve), background)
+                self.assertEqual([round(np.nanmedian(row), 2) for row in found.energies], [1.75])
 
     def test_the_search_needs_a_few_times_the_room_of_the_spectra(self):
         import tracemalloc

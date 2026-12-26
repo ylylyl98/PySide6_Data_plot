@@ -64,6 +64,18 @@ class DenseConfig:
     repeat_common: float = 0.95  # that is there at this share of its points,
     repeat_longer: float = 2.0  # has so many times more points,
     repeat_scatter: float = 3.0  # and whose other side is so many times steadier.
+    fixed_smooth_mev: float = 1.0  # A peak that hardly changes is searched in the mean spectrum, smoothed by this.
+    fixed_height: float = 5.0  # It stands out by so many times the smallest change of a strong peak,
+    fixed_around_mev: float = 50.0  # against what is within this,
+    fixed_distance_mev: float = 9.0  # and is this far from the next one.
+    fixed_share: float = 0.5  # More than this share of the points shows it,
+    fixed_light: float = 0.5  # and the reference has this share of its light there.
+    fixed_reach_mev: tuple = (17.0, 30.0)  # Its valley is searched this far out, further only if there is none.
+    fixed_edge_mev: float = 12.0  # The spectrum goes on for this much on both sides.
+    fixed_shift_mev: float = 7.0  # From its place in the mean spectrum, at most.
+    fixed_reference_mev: float = 4.0  # A valley of the reference this close makes it a feature of the reference.
+    ripple_distance_mev: float = 6.0  # Between two crests of a ripple, at least.
+    ripple_scatter: float = 0.2  # Three gaps between crests that differ by less than this share are a ripple.
 
 
 @dataclass(frozen=True)
@@ -1078,6 +1090,62 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         high, low = axis[top], axis[valley]
         height = peak_height(axis, data, smooth, high, low, False, c)
         record(ok, high, low, finer(axis, bend, top), finer(axis, bend, valley), height, False, sigma)
+    # A common line may disappear in the variance spectrum. Offer it
+    # only as a hint: persistence alone cannot establish its origin.
+    if background is not None and sample.size > group.size / 2:
+        counts = np.asarray(background)[finder.order]
+        blur = max(1.2, d.fixed_smooth_mev / 1000 / step)
+        mean = gaussian_filter1d(rows.mean(0), blur)
+        tops, _ = find_peaks(mean, prominence=d.fixed_height * c.change_prominence,
+                             wlen=max(3, round(d.fixed_around_mev / 1000 / step)), distance=max(1, d.fixed_distance_mev / 1000 / step))
+        crests = e[find_peaks(mean, prominence=c.change_prominence,
+                              distance=max(1, d.ripple_distance_mev / 1000 / step))[0]]
+        for index in tops:
+            _check(cancelled)
+            center = e[index]
+            if any(abs(center - np.nanmedian(item[0][0])) < d.strong_around_mev/1000 for item in result):
+                continue
+            if not np.isfinite(counts[index]) or counts[index] < d.fixed_light * np.nanpercentile(counts, 95):
+                continue
+            # Reject repeated spacings and inverse structure in the reference.
+            gaps = np.diff(crests)
+            if any(np.ptp(gaps[j:j+3]) < d.ripple_scatter * np.mean(gaps[j:j+3]) and
+                   crests[j] <= center <= crests[j+3] for j in range(len(gaps)-2)):
+                continue
+            # Broaden only the companion search if a wide line has no
+            # resolved minimum nearby. Keep the same crest search.
+            for radius in (reach / 1000 for reach in d.fixed_reach_mev):
+                axis, data = piece(center-radius, center+radius)
+                if axis.size < 11 or min(center-axis[0], axis[-1]-center) < d.fixed_edge_mev / 1000:
+                    break
+                ref = gaussian_filter1d(counts[np.searchsorted(e, axis)].astype(float), blur)
+                troughs = find_peaks(-ref, prominence=c.change_prominence*counts[index])[0]
+                if np.any(abs(axis[troughs]-center) < d.fixed_reference_mev / 1000):
+                    break
+                smooth = gaussian_filter1d(data, blur)
+                inside = np.flatnonzero(abs(axis-center) <= d.fixed_shift_mev / 1000)
+                k = inside[smooth[:, inside].argmax(1)]
+                left = np.where(axis < axis[k,None], smooth, np.inf).argmin(1)
+                right = np.where(axis > axis[k,None], smooth, np.inf).argmin(1)
+                # Pair only with an actual local minimum, never a cut edge.
+                valleys = np.zeros_like(smooth, dtype=bool)
+                valleys[:,1:-1] = ((smooth[:,1:-1] < smooth[:,:-2]) &
+                                  (smooth[:,1:-1] <= smooth[:,2:]))
+                valleys &= abs(axis - axis[k,None]) >= d.strong_apart_mev / 1000
+                h = np.where(valleys, smooth, np.inf).argmin(1)
+                prominence = smooth[frames,k] - np.maximum(smooth[frames,left], smooth[frames,right])
+                ok = ~empty & (h > 0) & (k > inside[0]) & (k < inside[-1]) & (prominence > c.change_prominence)
+                if ok.mean() <= d.fixed_share:
+                    continue
+                high, low = axis[k], axis[h]
+                fine, valley = finer(axis, smooth, k), finer(axis, smooth, h)
+                height = data[frames,k] - data[frames,h]
+                ok &= np.isfinite(height) & (height > 0)
+                if ok.mean() > d.fixed_share:
+                    values = [fine, height, fine, valley, np.minimum(fine,valley), np.maximum(fine,valley)]
+                    result.append((np.where(ok, values, np.nan), np.where(ok, [high,high,low], np.nan),
+                                   False, True, np.where(ok, [fine,valley], np.nan), False))
+                    break
     if not result:
         return _nothing(finder, group.size)
     # A clipped search can pair a real extremum with a noisy flank.

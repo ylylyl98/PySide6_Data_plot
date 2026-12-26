@@ -121,9 +121,7 @@ class MegasweepPeaksMixin:
         color = self._palette.get('text', '#172b4d')
         limits, last, level = ax.get_xlim(), None, 0
         for mark in self._marks:
-            alpha = .9 if mark['certain'] else .35
-            style = '-'
-            if not mark['here']: alpha, style = .35, '--'
+            alpha, style = (.9, '-') if mark['certain'] and mark['here'] else (.35, '--')
             line = ax.axvline(mark['energy'], color=color, alpha=alpha, linewidth=1, linestyle=style)
             place = ax.transData.transform((mark['energy'], 0))[0]
             level = (level + 1) % 3 if last is not None and place - last < 13 * self._canvas.device_pixel_ratio else 0
