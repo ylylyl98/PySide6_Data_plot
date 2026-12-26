@@ -205,7 +205,7 @@ def load_shg(request: ShgRequest, cancellation=None, previous: ShgProducts | Non
 
 
 def export_shg(products: ShgProducts, cancellation=None, *, include_csv=False, include_cleaned=False,
-               normalized=False):
+               normalized=False, saved_by=""):
     import os
     from tempfile import TemporaryDirectory
     from core.load_cancellation import load_scope, check_load_cancelled
@@ -229,7 +229,7 @@ def export_shg(products: ShgProducts, cancellation=None, *, include_csv=False, i
                 paths = export_shg_workbook(str(root), results=products.results, fits=products.fits,
                     twist=products.twist, fit_settings=request.fit_settings, fit_message=products.fit_message,
                     processed_name=str(staged), include_csv=bool(include_csv), include_cleaned=bool(include_cleaned),
-                    normalized=normalized, note=products.image_note, analyses=[
+                    normalized=normalized, note=products.image_note, saved_by=saved_by, analyses=[
                         dict(found.to_dict(), source=note.to_dict()) for found, note in zip(products.analyses, products.notes)])
                 check_load_cancelled()
                 if products.signatures != fingerprints(dict(request.sources).values()):

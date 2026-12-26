@@ -292,7 +292,7 @@ def _validate(results, fits):
 
 def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=None,
                         fit_message="", processed_name="Processed Data", include_csv=False,
-                        include_cleaned=False, normalized=False, note="", analyses=()):
+                        include_cleaned=False, normalized=False, note="", analyses=(), saved_by=""):
     """Write the workbook, angular plots and settings without overwriting.
 
     Callers reserve a unique analysis directory (and may stage it atomically).
@@ -368,6 +368,8 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
         sheets={table.name: dict(headers=table.headers, data_rows=table.row_count, **table.metadata) for table in tables},
         outputs=[path.name for path in paths.values()],
         output_manifest=[dict(role=key, filename=path.name) for key, path in paths.items()])
+    if saved_by:
+        payload["saved_by"] = saved_by
     if len(results) == 1:
         payload.update(source_csv=results[0].data.source_file, background_csv=results[0].background_file)
     else:

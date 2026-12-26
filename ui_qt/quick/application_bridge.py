@@ -1959,8 +1959,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
             return
         if hasattr(value, "toVariant"):
             value = value.toVariant()
-        if key == "plAutoSave":
-            self._optical_enable(bool(value))
+        if key in ("plAutoSave", "shgAutoSave"):
+            self._optical_enable(key.removesuffix("AutoSave").upper(), bool(value))
             return
         if key == "autoSave" or self._workflow == "drr" and self._review_parameter(key, value):
             if key == "autoSave" and bool(value) != self._auto_enabled:
@@ -2122,11 +2122,19 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
     @Property("QVariantMap", notify=opticalAutoChanged)
     def plAutoSave(self):
         """State of the automatic PL maps. It has its own signal, so saving never refreshes a page."""
-        return self._optical_status()
+        return self._optical_status("PL")
 
     @Slot(result="QVariantList")
     def plAutoSaveDetails(self):
-        return self._optical_details()
+        return self._optical_details("PL")
+
+    @Property("QVariantMap", notify=opticalAutoChanged)
+    def shgAutoSave(self):
+        return self._optical_status("SHG")
+
+    @Slot(result="QVariantList")
+    def shgAutoSaveDetails(self):
+        return self._optical_details("SHG")
 
     @Slot(str)
     def invoke(self, action):

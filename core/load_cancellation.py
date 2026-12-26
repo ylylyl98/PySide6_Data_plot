@@ -27,6 +27,10 @@ class LoadCancellation:
 _current = ContextVar('load_cancellation', default=None)
 
 
+def current_cancellation():
+    return _current.get()
+
+
 def check_load_cancelled():
     cancellation = _current.get()
     if cancellation is not None:

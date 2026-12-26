@@ -1,4 +1,4 @@
-"""PL maps that are saved unattended, on synthetic measurements only."""
+"""PL maps and SHG images that are saved unattended, on synthetic measurements only."""
 from __future__ import annotations
 
 import json
@@ -17,7 +17,7 @@ from core import measurement_kind as kinds
 from core import optical_auto as auto
 from core.drr_run_records import IN_PROGRESS
 from core.measurement_review import list_folder
-from tests.measurement_record_helpers import gate_run
+from tests.measurement_record_helpers import gate_run, motion_run
 
 NAME = "YZ900_p1_3.6KPL_5uW_660nm_730nmc_TGonly"
 PLAIN = "YZ900_p1_3.6KPL_730nmc_0.2sx10_{}_PIXIS"
@@ -32,8 +32,8 @@ class Case(unittest.TestCase):
         self.out = self.root / "Processed Data" / "PL"
 
     def survey(self, since=0., **options):
-        found = auto.survey(self.root, since=since, **options)
-        return found.item and found.item.path.name, dict((Path(n).stem, why) for n, why in found.skipped)
+        found = auto.survey(self.root, since={"PL": since}, **options)
+        return found.item and found.item.path.name, dict((Path(n).stem, why) for n, why, _ in found.skipped)
 
 
 class SurveyTests(Case):
@@ -73,9 +73,9 @@ class SurveyTests(Case):
 
     def test_unattended_and_manual_results_are_known(self):
         path, = gate_run(self.root, [NAME], laser=660.)
-        item = auto.survey(self.root, since=0.).item
+        item = auto.survey(self.root, since={"PL": 0.}).item
         self.out.mkdir(parents=True)
-        auto._remember(item, "PL", [self.out / "a.png"])
+        auto._remember(item, [self.out / "a.png"])
         self.assertEqual(self.survey(), (None, {}))   # Its results do not exist: a person deleted them.
         os.utime(path, (time() - 60,) * 2)
         self.assertEqual(self.survey(), (None, {}))
@@ -99,7 +99,7 @@ class SurveyTests(Case):
     def test_nothing_is_opened_without_a_new_file(self):
         gate_run(self.root, [NAME], laser=660.)
         with patch("core.measurement_review.open_folder", side_effect=AssertionError("opened")):
-            found = auto.survey(self.root, since=time())
+            found = auto.survey(self.root, since={"PL": time()})
         self.assertEqual(found.token, list_folder(self.root))
 
     def test_the_lock_does_not_make_the_sample_look_like_reflection(self):
@@ -118,7 +118,7 @@ class SavingTests(Case):
     def bridge(self, **values):
         from ui_qt.quick.application_bridge import QuickApplicationBridge
         settings = QSettings(str(self.root.parent / "settings.ini"), QSettings.IniFormat)
-        for key, value in {"drr/auto_save": False, "pl/auto_save": True, "pl/auto_save_since": 0., **values}.items():
+        for key, value in {"drr/auto_save": False, "pl/auto_save": True, "pl/auto_save_since": 0., "shg/auto_save": False, **values}.items():
             settings.setValue(key, value)
         bridge = QuickApplicationBridge(settings=settings)
         bridge._optical_timer.stop()
@@ -251,7 +251,7 @@ class SavingTests(Case):
         self.settle(bridge)
         self.assertFalse(self.out.exists())
         bridge.setParameter("plAutoSave", True)
-        self.assertGreater(bridge._optical_since(), time() - 60)
+        self.assertGreater(bridge._optical_since("PL"), time() - 60)
         self.assertFalse(bridge.settings.value("drr/auto_save", type=bool))
 
     def test_linear_and_log_share_one_card_with_the_recorded_light(self):
@@ -262,6 +262,92 @@ class SavingTests(Case):
         self.assertEqual({e["product"] for e in entries}, {"Linear", "Log"})
         self.assertEqual(len({e["view_group"] for e in entries}), 1)
         self.assertTrue(entries[0]["view_group"])
+
+    def shg(self, **values):
+        bridge = self.bridge(**{"pl/auto_save": False, "shg/auto_save": True, "shg/auto_save_since": 0., **values})
+        self.settle(bridge)
+        return bridge
+
+    def packages(self):
+        return sorted((self.root / "Processed Data" / "SHG").glob("*"))
+
+    def test_shg_images_equal_a_manual_save_and_touch_no_page(self):
+        from ui_qt.quick.shg_bridge import ShgBridge
+        path = motion_run(self.root, "YZ900_ref_7mW900nm_hwpIN_450nmc_a", pattern=8)
+        raw = self.files()
+        bridge = self.bridge(**{"pl/auto_save": False, "shg/auto_save": True, "shg/auto_save_since": 0.})
+        self.app.processEvents()
+        refreshed, log = [], list(bridge._log)
+        bridge.snapshotChanged.connect(lambda: refreshed.append(1))
+        self.settle(bridge)
+        self.assertEqual((refreshed, bridge._log), ([], log))
+        self.assertEqual({k: v for k, v in self.files().items() if k in raw}, raw)
+        self.assertEqual(bridge.shgAutoSave["text"], f"Saved SHG images: {path.name}")
+        automatic, = self.packages()
+        page = ShgBridge(settings=bridge.settings)
+        self.addCleanup(page.close)
+        page.setExperimentFolder(str(self.root))
+        page.openFiles("single", [QUrl.fromLocalFile(str(path))])
+        self.wait(lambda: page.snapshot["canExport"])
+        page.invoke("export")
+        self.wait(lambda: page._result_paths)
+        manual, = set(self.packages()) - {automatic}
+        for name in ("shg_angular.png", "shg_polar.png"):
+            self.assertEqual((automatic / name).read_bytes(), (manual / name).read_bytes(), name)
+        a, b = (json.loads((x / "analysis_settings.json").read_text()) for x in (automatic, manual))
+        self.assertEqual(a.pop("saved_by"), "Auto Save")
+        for payload in (a, b):
+            payload.pop("created_utc"), payload.pop("package")
+        self.assertEqual(a, b)
+        self.settle(bridge)
+        self.assertEqual(len(self.packages()), 2)
+
+    def test_shg_without_a_reliable_angle_still_gets_its_images(self):
+        path = motion_run(self.root, "YZ900_900nm_450nmc_weak", amplitude=0.)
+        bridge = self.shg()
+        package, = self.packages()
+        self.assertTrue((package / "shg_angular.png").is_file() and (package / "shg_polar.png").is_file())
+        self.assertIsNone(json.loads((package / "analysis_settings.json").read_text())["angular_fit"])
+        self.assertEqual(bridge.shgAutoSave["text"], f"Saved SHG images without an angle: {path.name}")
+
+    def test_sweeps_are_never_paired_and_a_comparison_replaces_none(self):
+        from core.shg_settings import ShgFitSettings, ShgSettings
+        from ui_qt.quick.shg_workflow import ShgRequest, export_shg, load_shg
+        pair = [motion_run(self.root, f"YZ900_{x}_7mW900nm_450nmc") for x in ("ref", "sample")]
+        settings = ShgSettings(automatic_window=True, automatic_multiplier=True, protect_peak=True)
+        export_shg(load_shg(ShgRequest(str(self.root), "compare", tuple(zip(("reference", "sample"), map(str, pair))), settings, ShgFitSettings())))
+        self.shg()
+        modes = sorted(json.loads((p / "analysis_settings.json").read_text())["mode"] for p in self.packages())
+        self.assertEqual(modes, ["SHG Compare / Twist Angle", "SHG Processing", "SHG Processing"])
+
+    def test_shg_and_pl_have_their_own_switches_and_reasons(self):
+        gate_run(self.root, [NAME], laser=660.)
+        motion_run(self.root, "YZ900_900nm_450nmc_x")
+        short = motion_run(self.root, "YZ900_900nm_450nmc_short", angles=[0., 2., 4., 6., 8., 10.])
+        bridge = self.shg()
+        self.assertFalse(self.out.exists())
+        self.assertEqual(len(self.packages()), 1)
+        self.assertIn(short.name, bridge.shgAutoSave["first"])
+        self.assertIn("turned only 10°", bridge.shgAutoSaveDetails()[0]["reason"])
+        self.assertEqual((bridge.plAutoSave["enabled"], bridge.plAutoSaveDetails()), (False, []))
+        bridge.setParameter("shgAutoSave", False)
+        bridge.setParameter("plAutoSave", True)
+        bridge.settings.setValue("pl/auto_save_since", 0.)
+        motion_run(self.root, "YZ900_900nm_450nmc_y")
+        self.settle(bridge)
+        self.assertEqual((len(list(self.out.glob("*.png"))), len(self.packages())), (2, 1))
+        bridge.setParameter("shgAutoSave", True)   # Only what is measured from now on.
+        self.settle(bridge)
+        self.assertEqual(len(self.packages()), 1)
+
+    def test_both_shg_images_share_one_card(self):
+        from core.report.other import workflow_figures
+        motion_run(self.root, "YZ900_900nm_450nmc_x")
+        self.shg()
+        package, = self.packages()
+        figures = list(workflow_figures(self.root, list(package.glob("*.png")), "shg"))
+        self.assertEqual({f["product"] for f in figures}, {"Angular", "Polar"})
+        self.assertEqual(len({f["_view_group"] for f in figures}), 1)
 
 
 if __name__ == "__main__":

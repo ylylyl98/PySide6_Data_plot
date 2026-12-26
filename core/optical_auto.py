@@ -1,10 +1,13 @@
-"""Which completed PL maps are saved unattended, and what was saved so far.
+"""Which completed PL and SHG measurements are saved unattended, and what was saved so far.
 
-A file is taken only when its experiment record and its name both say PL, its
+A PL file is taken only when its experiment record and its name both say PL, its
 gate sweep is measured to the end, it was finished after the switch was turned
 on, and no result newer than the measurement exists. DR/R never takes a file
 whose name says PL, so no file gets both. One hidden file beside the results
 remembers what was saved: a result that a person deleted does not come back.
+An SHG angle sweep is taken when its record or its columns show one, and it
+covers what a fit needs. Its images are saved also without a reliable angle.
+Sweeps are never paired: a person chooses reference and sample.
 Nothing here changes a measurement or an existing result.
 """
 from __future__ import annotations
@@ -51,6 +54,8 @@ class Item:
     mtime_ns: int
     finished: float
     excitation_nm: float | None = None
+    kind: str = kinds.PL
+    written: float = 0.   # results made later than this hold the complete file
 
     @property
     def name(self):
@@ -66,7 +71,7 @@ class Survey:
     root: Path
     token: object = None          # compare with list_folder(). None: look again at the next check
     item: Item | None = None
-    skipped: tuple = ()           # ((file, reason), ...)
+    skipped: tuple = ()           # ((file, reason, kind), ...). The kind is empty if it concerns all
     recheck: float | None = None  # look again at this time even if no file changed
 
 
@@ -85,14 +90,14 @@ def read(root) -> dict:
     except FileNotFoundError:
         return {}
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise ValueError(f"Cannot read {NAME}. Restore or remove it, then PL is saved again.") from exc
+        raise ValueError(f"Cannot read {NAME}. Restore or remove it, then PL and SHG are saved again.") from exc
 
 
-def _remember(item, kind, paths):
+def _remember(item, paths):
     with _LOCK:
         files = read(item.root)
-        files[item.name] = dict(kind=kind, size=item.size, mtime_ns=item.mtime_ns, finished=item.finished,
-                                saved_utc=datetime.now(timezone.utc).isoformat(), outputs=[p.name for p in paths])
+        files[item.name] = dict(kind=item.kind, size=item.size, mtime_ns=item.mtime_ns, finished=item.finished,
+                                saved_utc=datetime.now(timezone.utc).isoformat(), outputs=[p.relative_to(item.root).as_posix() for p in paths])
         path = _ledger(item.root)
         temporary = path.with_name(f"{NAME}.{uuid4().hex}.tmp")
         try:
@@ -109,10 +114,15 @@ def _saved(entry, item):
 
 
 def _newer_result(root, items):
-    """Names of the files with a PL result that was made after their measurement, by a person or unattended."""
+    """Names of the files with a result of their own that was made after their measurement, by a person or unattended."""
     from core.pl_sources import discover_pl_processing_status
-    found = set()
-    status = discover_pl_processing_status(root, [item.name for item in items])
+    from core.shg_history import scan_shg_history
+    found, status = set(), {}
+    if names := [item.name for item in items if item.kind == kinds.PL]:
+        status.update(discover_pl_processing_status(root, names))
+    if names := [item.name for item in items if item.kind == kinds.SHG]:
+        # A comparison with another sweep does not replace the images of this one.
+        status.update(scan_shg_history(root, names, roles=("single",)).processed_at)
     for item in items:
         try:
             created = datetime.fromisoformat(status[item.name].replace("Z", "+00:00"))
@@ -121,19 +131,43 @@ def _newer_result(root, items):
         except ValueError:
             found.add(item.name)  # A result without a time. It is not known to be older.
             continue
-        if (created if created.tzinfo else created.replace(tzinfo=timezone.utc)).timestamp() >= item.finished:
+        if (created if created.tzinfo else created.replace(tzinfo=timezone.utc)).timestamp() >= item.written:
             found.add(item.name)
     return found
+
+
+def _possible(path, named, since):
+    """Whether a file can be of a kind that is switched on, by its name and folder alone."""
+    if path.parent.name.casefold() == "motion_sweep" or "shg" in path.stem.casefold():
+        return True  # There "ref" names the reference sample of a twist angle.
+    return named != "REF" and (named != "PL" or kinds.PL in since)
+
+
+def _pl_state(opened, item, record):
+    """(whether it is complete, why, end of the measurement, time to look again) of one gate sweep."""
+    from core.pl_completion import gate_sweep
+    path = item.path
+    state = gate_sweep(path, opened.items.get(path), opened.reasons.get(path, ""), record, opened.records, opened.logged)
+    capture = state.capture or opened.items.get(path)
+    return state.ready, state.text, 2 * capture.midpoint - capture.start if capture is not None and capture.run else None, None
+
+
+def _shg_state(item, record, motion):
+    from core.shg_completion import completion
+    state = completion(item.path, record, motion)
+    text = IN_PROGRESS if state.text.startswith("Still being measured") else state.text
+    return state.ready, text, record.run.finished if record is not None else None, state.recheck
 
 
 def survey(folder, *, since, postponed=None, listed=None) -> Survey:
     """The next file to save in this sample, oldest first, and why others are not.
 
+    ``since`` maps each kind that is switched on to the time from which it is saved.
     ``postponed`` maps (root, name) of failed files to (stamp, time of the next attempt).
     """
     from core.load_cancellation import check_load_cancelled
     from core.measurement_review import list_folder, open_folder
-    from core.pl_completion import ERRORS, gate_sweep
+    from core.pl_completion import ERRORS
     from core.pl_sources import classify_pl_source
     listed = listed or list_folder(folder)
     root, csvs, now = listed[0], listed[1], time()
@@ -141,39 +175,51 @@ def survey(folder, *, since, postponed=None, listed=None) -> Survey:
     named = {p: classify_pl_source(p.name) for p, *_ in csvs}
     # A file is never written after its measurement ended earlier. Most checks end here without opening a file.
     candidates = [Item(root, p, size, mtime, mtime / 1e9) for p, size, mtime in csvs
-                  if mtime / 1e9 >= since and named[p] != "REF"]
+                  if since and mtime / 1e9 >= min(since.values()) and _possible(p, named[p], since)]
     candidates = [x for x in candidates if not (e := done.get(x.name)) or (e["size"], e.get("mtime_ns")) != x.stamp]
     if not candidates:
         return Survey(root, listed)
     fresh = any(now - x.finished < SETTLE_SECONDS for x in candidates)
     opened = open_folder(folder, listed)
-    skipped, ready, recheck = [(root.name, text) for text in opened.problems], [], opened.recheck
+    skipped, ready, recheck = [(root.name, text, "") for text in opened.problems], [], opened.recheck
     for item in candidates:
         check_load_cancelled()
         path = item.path
         try:
             record = kinds.record_of(path, opened.records, opened.runs.get(path, ""))
             kind = kinds.classify(path, record, [p for p, *_ in csvs if p.parent == path.parent])
-            if kind.kind != kinds.PL and not (kind.problem and named[path] == "PL"):
+            motion = kind.motion
+            if kind.kind in (kinds.PL, kinds.SHG):
+                what = kind.kind
+            elif kind.problem and motion is not None and (motion.turning or motion.small):
+                what = kinds.SHG
+            elif kind.problem and named[path] == "PL" and motion is None:
+                what = kinds.PL
+            else:
                 continue
-            state = gate_sweep(path, opened.items.get(path), opened.reasons.get(path, ""), record, opened.records, opened.logged)
+            if what not in since:
+                continue
+            if what == kinds.PL:
+                ready_now, text, finished, again = _pl_state(opened, item, record)
+            else:
+                ready_now, text, finished, again = _shg_state(item, record, motion)
+            if again:
+                recheck = min(again, recheck or again)
         except OSError:
-            skipped.append((item.name, "It cannot be opened now, trying again."))
+            skipped.append((item.name, "It cannot be opened now, trying again.", ""))
             recheck = min(now + 60, recheck or now + 60)
             continue
         except ERRORS as exc:
-            skipped.append((item.name, f"It cannot be read: {exc}"))
+            skipped.append((item.name, f"It cannot be read: {exc}", ""))
             continue
-        capture = state.capture or opened.items.get(path)
         # The record keeps its time when the file is copied.
-        finished = 2 * capture.midpoint - capture.start if capture is not None and capture.run else item.finished
-        before = min(finished, item.finished) < since
-        item = Item(root, path, item.size, item.mtime_ns, finished, kind.excitation_nm)
-        if before or _saved(done.get(item.name), item):
+        written = min(finished or item.finished, item.finished)
+        item = Item(root, path, item.size, item.mtime_ns, finished or item.finished, kind.excitation_nm, what, written)
+        if written < since[what] or _saved(done.get(item.name), item):
             continue
-        why = kind.problem or (state.text if not state.ready else kinds.unattended_pl(path, kind, record))
+        why = kind.problem or (text if not ready_now else kinds.unattended_pl(path, kind, record) if what == kinds.PL else "")
         if why:
-            skipped.append((item.name, why))
+            skipped.append((item.name, why, what))
         elif now - item.mtime_ns / 1e9 >= SETTLE_SECONDS:
             ready.append(item)
     newer = _newer_result(root, ready) if ready else ()
@@ -188,27 +234,43 @@ def survey(folder, *, since, postponed=None, listed=None) -> Survey:
     return Survey(root, None if fresh else listed, None, tuple(skipped), recheck)
 
 
-def save_pl(lease, item, cube, params, metadata, *, check=None):
-    """Save the Linear and Log maps of one file under new names. None if it is no longer needed.
+def _keep(lease, item, export):
+    """Run ``export`` under the lock of this sample and remember its files. None if it is no longer needed.
 
-    ``lease`` is used by one thread only. ``params`` has the display of "linear" and "log".
-    ``check`` raises if the measurement was changed after it was loaded.
+    ``lease`` is used by one thread only.
     """
-    from core.export import PL_STAGING, export_pl_beside
     if not lease.hold(item.root, create=True):
         raise Busy
     try:
         if _saved(read(item.root).get(item.name), item) or _newer_result(item.root, [item]):
             return None  # Another window or a person was faster.
+        paths = export()
+        _remember(item, paths.values())
+        return paths
+    finally:
+        lease.release()
+
+
+def save_shg(lease, item, export):
+    """Save the images of one angle sweep. ``export`` writes them into a new folder of their own."""
+    return _keep(lease, item, export)
+
+
+def save_pl(lease, item, cube, params, metadata, *, check=None):
+    """Save the Linear and Log maps of one file under new names. None if it is no longer needed.
+
+    ``params`` has the display of "linear" and "log". ``check`` raises if the
+    measurement was changed after it was loaded.
+    """
+    from core.export import PL_STAGING, export_pl_beside
+
+    def export():
         for left in (item.root / "Processed Data").glob(PL_STAGING + "*"):
             shutil.rmtree(left, ignore_errors=True)  # From a DPTK that ended while it was saving. Only the holder of the lock uses them.
         light = dict(measured_with=dict(excitation_nm=item.excitation_nm)) if item.excitation_nm else {}
-        paths = export_pl_beside(
+        return export_pl_beside(
             str(item.root), item.path.name, processed_name=str(Path("Processed Data") / "PL"),
             check=check, cube_linear=cube, cube_log=cube,
             params_linear=params["linear"], params_log=params["log"], include_original_png=True,
             metadata_input_files=(("measurement", item.name),), metadata_extra={**metadata, **light, "saved_by": "Auto Save"})
-        _remember(item, "PL", paths.values())
-        return paths
-    finally:
-        lease.release()
+    return _keep(lease, item, export)

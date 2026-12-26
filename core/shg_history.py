@@ -40,6 +40,7 @@ def scan_shg_history(
     sources: Sequence[str],
     *,
     ambiguous_sources: set[str] | None = None,
+    roles: Sequence[str] | None = None,
 ) -> ShgHistorySnapshot:
     """Scan SHG metadata and match sources by exact identity where possible.
 
@@ -48,6 +49,7 @@ def scan_shg_history(
     collisions are surfaced as history-unknown through ``ambiguous_sources``.
     Roles are retained so callers can distinguish measurement/reference/sample
     sources from backgrounds without inventing current-parameter semantics.
+    ``roles`` counts only the use of a file in these roles.
     """
     root = Path(experiment_root)
     metadata_root = root / "Processed Data" / "SHG"
@@ -84,6 +86,8 @@ def scan_shg_history(
                 if not isinstance(descriptor, dict):
                     continue
                 role = str(descriptor.get("role", "source")).strip().casefold() or "source"
+                if roles is not None and role not in roles:
+                    continue
                 matched, uncertain = identities.match(
                     relative_path=str(descriptor.get("source_relative_path", "")),
                     path=str(descriptor.get("source_path", descriptor.get("path", ""))),

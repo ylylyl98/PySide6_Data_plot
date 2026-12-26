@@ -399,6 +399,8 @@ Power 支持单个表头式扫描（`Power_uW`、可选 `stage_pos` 和数值波
 
 **Save plots + XLSX** 同时保存直角坐标图 `shg_angular.png`、极坐标图 `shg_polar.png`、可导入 Origin 的工作簿和设置 JSON。工作簿按波长行、角度列保留全部实测光谱。可选 CSV 副本和全波段 cosmic-cleaned 光谱默认关闭，不触发重处理。导出后使用 **Open folder / Copy path** 查看结果。工作表、单位和 Origin 操作见[数据与导出](data-and-exports.md)。
 
+**SHG Auto Save**（默认开启，在状态栏 **Auto Save** 面板中有单独的开关）会为开启之后测完的每个 SHG 转角扫描保存角度图、极坐标图、工作簿和设置，开启前的旧数据不自动补。它使用本页打开文件时的自动积分窗口和半波片设置，与不改设置直接点 **Save plots + XLSX** 的结果相同。主峰或拟合不可靠时照样出图，但不给角度。测量已经结束就会处理，取消或失败也算；文件十分钟没有变化也算结束。没有按计划测完的，至少要转过 90°。图上会写明缺几点、只转了多少度，例如 **318° of a full turn, 20 points missing**。程序不自动配对：请在 **Compare / Twist** 中自己选参考和样品。您保存过的比较不会代替单次扫描的图。文件命名、重试、加入报告和保存记录都与 **PL Auto Save** 相同。
+
 ## MCD 与 MCD Peak Shift
 
 MCD 加载含数值 `B_T`、角度和波长列的 B 扫描 CSV，配对相反角度帧，扣可选分角度 dark/offset 光谱，并以各角度自身近零场参考归一化。在选定实际 B 下检查原始/校正配对光谱和 MCD 截线。来源、dark 参考及输出目录对话框职责不同；改输出目录保留来源选择。
