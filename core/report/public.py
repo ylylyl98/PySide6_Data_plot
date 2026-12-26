@@ -3,7 +3,7 @@
 import math
 import re
 
-from . import acquisition, backgrounds, gate_maps, measured_light
+from . import acquisition, backgrounds, data_files, gate_maps, measured_light
 from .render import _page_data
 
 
@@ -59,6 +59,8 @@ def _versions(row, versions):
         digest = original.get("dat_sha256", row.get("dat_sha256") if ordinary or matched_latest else None)
         if isinstance(digest, str) and _DIGEST.fullmatch(digest):
             version["dat_sha256"] = digest
+        if data_file := data_files.public(original.get("data_file")):
+            version["data_file"] = dict(data_file, name=_name(data_file["name"]))
         if acquisition.WEBSITE_READY:
             version.update({k: v for k, v in (original.get("shg") or {}).items() if k in measured_light.SHG_FIELDS})
     return versions
@@ -192,7 +194,7 @@ def check_history(previous, model):
         versions = figures.get(figure["id"], [])
         if len(versions) < len(figure["versions"]) or any(
                 old.get(k) != new.get(k) for old, new in zip(figure["versions"], versions)
-                for k in ("src", "when", "dat_sha256") if k in old):
+                for k in ("src", "when", "dat_sha256", "data_file") if k in old):
             raise ValueError(f'The published history of "{figure.get("title") or figure["id"]}" would change. '
                              "The previous NAS report was kept.")
 

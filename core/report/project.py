@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .render import render_html
 from . import unified
-from . import acquisition, fixed_gate
+from . import acquisition, data_files, fixed_gate
 from .acquisition import label
 
 
@@ -496,6 +496,10 @@ class Report:
                 for version in figures[entry["id"]]["versions"]:
                     if version["src"] == f'images/{entry["png_sha256"]}.png':
                         version["shg"] = results
+            data_files.bind(figures[entry["id"]], entry)
+        for row in figures.values():
+            for name in ("data_file", "_dat_verified"):  # Known for a version, not for its figure.
+                row.pop(name, None)
         if backgrounds.enabled(self):
             backgrounds.assign(figures, eligible, accepted)
         if previews:
@@ -542,6 +546,8 @@ class Report:
                 version.update(average_count=fig["average_count"], source=fig["source"])
             if fig.get("average_series"):
                 version.update(average_batches=fig["average_batches"], dat_sha256=fig["dat_sha256"])
+            if fig.get("workflow") == "PL" and fig["versions"][-1].get("dat_sha256") == fig["dat_sha256"]:
+                version.update(dat_sha256=fig["dat_sha256"], edited=True)  # The same data, drawn again in the report.
             if is_full(fig):
                 figures = {f["id"]: f for f in self.data["figures"]}
                 next_part(figures, fig, version)

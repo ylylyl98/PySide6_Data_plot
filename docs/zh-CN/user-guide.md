@@ -538,6 +538,7 @@ Windows 上，只要至少有一份已绑定的报告启用了自动更新，打
 - NAS 上存放各样品报告的总目录每台电脑设一次：**File → NAS reports folder…**，或
   `python -m core.report --nas-folder "<report-share>/_dptk_reports"`。
   没有设置时报告只存在本机。DPTK 不会从其他报告的发布位置或映射盘推断目录。设置一次后自动补发。
+  选各样品报告的上一级目录，不要选某个样品的目录。每个样品发布到其中的 `<样品>` 子目录。
 - NAS 断开时报告先存在本机，恢复后由 Windows 后台更新补发。需要开启 **Keep reports updated after closing DPTK**。
 - 清空（`--nas-folder -`）或更换总目录后，自动登记的发布立即停止，报告改等新目录。用 `--nas-link` 单独登记的报告不受影响。
 - 样品文件夹里已有报告时，DPTK 不读入、不改动，只提示用 **Link report folder…** 手动关联。

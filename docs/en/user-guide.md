@@ -596,6 +596,8 @@ sample's `Processed Data`, never beside the raw data. Results saved in REF earli
   `python -m core.report --nas-folder "<report-share>/_dptk_reports"`.
   Until then reports stay on this PC. DPTK never derives the folder from other reports or mapped drives. Setting it
   once also publishes the reports that already exist.
+  Choose the parent folder of all sample reports, not the folder of one sample. Each sample is published to its own
+  `<sample>` folder in it.
 - While the NAS is away, the report stays on this PC. The Windows background updater publishes it later. Keep
   **Keep reports updated after closing DPTK** on.
 - Clearing (`--nas-folder -`) or changing that folder stops automatic publication at once. The reports wait for the new

@@ -105,8 +105,45 @@ def _picture(metadata, content, root, version, dat):
     return None
 
 
-def _files(root, row, version):
-    """DAT, metadata and PNG of one version. All three must belong together."""
+def _data_file(root, stored):
+    """CSV or workbook, settings and PNG of a version without a DAT."""
+    paths = [root / stored["data_file"]["files"][name] for name in ("data", "metadata", "png")]
+    items = [_read(path, root)[0] for path in paths]
+    wanted = stored["data_file"]["sha256"], stored["src"].removeprefix("images/").removesuffix(".png")
+    if (items[0].digest, items[2].digest) != wanted:
+        raise DataNotReady(f'"{paths[0].name}" does not match its report version.')
+    return items
+
+
+def _lost(root, row, stored):
+    """A file that was complete when it was imported is gone or replaced. Waiting would not bring it back.
+
+    The figure itself is safe in the report, so it is published without waiting. DR/R keeps waiting.
+    """
+    if row.get("workflow") == "DRR":
+        return False
+    picture = stored["src"].removeprefix("images/").removesuffix(".png")
+    if found := stored.get("data_file"):
+        wanted = {found["files"]["data"]: found["sha256"], found["files"]["metadata"]: None, found["files"]["png"]: picture}
+    else:
+        wanted = {row["dat"]: stored.get("dat_sha256"), row["metadata"]: None}
+        if not stored.get("edited"):
+            wanted[row["png"]] = picture
+    for path, digest in wanted.items():
+        try:
+            if sha256((root / path).read_bytes()).hexdigest() != digest and digest:
+                return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def _files(root, row, version, stored):
+    """The data, metadata and PNG of one version. All must belong together."""
+    if stored.get("data_file"):
+        return _data_file(root, stored)
     title = row.get("title") or row["id"]
     candidates = []
     if row.get("dat") and row.get("metadata"):
@@ -120,6 +157,11 @@ def _files(root, row, version):
         if not metadata.is_file():
             continue
         sidecar, content = _read(metadata, root)
+        if stored.get("edited"):  # Drawn in the report. Its picture is only there.
+            data, _ = _read(dat, root)
+            if data.digest == version["dat_sha256"]:
+                return data, sidecar
+            continue
         if picture := _picture(metadata, content, root, version, dat):
             data, _ = _read(dat, root)
             if data.digest == version["dat_sha256"]:
@@ -136,11 +178,19 @@ def _digest_of(path):
 
 
 def new_versions(report, model, known):
-    """Versions the NAS index does not have yet. Published history is left alone."""
-    seen = {figure["id"]: len(figure["versions"]) for figure in known["figures"]} if known else {}
+    """Versions whose data the NAS index does not state yet, each with its local record.
+
+    This includes published versions that only now learn which file they show."""
+    seen = {figure["id"]: figure["versions"] for figure in known["figures"]} if known else {}
     rows = {row["id"]: row for row in report.data["figures"]}
-    return [(rows[figure["id"]], version) for figure in model["figures"]
-            for version in figure["versions"][seen.get(figure["id"], 0):] if version.get("dat_sha256")]
+    found = []
+    for figure in model["figures"]:
+        row, before = rows[figure["id"]], seen.get(figure["id"], [])
+        for i, version in enumerate(figure["versions"]):
+            stated = [k for k in ("dat_sha256", "data_file") if version.get(k)]
+            if stated and (i >= len(before) or any(k not in before[i] for k in stated)):
+                found.append((row, version, row["versions"][i]))
+    return found
 
 
 def _stamp(path):
@@ -264,11 +314,13 @@ class Gate:
 
     def prepare(self, model, known):
         rows, problems, items = {}, [], {}
-        for row, version in new_versions(self.report, model, known):
+        for row, version, stored in new_versions(self.report, model, known):
             self.check()
             try:
-                files = _files(self.root, row, version)
+                files = _files(self.root, row, version, stored)
             except DataNotReady as error:
+                if _lost(self.root, row, stored):
+                    continue
                 problems.append(dict(figure=row["id"], reason=str(error)))
                 continue
             for item in files:

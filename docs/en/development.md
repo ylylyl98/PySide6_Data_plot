@@ -66,6 +66,12 @@ branch switching or forced local history changes are performed. It does not
 automatically install newer versions of already-present dependencies; use
 `pip install -r requirements.txt` when a release changes required versions.
 
+`cryptography` only checks the signature of new website layouts for local reports. DPTK
+starts without it. If it is missing, `scripts/source_dependencies.py` installs it in the
+background after the window opens, also at the first start after an older launcher updated
+the checkout. A failure is shown once, recorded in
+`%LOCALAPPDATA%\DPTK\logs\source-dependencies.log` and tried again at each start.
+
 A per-checkout Windows mutex is held from before the update check through the
 main process lifetime, including normal direct `run_qt.py` launches. Another
 launch only requests window activation, including restoring a minimized window.

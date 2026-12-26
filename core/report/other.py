@@ -10,7 +10,7 @@ import re
 
 from PIL import Image
 
-from . import acquisition, gate_maps, measured_light
+from . import acquisition, data_files, gate_maps, measured_light
 from .catalog import _date, _inside, _shared_conditions, _source_key, _source_name
 
 
@@ -181,6 +181,8 @@ def workflow_figures(root, batch, workflow):
                 if png.stem in ("shg_angular", "shg_polar"):  # Two views of one analysis.
                     fields["_view_group"] = sha256(json.dumps(
                         [kind, meta.relative_to(root).as_posix(), payload.get("created_utc")]).encode()).hexdigest()[:24]
+            if meta and (data_file := data_files.describe(root, png, meta, kind, payload)):
+                fields["data_file"] = data_file
             source_keys = [_source_key(s) for s in sources]
             identity = [kind, product, digest, source_keys or [png.parent.name, png.name]]
             series = sha256(json.dumps([kind, product, source_keys], sort_keys=True).encode()).hexdigest()

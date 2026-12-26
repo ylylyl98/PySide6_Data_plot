@@ -39,6 +39,8 @@ Windows 双击 **`Data_Plot_App.bat`** 即可准备 `.venv`、在实际桌面目
 
 每次新启动要求当前分支为 `main`，且 `branch.main.remote` 指定有效远端、`branch.main.merge` 为 `refs/heads/main`。仅从该远端获取最新 `main`，并仅对干净工作区执行快进更新。有已暂存/未暂存/未跟踪修改、分支不符或 detached HEAD、缺失跟踪配置、正在进行的 Git 操作、本地领先或历史分叉、被忽略文件的覆盖冲突、网络或 Git 失败时，英文提示 **Source was NOT updated** 并解释原因，点击 **OK** 启动本地版本。不会自动 stash、reset、clean、切换分支或强改本地历史；抓取禁止交互认证并设超时。现有依赖不会自动升级版本，需求版本改变时请执行 `pip install -r requirements.txt`。
 
+`cryptography` 只用来核对本地报告新版网站页面的签名，缺少时 DPTK 照常启动。`scripts/source_dependencies.py` 会在窗口打开后于后台补装，旧启动器刚更新完的那次启动也会补。失败只弹窗提示一次，记录在 `%LOCALAPPDATA%\DPTK\logs\source-dependencies.log`，以后每次启动再试。
+
 更新开始前即持有按源码目录隔离的 Windows 互斥锁，持续到主应用进程退出；直接执行 `run_qt.py` 的正常启动也参与保护。重复启动只激活现有窗口（最小化时恢复），不会更新代码。启动错误日志位于 `%LOCALAPPDATA%\DPTK\logs\source-launcher.log`；可设置 `DPTK_DEBUG_CONSOLE=1` 后运行批处理以查看控制台输出。
 
 独立分析子进程也持有共享代码锁，主窗口退出后仍打开的分析窗口同样阻止更新。另有保守的进程检查保护尚未采用新锁的旧版本；无法可靠检查时跳过更新，不关闭已有进程。

@@ -16,7 +16,7 @@ from PIL import Image
 from core.pptx_figure_edit import figure_params
 from core.pptx_figure_index import FigureIndex
 from core.provenance import sha256_file
-from . import acquisition, fixed_gate, measured_light
+from . import acquisition, data_files, fixed_gate, measured_light
 from .average_key import average_fields
 
 
@@ -219,6 +219,7 @@ def _entry(root, record, payload, dat_digest, png_digest):
     if record.workflow == "pl":
         entry["_light"] = measured_light.excitation([_source_name(item) for item in sources],
                                                     (payload.get("measured_with") or {}).get("excitation_nm"))
+        entry["_dat_verified"] = data_files.pl_dat_agrees(payload, dat, dat_digest)
     if record.workflow == "drr":
         from core.drr_export_title import background_label
 
