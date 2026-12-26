@@ -23,6 +23,7 @@ from core.drr_run_plan import Unreadable
 
 PL, REF, SHG, POWER, BACKGROUND, UNKNOWN = "PL", "Ref", "SHG", "power sweep", "background", "unknown"
 LOOKS_REFLECTED = "The record says PL, but this looks like reflection"
+WAITS_FOR_RUN = "The laser wavelength is not recorded. It waits for the end of its run, in case a background follows."
 HALF_TOLERANCE = .02   # of the excitation wavelength against twice the spectrometer center
 MIN_TURN_DEG = 45.
 _FIELDS = ("motion_axes", "experiment_type", "measurement_mode", "laser_nm", "pm_wl_nm", "center_nm")
@@ -320,3 +321,18 @@ def classify(path, record=None, neighbours=()) -> Kind:
     if sweep and sweep != "dual_gate_sweep":
         return Kind(PL, basis, f"A sweep of the type {sweep} is not one gate map.", laser, where if laser else "")
     return Kind(PL, basis, "", laser, where if laser else "", () if laser else ("The laser wavelength is not recorded.",))
+
+
+def unattended_pl(path, kind, record) -> str:
+    """Why this PL measurement needs a person, or "". The filename must say PL as well: DR/R takes the others."""
+    from core.pl_sources import classify_pl_source
+    if kind.kind != PL or kind.problem:
+        return kind.problem or "It is not PL."
+    if record is None:
+        return "No experiment record says that this is PL."
+    if classify_pl_source(path.name) != "PL":
+        return "The record says PL, but the filename does not."
+    if not kind.excitation_nm and record.run.running:
+        # Its background may still follow. Then it is reflection, see classify().
+        return WAITS_FOR_RUN
+    return ""

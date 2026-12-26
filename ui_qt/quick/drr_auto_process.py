@@ -1440,7 +1440,7 @@ class DrrAutoMixin:
     def _auto_report(self, paths, folder=None):
         # The report decides whether it shows only the default or every background.
         if paths and (self._report_bridge is not None or self._report_links is not None):
-            self._reports().outputs(folder or self._auto_folder or self._folder, "drr", [Path(p) for p in paths])
+            self._reports().outputs(folder or self._auto_folder or self._folder, "drr", [Path(p) for p in paths], unattended=True)
 
     def _auto_entry(self):
         """Saved backgrounds of the displayed group, cached until one changes."""

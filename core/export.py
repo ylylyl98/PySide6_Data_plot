@@ -73,6 +73,7 @@ EXPORT_AXES_RECT = (0.16, 0.12, 0.76, 0.72)
 # figure while retaining the already computed DAT product.
 HEATMAP_PNG_RENDER_VERSION = 3
 DEFAULT_PROCESSED = "Processed Data"
+PL_STAGING = ".pl-export-"  # Folders beside the results while an automatic PL export is written.
 EXPORT_METADATA_SCHEMA_VERSION = 1
 
 
@@ -701,14 +702,16 @@ def export_pl_pngs_and_dat(
     processed_name: str = DEFAULT_PROCESSED,
     metadata_input_files: Iterable[tuple[str, str]] = (),
     metadata_extra: dict | None = None,
+    names_in: Path | None = None,
 ) -> Dict[str, Path]:
+    """``names_in`` is the folder whose names must be free, if the files will be moved there."""
     out_dir = ensure_processed_dir(folder, processed_name)
     selected_params = {"linear": params_linear, "log": params_log}
     wide_suffixes = tuple(f"_{name}_{float(params.png_width_scale)}x.png"
                          for name, params in selected_params.items()
                          if include_original_png and params.png_width_scale > 1.0)
     safe = _unique_result_stem(
-        out_dir,
+        names_in or out_dir,
         f"{Path(file_name).stem}_PL",
         ("_linear.dat", "_linear.metadata.json", "_linear.png", "_log.png", "_side_by_side.png", *wide_suffixes),
     )
@@ -779,6 +782,42 @@ def export_pl_pngs_and_dat(
         ),
     )
     return paths
+
+
+def export_pl_beside(folder: str, file_name: str, *, processed_name: str, check=None, metadata_extra=None, **options) -> Dict[str, Path]:
+    """Export PL maps under names that are free, also if another program saves at the same moment.
+
+    Everything is written in a hidden folder first. The metadata appears last, so
+    a result is never seen half finished. ``check`` may raise until nothing has
+    been given its name yet.
+    """
+    out_dir = ensure_processed_dir(folder, processed_name)
+    for _ in range(20):
+        hidden = out_dir.with_name(f"{PL_STAGING}{uuid4().hex}")
+        made = []
+        try:
+            paths = export_pl_pngs_and_dat(folder, file_name, processed_name=str(hidden.relative_to(folder)), names_in=out_dir,
+                                           metadata_extra=metadata_extra, **options)
+            metadata = paths["dat"].with_suffix(".metadata.json")
+            if metadata_extra and "pl_display" in metadata_extra:
+                payload = json.loads(metadata.read_text(encoding="utf-8"))
+                payload["pl_display_output"] = dict(filename=paths["dat"].name, sha256=hashlib.sha256(paths["dat"].read_bytes()).hexdigest())
+                metadata.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            if check is not None:
+                check()
+            for path in (*paths.values(), metadata):
+                target = out_dir / path.name
+                _promote(path, target, True)
+                made.append(target)
+            return {key: out_dir / path.name for key, path in paths.items()}
+        except BaseException as exc:
+            for path in made:  # Created a moment ago by this call.
+                path.unlink(missing_ok=True)
+            if not isinstance(exc, FileExistsError):
+                raise
+        finally:
+            shutil.rmtree(hidden, ignore_errors=True)
+    raise OSError(f"No free name was found for the PL maps of {file_name}.")
 
 
 def _drr_grid_token(sg_mode_label: str) -> str:

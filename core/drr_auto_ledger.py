@@ -38,6 +38,9 @@ class FolderLease:
     def __init__(self):
         self._stream = self._folder = None
 
+    def _file(self, folder):
+        return _path(folder).with_name(self.NAME)
+
     def hold(self, folder, *, create=False):
         """True when held, False when another window holds it, None before the first save.
 
@@ -47,7 +50,7 @@ class FolderLease:
         if self._stream is not None and self._folder == folder:
             return True
         self.release()
-        path = _path(folder).with_name(self.NAME)
+        path = self._file(folder)
         if create:
             path.parent.mkdir(parents=True, exist_ok=True)
         elif not path.parent.is_dir():

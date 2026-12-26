@@ -202,12 +202,13 @@ class ReportBridge(QObject):
             return
         self.outputs(receipt.request.folder, receipt.request.workflow, [v.path for v in receipt.outputs])
 
-    def outputs(self, folder, workflow, paths):
+    def outputs(self, folder, workflow, paths, unattended=False):
+        """Add exported results. An unattended save never replaces the figure that is being edited."""
         if not folder or not paths or self._closed:
             return
         if self._linking or self.samples.busy(folder):
             # An export may finish while the first history import is scanning.
-            self._deferred.append((folder, workflow, tuple(paths)))
+            self._deferred.append((folder, workflow, tuple(paths), unattended))
             return
         root = sample_root(folder) if workflow == "drr" else Path(folder)
         reports = self.registry
@@ -220,7 +221,7 @@ class ReportBridge(QObject):
         for key, info in matches:
             if info["auto"]:
                 payload = {"workflow": workflow}
-                if self.editing and self.editing[:2] == (key, workflow):
+                if not unattended and self.editing and self.editing[:2] == (key, workflow):
                     payload["editing"] = self.editing[2]
                     self.editing = None
                 self._submit("auto", key, payload, tuple(Path(v) for v in paths))
@@ -333,8 +334,8 @@ class ReportBridge(QObject):
             self._reports()
             if not self._linking:
                 deferred, self._deferred = self._deferred, []
-                for folder, workflow, paths in deferred:
-                    self.outputs(folder, workflow, paths)
+                for item in deferred:
+                    self.outputs(*item)
         if error:
             self._failed(error)
             return

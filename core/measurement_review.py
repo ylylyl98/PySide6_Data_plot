@@ -46,11 +46,12 @@ class Folder:
     items: dict = field(default_factory=dict)     # complete captures of the DR/R catalog
     reasons: dict = field(default_factory=dict)
     problems: list = field(default_factory=list)
+    recheck: float | None = None                  # when an unchanged file may count as complete
 
 
-def open_folder(folder) -> Folder:
-    """List one sample and read its records once."""
-    from core.drr_quick_review import _read_log, review_catalog, review_inventory
+def list_folder(folder) -> tuple:
+    """The sample folder, its CSVs and its records. Opens no file, so it can tell whether anything changed."""
+    from core.drr_quick_review import review_inventory
     from core.sample_folder import sample_root
     root = sample_root(folder)
     if root.name.casefold() == "motion_sweep":
@@ -71,9 +72,16 @@ def open_folder(folder) -> Folder:
                         records.setdefault(path, (path, info.st_size, info.st_mtime_ns))
         except (FileNotFoundError, NotADirectoryError):
             continue
-    found = Folder(root, tuple(csvs) + tuple(sorted(extra)))
+    return root, tuple(csvs) + tuple(sorted(extra)), logs, tuple(records.values())
+
+
+def open_folder(folder, listed=None) -> Folder:
+    """Read the records of one sample once. ``listed`` is what :func:`list_folder` just returned."""
+    from core.drr_quick_review import _read_log, review_catalog
+    root, csvs, logs, records = listed or list_folder(folder)
+    found = Folder(root, csvs)
     latest = {}
-    for item in records.values():
+    for item in records:
         try:
             if item[0].name.lower().endswith(run_records.RUN_SUFFIX):
                 if (record := kinds.read_record(*item)) is not None:
@@ -86,8 +94,8 @@ def open_folder(folder) -> Folder:
         except (OSError, TypeError, AttributeError, *ERRORS) as exc:
             found.problems.append(f"{item[0].name} cannot be read: {exc}")
     try:
-        review = review_catalog(str(root), (tuple(csvs) + tuple(sorted(extra)), logs))
-        found.items = review.snapshot[1]
+        review = review_catalog(str(root), (csvs, logs))
+        found.items, found.recheck = review.snapshot[1], review.recheck
         found.reasons = {root / name: text for name, text in review.skipped}
     except (OSError, ValueError) as exc:
         found.problems.append(f"The acquisition logs cannot be used: {exc}")
@@ -120,13 +128,15 @@ def _measured(folder, path, record, finding):
     return state
 
 
-def _review_pl(folder, finding):
+def _review_pl(folder, finding, kind):
     """The first reason against an automatic PL map, or what it would show."""
     from core.data_io import load_pl_cube
     path = finding.path
     record = kinds.record_of(path, folder.records, folder.runs.get(path, ""))
     if not _measured(folder, path, record, finding).ready:
         return "It is not confirmed as one complete gate sweep."
+    if why := kinds.unattended_pl(path, kind, record):
+        return why
     try:
         cube = load_pl_cube(str(folder.root), path.relative_to(folder.root).as_posix())
     except ERRORS as exc:
@@ -189,7 +199,7 @@ def review_file(folder: Folder, path, existing=None) -> Finding:
         finding.add("Excitation", f"{kind.excitation_nm:g} nm ({kind.excitation_from})")
     why = kind.problem
     if kind.kind == PL and not why:
-        why = _review_pl(folder, finding)
+        why = _review_pl(folder, finding, kind)
         finding.save = not why
         result = "PL maps, Linear and Log"
     elif kind.kind == PL:

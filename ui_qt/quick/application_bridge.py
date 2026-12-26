@@ -29,6 +29,7 @@ from ui_qt.quick.shell_services import ShellServicesMixin
 from ui_qt.quick.appearance import QuickAppearance
 from ui_qt.quick.powerpoint_application import PowerPointApplicationMixin
 from ui_qt.quick.drr_auto_process import DrrAutoMixin
+from ui_qt.quick.optical_auto_process import OpticalAutoMixin
 from ui_qt.quick.drr_review import DrrReviewMixin
 
 
@@ -41,7 +42,7 @@ def _local_path(value) -> Path:
     return Path(url.toLocalFile() if url.isLocalFile() else str(value)).expanduser()
 
 
-class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplicationMixin, ShellServicesMixin, PlApplicationMixin, PeakApplicationMixin, MaintenanceApplicationMixin, QObject):
+class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, PowerPointApplicationMixin, ShellServicesMixin, PlApplicationMixin, PeakApplicationMixin, MaintenanceApplicationMixin, QObject):
     snapshotChanged = Signal()
     colorsChanged = Signal()
     plotBackendChanged = Signal()
@@ -51,6 +52,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
     requestFinished = Signal(int, str, object, str, float)
     reviewReady = Signal(object, object, object, str)
     autoReady = Signal(object, str, object, object, str)
+    opticalReady = Signal(object, str, object, str)
+    opticalAutoChanged = Signal()
     sourceFolderProbed = Signal(str, bool)
     operationCompleted = Signal(str, float)
     fileDialogRequested = Signal(str, bool)
@@ -167,6 +170,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
         self._shell_init()
         self._review_init()
         self._auto_init()
+        self._optical_init()
         from ui_qt.quick.color_range_controller import ColorRangeController
         from ui_qt.quick.main_color_adapter import MainColorAdapter
         self._color_range_controller = ColorRangeController(MainColorAdapter(self), self)
@@ -1955,6 +1959,9 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             return
         if hasattr(value, "toVariant"):
             value = value.toVariant()
+        if key == "plAutoSave":
+            self._optical_enable(bool(value))
+            return
         if key == "autoSave" or self._workflow == "drr" and self._review_parameter(key, value):
             if key == "autoSave" and bool(value) != self._auto_enabled:
                 self._auto_parameter(value)
@@ -2111,6 +2118,15 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
     def autoSaveDetails(self):
         """Files Auto Save skipped, read only while their list is open."""
         return self._auto_details()
+
+    @Property("QVariantMap", notify=opticalAutoChanged)
+    def plAutoSave(self):
+        """State of the automatic PL maps. It has its own signal, so saving never refreshes a page."""
+        return self._optical_status()
+
+    @Slot(result="QVariantList")
+    def plAutoSaveDetails(self):
+        return self._optical_details()
 
     @Slot(str)
     def invoke(self, action):
@@ -2569,6 +2585,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, PowerPointApplication
             background.close()
         self._alternate_plot = None
         self._auto_close()
+        self._optical_close()
         self._review_reset()
         self._review_cache.clear()
         self._ppt_close()

@@ -874,6 +874,7 @@ Controls.ApplicationWindow {
                 bridge: window.appBridge
                 colors: window.colors
                 auto: window.state.drrAuto || ({})
+                pl: window.appBridge.plAutoSave || ({})
                 narrow: window.compact
             }
             Text {
