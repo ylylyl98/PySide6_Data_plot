@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep, time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -330,6 +331,44 @@ class SavingTests(Case):
         self.assertEqual(a, b)
         self.settle(bridge)
         self.assertEqual(len(self.packages()), 2)
+
+    def test_saved_images_are_published_with_their_conditions(self):
+        from core.report import automatic, nas
+        from core.report.library import ReportLibrary
+        from tests.test_report_automatic import AutomaticReportTests
+        base = self.root.parent
+        share = base / "NAS" / "_dptk_reports"
+        share.mkdir(parents=True)
+        gate_run(self.root, [NAME], laser=660.)
+        motion_run(self.root, "YZ900_p1_7mW900nm_hwpIN_450nmc_a", pattern=8)
+        self.settle(self.shg(**{"pl/auto_save": True}))
+        # A report starts with the first DR/R result. PL and SHG join it.
+        AutomaticReportTests.save(SimpleNamespace(color=0), self.root, "YZ900_p1_1.67KREF_760nmc_0.08sx25_TGonly_PIXIS")
+        library = ReportLibrary(base / "links" / "report-links.json")
+        automatic.set_folders(library, nas=share, data=[base])
+        report, *_ = automatic.create(library, self.root)
+        nas.configure(library.path, report.id, share / "YZ900")
+        nas.sync_report(library.path, report.id)
+        figures = json.loads((share / "YZ900" / "report.json").read_text(encoding="utf-8"))["figures"]
+        figures = [f for f in figures if f["workflow"] != "DRR"]
+        rows = {f["product"]: f for f in figures}
+        self.assertEqual((len(figures), sorted(rows)), (4, ["Angular", "Linear", "Log", "Polar"]))
+        for a, b in (("Linear", "Log"), ("Angular", "Polar")):
+            self.assertEqual(rows[a]["card"], rows[b]["card"])
+        self.assertNotEqual(rows["Linear"]["card"], rows["Polar"]["card"])
+        for name in ("Linear", "Log"):
+            self.assertEqual([rows[name].get(k) for k in ("workflow", "excitation_nm", "excitation_power_uw", "fixed_bg_v", "fixed_tg_v")],
+                             ["PL", 660, 5, 0, None])
+        for name in ("Angular", "Polar"):
+            self.assertEqual([rows[name].get(k) for k in ("workflow", "excitation_nm", "excitation_power_uw", "shg_missing_points")],
+                             ["SHG", 900, 7000, 0])
+            self.assertGreater(rows[name]["shg_planned_points"], 0)
+            version, = rows[name]["versions"]
+            self.assertEqual((version["shg_fit_status"], version["shg_angle_multiplier"]), ("ok", 2))
+            self.assertTrue(0 <= version["shg_xc_deg"] < 90)
+        for figure in figures:
+            for version in figure["versions"]:
+                self.assertTrue((share / "YZ900" / version["src"]).is_file())
 
     def test_shg_without_a_reliable_angle_still_gets_its_images(self):
         path = motion_run(self.root, "YZ900_900nm_450nmc_weak", amplitude=0.)

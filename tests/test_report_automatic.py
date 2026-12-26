@@ -1,4 +1,5 @@
 """Automatic reports of new samples, with a temporary folder in place of the NAS."""
+from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -584,28 +585,41 @@ class AutomaticReportTests(unittest.TestCase):
         path.write_text("\n".join([header, *(",".join(map(str, row)) for row in rows)]) + "\n", encoding="utf-8")
         return path
 
-    def test_the_gate_that_stays_fixed_is_published_once_the_website_accepts_it(self):
+    def test_an_existing_report_learns_the_fixed_gate_without_a_new_version(self):
         root = self.sample()
         self.six(root)
         names = [PIXIS.format("YZ900", scan) for scan in SCANS]
         tg = self.raw(root, names[0], [(1.5, 1.49 + i / 100, i, i, 1e-9, 10, 11) for i in range(3)])
         self.raw(root, names[1], [(i, i, -.0, .01 * i, 1e-9, 10, 11) for i in range(3)])
         self.raw(root, names[2], [(i, i, i, i, 1e-9, 10, 11) for i in range(3)])
-        create(self.library, root)
+        copy = self.base / "NAS" / "YZ900"
+        copy.mkdir()
+        online = self.share / "YZ900"
+        files = lambda: {p: (p.read_bytes(), p.stat().st_mtime_ns) for folder in (online / "images", copy, root / "Processed Data")
+                         for p in folder.rglob("*") if p.is_file()}
+        plain = lambda index: [{k: v for k, v in f.items() if not k.startswith("fixed_")} for f in index["figures"]]
+        with patch.object(acquisition, "WEBSITE_READY", False):  # As published by the earlier DPTK.
+            report, *_ = create(self.library, root)
+            self.publish()
+            nas.set_data_directory(self.library.path, report.id, copy)
+            self.save(root, PIXIS.format("YZ900", "TGonly"), mode="self-first")
+            self.publish()
+        before, kept = self.index(), files()
+        self.assertTrue(any(p.suffix == ".dat" and p.is_relative_to(copy) for p in kept))
+        self.assertFalse([k for f in before["figures"] for k in f if k.startswith("fixed_")])
         self.publish()
-        before = self.index()
-        fixed = lambda index: {(f["detector"], f["scan"]): {k: f[k] for k in f if k.startswith("fixed_")}
-                               for f in index["figures"] if any(k.startswith("fixed_") for k in f)}
-        self.assertEqual(fixed(before), {})
-        expected = {("PIXIS", "TG"): dict(fixed_bg_v=1.5), ("PIXIS", "BG"): dict(fixed_tg_v=0.)}
-        with patch.object(acquisition, "WEBSITE_READY", True):
-            for _ in range(2):  # The second time the original CSV is gone.
-                self.publish()
-                after = self.index()
-                self.assertEqual(fixed(after), expected)
-                tg.unlink(missing_ok=True)
-        self.assertGreater(after["revision"], before["revision"])
-        self.assertEqual([(f["id"], f["versions"]) for f in after["figures"]], [(f["id"], f["versions"]) for f in before["figures"]])
+        after = self.index()
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        self.assertEqual(Counter((f["detector"], f["scan"], f.get("fixed_bg_v"), f.get("fixed_tg_v")) for f in after["figures"]), {
+            ("PIXIS", "TG", 1.5, None): 2, ("PIXIS", "BG", None, 0.): 1, ("PIXIS", "TG+BG", None, None): 1,
+            ("Andor InGaAs", "TG", None, None): 1, ("Andor InGaAs", "BG", None, None): 1, ("Andor InGaAs", "TG+BG", None, None): 1})
+        self.assertEqual(plain(after), plain(before))
+        self.assertEqual(files(), kept)
+        # Further starts change nothing, even after the original CSV was moved away.
+        for _ in range(2):
+            tg.unlink(missing_ok=True)
+            self.publish()
+            self.assertEqual((self.index(), files()), (after, kept))
 
     def test_an_shg_analysis_states_its_light_points_and_angle(self):
         from core.shg_settings import ShgFitSettings, ShgSettings
@@ -620,13 +634,17 @@ class AutomaticReportTests(unittest.TestCase):
                  for path in (good, flat)]
         outputs = [export_shg(x) for x in found]
         export_shg(found[0])  # The same images again are the same figures.
-        create(self.library, root)
-        self.publish()
-        plain = [f for f in self.index()["figures"] if f["workflow"] == "SHG"]
+        with patch.object(acquisition, "WEBSITE_READY", False):
+            create(self.library, root)
+            self.publish()
+        before = self.index()
+        plain = [f for f in before["figures"] if f["workflow"] == "SHG"]
         self.assertEqual(len({f["card"] for f in plain}), 2)
         self.assertFalse([k for f in plain for k in (*f, *f["versions"][0]) if k.startswith(("shg_", "excitation"))])
-        with patch.object(acquisition, "WEBSITE_READY", True):
-            self.publish()
+        self.publish()
+        self.assertEqual(self.index()["revision"], before["revision"] + 1)
+        self.assertEqual([(f["id"], [v["src"] for v in f["versions"]]) for f in self.index()["figures"]],
+                         [(f["id"], [v["src"] for v in f["versions"]]) for f in before["figures"]])
         cards = {}
         for figure in self.index()["figures"]:
             if figure["workflow"] == "SHG":

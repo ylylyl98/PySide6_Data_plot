@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 
 FIELDS = ("detector", "center_wavelength_nm", "integration_seconds", "accumulations")
-# The website has to accept these first. Until then nothing of them is stored or published.
-WEBSITE_READY = False
+# Accepted by the website since server v37. With False nothing of these is stored or published.
+WEBSITE_READY = True
 NEW_FIELDS = ("fixed_bg_v", "fixed_tg_v", "excitation_nm", "excitation_power_uw", "shg_planned_points", "shg_missing_points")
 _DETECTORS = (("PIXIS", r"PIXIS"), ("Andor InGaAs", r"Andor[_\- ]?InGaAs"), ("InGaAs", r"InGaAs"), ("Andor", r"Andor"))
 
