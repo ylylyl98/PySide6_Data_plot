@@ -150,6 +150,78 @@ class SideTests(unittest.TestCase):
                 self.assertEqual(peaks.nearest_peak(found, mark), i)
 
 
+class DenseTests(unittest.TestCase):
+    """Weak peaks beside a strong one in a scan with many points at each doping. Doping and field go from -1 to 1."""
+    energy = np.linspace(1.70, 1.95, 625)
+    x, y = (axis.ravel() for axis in np.meshgrid(np.linspace(-6, 6, 60), np.linspace(-6, 6, 50), indexing="ij"))
+    doping, field = (x + y) / 12, (y - x) / 12
+
+    def pair(self, center, width=.0016, phase=np.pi / 2):
+        return (np.exp(1j * phase) * 1j / ((self.energy - np.broadcast_to(center, self.x.shape)[:, None]) / width + 1j)).real
+
+    def search(self, weak):
+        strong = .25 * (1 + .3 * self.doping)[:, None] * self.pair(1.75 + .005 * self.doping, .004, .7)
+        spectra = strong + weak + np.random.default_rng(5).normal(0, .0006, strong.shape)
+        return peaks.track_peaks(self.energy, spectra, self.x, self.y, grouping=peaks.gate_grouping(self.x, self.y, (1, 1), (-1, 1)),
+                                 background=np.full(self.energy.size, 1000.))
+
+    def only_weak(self, found):
+        """The one peak beside the strong one, and where it was found."""
+        self.assertEqual(len(found.energies), 2, [np.nanmedian(row) for row in found.energies])
+        i = int(np.argmax(np.nanmedian(found.energies, axis=1)))
+        self.assertEqual(len(peaks.marks(None, scan=found)), 2)
+        return i, np.isfinite(found.energies[i])
+
+    def assertFollows(self, found, i, there, center):
+        off = (found.energies[i] - center)[there]
+        self.assertLess(np.percentile(abs(off - np.median(off)), 99), .0005)
+        self.assertLess(abs(np.median(off)), .002)  # The top and the dip are on both sides of the center.
+
+    def test_a_weak_peak_that_moves_far_along_the_field(self):
+        for travel, coverage in ((.04, .97), (.08, .85)):  # Over the whole map.
+            with self.subTest(travel=travel):
+                center = 1.86 + travel / 2 * self.field
+                i, there = self.only_weak(found := self.search(.012 * self.pair(center)))
+                self.assertFollows(found, i, there, center)
+                self.assertGreater(there.mean(), coverage)
+                self.assertGreater(np.ptp(found.energies[i, there]), .7 * travel)
+
+    def test_a_sudden_jump_with_doping_stays_one_peak(self):
+        center = np.where(self.doping > .2, 1.862, 1.845) + .001 * self.field
+        i, there = self.only_weak(found := self.search(.012 * self.pair(center)))
+        self.assertFollows(found, i, there, center)
+        for side in (self.doping > .2, self.doping <= .2):
+            self.assertGreater(there[side].mean(), .95)
+
+    def test_a_peak_of_a_small_region_leaves_the_rest_empty(self):
+        region = (abs(self.doping - .3) < .12) & (abs(self.field) < .5)
+        center = 1.86 + .004 * self.field
+        i, there = self.only_weak(found := self.search(np.where(region, .015, 0.)[:, None] * self.pair(center)))
+        self.assertFollows(found, i, there, center)
+        self.assertGreater(there[region].mean(), .9)
+        self.assertLess(there[~region].mean(), .02)
+
+    def test_a_top_and_a_dip_far_apart_are_one_peak(self):
+        center = 1.85 + .002 * self.field
+        weak = .05 * (1 + .5 * self.doping)[:, None] * (self.pair(center, .006, 0) - self.pair(center + .034, .006, 0))
+        i, there = self.only_weak(found := self.search(weak))
+        self.assertGreater(there.mean(), .97)
+        for places, expected in ((found.high, center), (found.low, center + .034)):
+            self.assertLess(np.percentile(abs(places[i] - expected)[there], 99), .001)
+
+    def test_the_search_needs_a_few_times_the_room_of_the_spectra(self):
+        import tracemalloc
+        tracemalloc.start()
+        try:
+            spectra = .012 * self.pair(1.86 + .02 * self.field) + np.random.default_rng(5).normal(0, .0006, (self.x.size, self.energy.size))
+            tracemalloc.reset_peak()
+            start, _ = tracemalloc.get_traced_memory()
+            peaks.track_peaks(self.energy, spectra, self.x, self.y, grouping=peaks.gate_grouping(self.x, self.y, (1, 1), (-1, 1)))
+            self.assertLess(tracemalloc.get_traced_memory()[1] - start, 6 * spectra.nbytes)
+        finally:
+            tracemalloc.stop()
+
+
 class PeakTests(unittest.TestCase):
     def test_places_in_a_dense_scan_lie_between_the_channels(self):
         energy, spectra, x, y, weak, strong = dense_scan()

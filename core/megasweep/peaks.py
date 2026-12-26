@@ -28,7 +28,6 @@ class DenseConfig:
     points: int = 2000  # A scan is dense with at least so many points,
     groups: int = 10  # more dopings than this,
     group_points: int = 20  # and so many points at a usual doping.
-    sample: int = 600  # Spectra that show where the contrast changes.
     lobe_smooth: float = 3.0  # Channels. Of the change of the second derivative, which shows narrow peaks that move.
     lobe_around_mev: float = 66.0  # Its usual size is taken over this,
     lobe_height: float = 2.0  # and a narrow peak is this many times larger.
@@ -51,6 +50,20 @@ class DenseConfig:
     weak_apart_spread_mev: float = 1.55  # and how far others are from it.
     weak_pair_snr: float = 3.5  # Enough for a point that only supports its neighbours.
     weak_side_snr: float = 1.05
+    pair_width: float = 2.5  # Two changes narrower than this many windows of the second derivative,
+    pair_share: float = 0.25  # and weaker than this share of the strongest, can be the two places of one narrow peak that jumps.
+    moving_width: float = 3.0  # A change wider than this many windows can be a narrow peak that moves:
+    moving_reach: float = 0.8  # within this share of the width on each side,
+    moving_close: float = 0.65  # more than this share of the points has a narrow pair,
+    moving_travel: float = 0.35  # and its places cover more than this share of the width.
+    steady_side: float = 0.3  # Between two strong changes, the shared side scatters less than this against the other one.
+    full_band: float = 0.7  # A peak at few points needs neighbouring dopings that show it at this share of their points.
+    slope_rest: float = 0.25  # A slope along the field is real if at most this share of the scatter remains without it,
+    band_slope_rest: float = 0.4  # and this share within one doping.
+    repeat_share: float = 0.5  # A strong peak at fewer points than this share is a repeat of a longer one
+    repeat_common: float = 0.95  # that is there at this share of its points,
+    repeat_longer: float = 2.0  # has so many times more points,
+    repeat_scatter: float = 3.0  # and whose other side is so many times steadier.
 
 
 @dataclass(frozen=True)
@@ -779,6 +792,29 @@ def _peaks_of_parts(parts, group, shift, config):
     return peaks
 
 
+def _field_runs(ok, group, along, high, low, c):
+    """The points of ``ok`` that lie in an unbroken run along the field at one doping, however far the run goes in total."""
+    idx = np.flatnonzero(ok)
+    kept = np.zeros_like(ok)
+    if not idx.size:
+        return kept
+    idx = idx[np.lexsort((along[idx], group[idx]))]
+    gap = np.diff(along[idx])
+    same = np.diff(group[idx]) == 0
+    step = gap[same & (gap > 0)]
+    if not step.size:
+        return kept
+    stride = np.maximum(1, gap / np.median(step))
+    limit = np.minimum(c.max_step_mev, c.shift_mev * stride) / 1000
+    broken = ~same | (stride > c.neighbours + 1)
+    for loc in high, low:
+        broken |= abs(np.diff(loc[idx])) > limit
+    for run in np.split(idx, np.flatnonzero(broken)+1):
+        if run.size >= c.band_points:
+            kept[run] = True
+    return kept
+
+
 def _dense_scan(finder, part, group, along, background, cancelled):
     """Dense gate scans have enough repeats per doping to vote directly on each resonance."""
     from scipy.ndimage import convolve1d, gaussian_filter1d, median_filter
@@ -786,11 +822,21 @@ def _dense_scan(finder, part, group, along, background, cancelled):
     c, d, e = finder.config, finder.config.dense, finder.energy
     step = np.median(np.diff(e))
     sigma = max(1.2, c.smooth_mev / 1000 / step)
-    sample = np.arange(0, group.size, max(1, group.size // d.sample))
-    rows, _, empty = _prepared(finder, part(sample))
-    rows, sample = rows[~empty], sample[~empty]
-    if not len(rows):
+    # Visit every spectrum, limiting spike rejection scratch space to one block.
+    raw = np.empty((group.size, e.size))
+    rows = np.empty_like(raw)
+    empty = np.empty(group.size, bool)
+    for start in range(0, group.size, 256):
+        _check(cancelled)
+        block = slice(start, start + 256)
+        block_data = part(block)
+        raw[block] = block_data[:, finder.order]
+        rows[block], _, empty[block] = _prepared(finder, block_data)
+    sample = np.flatnonzero(~empty)
+    if not sample.size:
         return _nothing(finder, group.size)
+    if empty.any():
+        rows = rows[sample]
     spread = gaussian_filter1d(rows.std(0), c.change_smooth_mev / 1000 / step)
     at, props = find_peaks(spread, prominence=c.change_prominence, distance=max(1, c.change_distance_mev / 1000 / step))
     widths = peak_widths(spread, at)[0]
@@ -800,13 +846,35 @@ def _dense_scan(finder, part, group, along, background, cancelled):
     variability = gaussian_filter1d(bend.std(0), d.lobe_smooth)
     base = median_filter(variability, max(9, int(d.lobe_around_mev / 1000 / step)))
     seeds = find_peaks(variability / np.maximum(base, 1e-15), height=d.lobe_height, distance=max(1, d.lobe_distance_mev / 1000 / step))[0]
+    # A short doping interval may have little weight in the global variance.
+    order = np.argsort(group[sample])
+    sections = np.split(order, np.flatnonzero(np.diff(group[sample][order])) + 1)
+    local = np.zeros_like(e)
+    for section in sections:
+        if section.size >= c.band_points:
+            local = np.maximum(local, bend[section].std(0))
+    # Include features present for a short interval but constant along field.
+    means = [bend[section].mean(0) for section in sections if section.size >= c.band_points]
+    if means:
+        local = np.maximum(local, np.ptp(means, axis=0))
+    del bend
+    local = gaussian_filter1d(local, d.lobe_smooth)
+    floor = median_filter(local, max(9, int(d.lobe_around_mev / 1000 / step)))
+    extra = find_peaks(local / np.maximum(floor, 1e-15), height=d.lobe_height,
+                       distance=max(1, d.lobe_distance_mev / 1000 / step))[0]
+    seeds = np.union1d(seeds, [i for i in extra if np.all(abs(e[seeds]-e[i]) > c.max_jump_mev/1000)]).astype(int)
     strong = []
     for center, width, prom in zip(at, widths, props['prominences']):
         w = width * np.gradient(e)[center]
         if prom >= max(c.change_prominence, d.strong_share * spread.max()):
             strong.append((e[center], w, width))
+    # Two narrow, weak change maxima may be the two states of one jumping line.
+    narrow = [v for v in strong if v[1] < c.window_mev * d.pair_width / 1000 and
+              np.interp(v[0], e, spread) < d.pair_share * spread.max()]
+    paired = [v for v in narrow if any(0 < abs(v[0]-u[0]) <= c.max_jump_mev/1000 for u in narrow)]
+    strong = [v for v in strong if v not in paired]
     clusters = []
-    for seed in e[seeds]:
+    for seed in np.unique(np.r_[e[seeds], [v[0] for v in paired]]):
         if any(abs(seed - center) < max(d.strong_around_mev / 1000, d.strong_flank * w) for center, w, _ in strong):
             continue
         if clusters and seed - clusters[-1][0] <= c.max_jump_mev / 1000:
@@ -829,9 +897,26 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         """Keep a peak. It is chosen by its channels, and the finer places only replace them afterwards."""
         pos = high if direct else low
         ok &= np.isfinite(height) & (height > 0)
-        if ok.sum() < max(c.min_points, c.certain_fraction * group.size):
+        if ok.sum() < c.min_points:
             return
-        if not _bounded(pos[ok], group[ok], c):
+        if ok.mean() < c.certain_fraction:
+            populated = np.bincount(group[ok], minlength=group.max()+1)
+            dense = populated >= np.maximum(c.band_points, d.full_band * np.bincount(group))
+            if not np.any(dense[1:] & dense[:-1]):
+                return
+        # Compare at a common field for a verified sloping track. Never waive
+        # the jump and total span checks for unrelated doping segments.
+        check = pos[ok]
+        if not direct and np.ptp(check) > c.peak_span_mev / 1000:
+            x = along[ok] - np.mean(along[ok])
+            bands = group[ok]
+            count = np.maximum(1, np.bincount(bands))
+            within = x - (np.bincount(bands, weights=x) / count)[bands]
+            slope = within @ check / max(within @ within, 1e-15)
+            residual = check - slope * x
+            if residual.std() < d.slope_rest * check.std():
+                check = residual
+        if not _bounded(check, group[ok], c):
             return
         for _, previous, *_ in result:
             shared = ok & np.isfinite(previous[0])
@@ -848,9 +933,12 @@ def _dense_scan(finder, part, group, along, background, cancelled):
                 reliable = counts[center] > c.dark_background * np.nanpercentile(counts, 95)
         fine = fine_high if direct else fine_low
         values = [fine, height, fine_high, fine_low, np.minimum(fine_high, fine_low), np.maximum(fine_high, fine_low)]
-        # The sampled spectra are enough to see whether the top or the valley leaves the background more.
+        # Use all detections to see whether the top or the valley leaves the background more.
         shown = ok[sample]
-        off = _from_background(e, gaussian_filter1d(rows[shown], smooth, axis=1), high[sample][shown], low[sample][shown], c)
+        pad = c.side_mev / 1000 + (4 * smooth + c.side_channels) * np.max(np.diff(e))
+        segment = slice(*np.searchsorted(e, [left[ok].min() - pad, right[ok].max() + pad]))
+        off = _from_background(e[segment], gaussian_filter1d(rows[:, segment][shown], smooth, axis=1),
+                               high[ok], low[ok], c)
         sides = np.where(ok, [fine_high, fine_low], np.nan)
         steady = _steady_side(*sides, links, c)
         result.append((np.where(ok, values, np.nan), np.where(ok, [pos, high, low], np.nan), reliable, direct, sides,
@@ -859,8 +947,7 @@ def _dense_scan(finder, part, group, along, background, cancelled):
     def piece(lo, hi):
         _check(cancelled)
         a, b = np.searchsorted(e, [lo, hi])
-        idx = finder.order[a:b]
-        return e[a:b], np.vstack([part(slice(i, i + 256))[:, idx] for i in range(0, group.size, 256)])
+        return e[a:b], raw[:, a:b]
 
     frames = np.arange(group.size)
 
@@ -869,30 +956,71 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         inner = np.clip(at, 1, axis.size - 2)
         return _refined(axis, at, *(curve[frames, inner + k] for k in (-1, 0, 1)), np.where(inner == at, 0., np.inf))
 
+    moving = {}
     for center, w, width in strong:
         below, above = (min(d.strong_reach_mev, max(d.strong_least_mev, 1000 * share * w)) / 1000 for share in (d.strong_below, d.strong_flank))
-        axis, data = piece(center - below, center + above)
-        if axis.size < 9:
-            continue
-        softness = np.clip(width * c.width_share, 1.2, 10)
-        smooth = gaussian_filter1d(data, softness)
-        k, h = smooth.argmax(1), smooth.argmin(1)
-        high, low = axis[k], axis[h]
-        height = data[frames, k] - data[frames, h]
-        noise = np.median(abs(np.diff(data, n=2)), axis=1) / 1.65
-        good = (k > 2) & (k < axis.size - 3) & (h > 1) & (h < axis.size - 2) & (abs(high - low) > d.strong_apart_mev / 1000)
-        good = supported(good & (height > c.pair_snr * noise), good & (height > d.strong_weak_snr * noise), max(.002, w * c.width_shift), high)
-        record(good, high, low, finer(axis, smooth, k), finer(axis, smooth, h), height, True, softness)
+        # The width of a change maximum includes motion. Measure the
+        # instantaneous pair before smoothing on that much broader scale.
+        if w > d.moving_width * c.window_mev / 1000:
+            radius = max(w * d.moving_reach, d.strong_least_mev / 1000)
+            axis, data = piece(center - radius, center + radius)
+            probe = gaussian_filter1d(data, sigma)
+            k, h = probe.argmax(1), probe.argmin(1)
+            apart = abs(axis[k] - axis[h])
+            close = (apart < c.separation_mev[1] / 1000) & (k > 1) & (h > 1)
+            if close.mean() > d.moving_close and np.ptp(np.percentile(axis[k[close]], [5, 95])) > w * d.moving_travel:
+                moving[center] = max(0., radius - d.weak_reach_mev / 1000)
+                clusters.append([center])
+                continue
+        # When a companion changes sides, both change maxima must see
+        # the central extremum and both possible companions.
+        adjacent = [u for u, _, _ in strong if 0 < abs(center-u) < d.strong_around_mev / 1000]
+        if adjacent:
+            mid = (center + min(adjacent, key=lambda u: abs(u-center))) / 2
+            axis, data = piece(mid - d.strong_least_mev/1000, mid + d.strong_least_mev/1000)
+            probe = gaussian_filter1d(data, sigma)
+            high, low = axis[probe.argmax(1)], axis[probe.argmin(1)]
+            if _steady_side(high, low, links, c) is not None and min(np.std(high), np.std(low)) < d.steady_side * max(np.std(high), np.std(low)):
+                center = mid
+                below = above = d.strong_least_mev / 1000
+        before = len(result)
+        for reach in (0., c.peak_span_mev / 1000):
+            # Retry a clipped pair only if its two lobes are resolved and isolated.
+            axis, data = piece(center - max(reach, below), center + max(reach, above))
+            if axis.size < 9:
+                continue
+            softness = np.clip(width * c.width_share, 1.2, 10)
+            smooth = gaussian_filter1d(data, softness)
+            k, h = smooth.argmax(1), smooth.argmin(1)
+            high, low = axis[k], axis[h]
+            height = data[frames, k] - data[frames, h]
+            noise = np.median(abs(np.diff(data, n=2)), axis=1) / 1.65
+            good = (k > 2) & (k < axis.size - 3) & (h > 1) & (h < axis.size - 2) & (abs(high - low) > d.strong_apart_mev / 1000)
+            good = supported(good & (height > c.pair_snr * noise), good & (height > d.strong_weak_snr * noise), max(.002, w * c.width_shift), high)
+            if reach:
+                good &= (abs(high-low) < reach) & (np.minimum(abs(high-center),abs(low-center)) < min(below,above))
+            record(good, high, low, finer(axis, smooth, k), finer(axis, smooth, h), height, True, softness)
+
+            if len(result) > before or not ((h <= 1) | (h >= axis.size-2) | (k <= 2) | (k >= axis.size-3)).any():
+                break
+
+        if len(result) == before and w > d.weak_reach_mev / 1000 and not any(
+                abs(center - np.nanmedian(v[0])) < w / 2 for v, *_ in result):
+            moving[center] = w
+            clusters.append([center])
 
     for cluster in clusters:
         center = np.mean(cluster)
-        axis, data = piece(center - d.weak_window_mev / 1000, center + d.weak_window_mev / 1000)
+        drift = moving.get(center, 0.) if len(cluster) == 1 else 0.
+        radius = d.weak_window_mev / 1000 + drift
+        axis, data = piece(center - radius, center + radius)
         if axis.size < kernel.size:
             continue
         bend = convolve1d(data, kernel, axis=1) / np.gradient(axis)**2
         smooth = gaussian_filter1d(data, sigma)
         # Estimate noise on the quieter flank, away from the moving peak.
         inner, outer = (v / 1000 for v in d.weak_flanks_mev)
+        inner, outer = inner + drift, outer + drift
         sides = [abs(bend[:, (axis > center + a) & (axis < center + b)]) for a, b in [(-outer, -inner), (inner, outer)]]
         if min(side.shape[1] for side in sides) < 4:
             continue
@@ -901,7 +1029,7 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         noise = np.maximum(noise, .7 * np.nanmedian(noise))
         maxima = (bend[:, 1:-1] > bend[:, :-2]) & (bend[:, 1:-1] >= bend[:, 2:]) & (bend[:, 1:-1] > 0)
         minima = (bend[:, 1:-1] < bend[:, :-2]) & (bend[:, 1:-1] <= bend[:, 2:]) & (bend[:, 1:-1] < 0)
-        i, j = np.nonzero((minima | maxima) & (abs(axis[1:-1] - center) < d.weak_reach_mev / 1000))
+        i, j = np.nonzero((minima | maxima) & (abs(axis[1:-1] - center) < drift + d.weak_reach_mev / 1000))
         j += 1
         spacing = np.median(np.diff(axis))
         best = np.zeros(group.size)
@@ -927,9 +1055,23 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         weak = (best > 0) & (a + b >= d.weak_pair_snr * noise) & (np.minimum(a, b) >= d.weak_side_snr * noise)
         strict = weak & (a + b >= c.pair_snr * noise) & (np.minimum(a, b) >= c.side_snr * noise)
         ok = supported(strict, weak, c.shift_mev / 1000, axis[l], axis[h])
-        for loc in (axis[l], axis[h]):
-            median = np.array([np.median(loc[ok & (group == g)]) if np.any(ok & (group == g)) else np.nan for g in range(group.max() + 1)])
-            ok &= abs(loc - median[group]) <= c.band_shift_mev / 1000
+        # Follow neighbours in field order. Keep coherent runs per band;
+        # a large accumulated displacement is not evidence of a jump.
+        runs = _field_runs(strict, group, along, axis[l], axis[h], c)
+        for ids in sections:
+            band = sample[ids]
+            path = band[runs[band]]
+            if path.size >= c.band_points and np.ptp(along[path]) > 0:
+                x = along[path] - np.mean(along[path])
+                y = axis[l[path]]
+                trend = x * (x @ (y - y.mean()) / (x @ x))
+                if np.ptp(trend) > c.band_shift_mev / 1000 and np.std(y - trend) < d.band_slope_rest * np.std(y):
+                    ok[band] = runs[band]
+                    continue
+            for loc in (axis[l], axis[h]):
+                good = band[ok[band]]
+                if good.size:
+                    ok[band] &= abs(loc[band] - np.median(loc[good])) <= c.band_shift_mev / 1000
         valid_band = np.bincount(group[ok], minlength=group.max() + 1) >= np.maximum(c.band_points, c.band_share * np.bincount(group))
         ok &= (valid_band & (np.r_[False, valid_band[:-1]] | np.r_[valid_band[1:], False]))[group]
         top, valley = np.where(first, l, h), np.where(first, h, l)
@@ -938,6 +1080,29 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         record(ok, high, low, finer(axis, bend, top), finer(axis, bend, valley), height, False, sigma)
     if not result:
         return _nothing(finder, group.size)
+    # A clipped search can pair a real extremum with a noisy flank.
+    # Only suppress a short subset when the longer trace reproduces
+    # that extremum to sub-channel accuracy with a steadier companion.
+    keep = []
+    for item in result:
+        sides = item[4]
+        seen = np.isfinite(sides[0])
+        duplicate = False
+        if item[3] and seen.sum() < d.repeat_share * group.size:
+            for other in result:
+                shared = seen & np.isfinite(other[4][0])
+                if (not other[3] or shared.sum() < d.repeat_common * seen.sum() or
+                        np.isfinite(other[4][0]).sum() < d.repeat_longer * seen.sum()):
+                    continue
+                a, b = sides[:, shared], other[4][:, shared]
+                same = np.percentile(abs(a - b), 95, axis=1) < step / 2
+                spread_a, spread_b = (np.std(pair[0] - pair[1]) for pair in (a, b))
+                if same.all() or (same.any() and spread_a > max(step, d.repeat_scatter * spread_b)):
+                    duplicate = True
+                    break
+        if not duplicate:
+            keep.append(item)
+    result = keep
     values, channels, certain, direct, sides, dip = map(np.asarray, zip(*result[:c.max_peaks]))
     found = PeakScan(finder, *values.transpose(1, 0, 2), certain, direct, np.where(np.isfinite(values[:, 0]), 0, -1), channels.transpose(1, 0, 2),
                      sides.transpose(1, 0, 2), ~direct)

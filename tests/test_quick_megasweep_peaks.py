@@ -57,6 +57,7 @@ class PeakPageTests(unittest.TestCase):
 
 
 def main(temp):
+    import threading
     import time
     from matplotlib.backend_bases import MouseButton, MouseEvent
     from PySide6.QtCore import QObject, QSettings, QUrl
@@ -73,7 +74,7 @@ def main(temp):
     root = (temp / "data" / "YZ900").resolve()
     table, reference = write_scan(root)
     searches, original = [], peaks.track_peaks
-    peaks.track_peaks = lambda *a, **k: searches.append(1) or original(*a, **k)
+    peaks.track_peaks = lambda *a, **k: searches.append(threading.current_thread()) or original(*a, **k)
     bridge = QuickApplicationBridge(settings=QSettings(str(temp / "s.ini"), QSettings.Format.IniFormat))
     register_plot_surface()
     engine = QQmlApplicationEngine()
@@ -203,6 +204,7 @@ def main(temp):
     page.invoke("reflection-preview")
     settle()
     assert len(searches) == before == 1, "The same scan was searched twice"
+    assert searches[0] is not threading.main_thread(), "The page waited for the search"
     page.setParameter("background_average", "first_frame")
     settle()
     page.invoke("return-to-map")
