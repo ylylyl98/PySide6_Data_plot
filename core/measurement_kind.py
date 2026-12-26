@@ -16,7 +16,6 @@ from pathlib import Path
 import re
 
 import numpy as np
-import pandas as pd
 
 from core import drr_run_records as run_records
 from core.drr_run_plan import Unreadable
@@ -150,6 +149,7 @@ class Motion:
 
 
 def _numbers(frame, name):
+    import pandas as pd
     return pd.to_numeric(frame[name], errors="coerce").to_numpy(float) if name in frame else None
 
 
@@ -169,6 +169,7 @@ def read_motion(path, _size, _mtime) -> Motion:
         raise ValueError("It has no wavelength columns.")
     if not keep:
         raise ValueError("It has no columns of settings.")
+    import pandas as pd  # Not needed to look at a folder without new files.
     frame = pd.read_csv(path, sep=separator, usecols=keep, encoding="utf-8-sig")
     frame.columns = [str(name).strip().casefold() for name in frame.columns]
     turning, small = {}, []
