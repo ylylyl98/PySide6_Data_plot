@@ -25,7 +25,7 @@ class SpectralPreviewSession(SpectralSliceCache):
         width, height = preview_dimensions(options)
         key = (float(value), width, height, tuple(view['xlim']), tuple(view['ylim']),
                tuple(view['clim']) if view['clim'] is not None else None,
-               view.get('title_precision', 6), view.get('title_reference'))
+               options.cmap, options.x_reverse, options.y_reverse, view.get('title_precision', 6), view.get('title_reference'))
         def render():
             image = self.renderer.render(self.get_cut(value), view, replace(options, width=width, height=height))
             _check_cancel(cancel)

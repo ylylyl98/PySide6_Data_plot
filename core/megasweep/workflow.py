@@ -710,6 +710,19 @@ class MoviePreviewSession:
         except BaseException:
             self._cache.close(); raise
 
+    @property
+    def limits(self):
+        """What the frames show, also where it was found automatically."""
+        return {key: self._view[key] for key in ('xlim','ylim','clim')}
+
+    def frame_of(self,value):
+        """The first frame of the slice nearest to this fixed value."""
+        nearest=int(np.argmin(np.abs(np.asarray(self._view['values'])-value))); start=0
+        for index,count in self._segments:
+            if index==nearest: return start
+            start+=count
+        return 0
+
     def frame(self,frame_index=0,cancelled=None):
         with self._lock:
             if self._closed: raise RuntimeError('Movie preview session is closed')

@@ -10,6 +10,7 @@ from core.megasweep import display_axis_name
 from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_role
 from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, display_places, new_state, restore_display,
                                          restore_export_resolution, store_display)
+from ui_qt.quick.megasweep_movie import MegasweepMovieMixin
 from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin
 from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
 
@@ -173,7 +174,7 @@ def _export_maps(data, shown, other, second_colors, backgrounds, directory, canc
     return saved
 
 
-class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
+class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMixin, QObject):
     snapshotChanged = Signal()
     plotBackendChanged = Signal()
     plotLimitsChanged = Signal()
@@ -238,6 +239,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._background_error = ''
         self._reference_check = None
         self._init_peaks()
+        self._init_movie()
 
     @staticmethod
     def _existing_path(value, *, directory):
@@ -354,16 +356,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         """The former cut stays on the page until the next one is drawn."""
         return bool(self._result and self._result.get('kind') == 'slice' and self._result.get('source_path') == self._state['source']
                     and self._result['mode'] == self._mode and not self._error and self._can_step())
-
-    def _movie_options(self):
-        values = self._state['values']; ranges = values.get('movie_ranges', {}); colors = values.get('movie_colors', {})
-        result = dict(hold=.25, speed=1., fps=30, head=0., tail=0., direction='forward', repeats=1, width=1400, height=960, crf=18, color_mode='global', first=None, last=None, stride=1, vmin=None, vmax=None, x_min=None, x_max=None, y_min=None, y_max=None)
-        result.update(values.get('movie_options', {}))
-        for key in ('first', 'last', 'stride'): result[key] = values.get('movie_' + key, result[key])
-        for axis in ('x', 'y'):
-            for bound in ('min', 'max'): result[axis + '_' + bound] = ranges.get(axis, {}).get(bound)
-        result['vmin'] = colors.get('min'); result['vmax'] = colors.get('max')
-        return result
 
     def _message(self, text, *, error=False):
         self._status = str(text); self._error = self._status if error else ''
@@ -690,6 +682,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if str(path) != self._state['source']:
             self._background_error = ''
             self._stop_peaks(); self._peaks = None
+            self._movie_edited = {}
             self._save(); self._state['source'] = str(path)
             self._state['preview_frame'] = None
             root = Path(self._state['experiment_root']).resolve()
@@ -748,7 +741,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if key == 'movie.previewFrame':
             try: self._pending_preview_frame = max(0, int(value))
             except (ValueError, TypeError): return
-            if not self._busy: self.invoke('movie-preview')
+            if not self._busy and not self._movie_timer.isActive(): self.invoke('movie-preview')
             return
         if key.startswith('scale_window_'):
             try:
@@ -761,32 +754,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             except (ValueError, IndexError, TypeError): self._message('Invalid background scaling window.', error=True)
             return
         if key.startswith('movie.'):
-            self._movie_error = ''
-            field = key[6:]
-            defaults = dict(hold=.25, speed=1., fps=30, head=0., tail=0., direction='forward', repeats=1, width=1400, height=960, crf=18, color_mode='global')
-            try:
-                if field in defaults:
-                    if isinstance(defaults[field], int) and (value is None or float(value) != int(float(value))): raise ValueError('Integer required')
-                    values['movie_options'][field] = type(defaults[field])(value)
-                elif field in ('first', 'last', 'stride'):
-                    if field == 'stride' and value is not None and float(value) != int(float(value)): raise ValueError('Integer required')
-                    values['movie_' + field] = (int(value) if field == 'stride' else float(value)) if value is not None else (1 if field == 'stride' else None)
-                elif field in ('vmin', 'vmax'):
-                    bound = 'min' if field == 'vmin' else 'max'
-                    if value is None: values['movie_colors'].pop(bound, None)
-                    else: values['movie_colors'][bound] = float(value)
-                elif field in ('x_min', 'x_max', 'y_min', 'y_max'):
-                    axis, bound = field.split('_'); spec = values['movie_ranges'].setdefault(axis, {})
-                    if value is None: spec.pop(bound, None)
-                    else: spec[bound] = float(value)
-                    spec['auto'] = not ('min' in spec and 'max' in spec)
-                else: return
-            except (TypeError, ValueError) as exc:
-                self._movie_error = 'Invalid movie option: ' + str(exc); self.snapshotChanged.emit(); return
-            current = self._current()
-            self._invalidate()
-            if current: self._result_sequence = self._sequence
-            self._save(); self.snapshotChanged.emit(); return
+            self._set_movie_option(key[6:], value); return
         if key not in values or key in ('cut_coordinates', 'cut_axis'): return
         if key in ('cmap', 'second_cmap') and value not in _MAP_COLORMAPS: return
         old = values[key]
@@ -1242,11 +1210,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                                points=points)
                 return preview
             self._start(action, reflection_preview)
+        elif action in ('movie-open', 'movie-close'): self._show_movie(action == 'movie-open')
         elif action == 'movie-preview':
+            self._movie_timer.stop()
             if not self._current():
                 self._movie_error = 'Update the current analysis before previewing.'; self.snapshotChanged.emit(); return
             state = self._state; path = state['source']; mode = self._mode; values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
-            frame_index = self._pending_preview_frame or 0; self._pending_preview_frame = None
+            frame_index = self._pending_preview_frame; self._pending_preview_frame = None
             existing = self._preview_session; cached = self._cached_dataset(path, mode)
             def preview(cancel):
                 from core.megasweep.workflow import MoviePreviewSession
@@ -1254,7 +1224,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 if session is None:
                     data = _scan_snapshot(cached, path, mode, values)
                     session = MoviePreviewSession(data, values, backgrounds, cancelled=cancel.is_set)
-                try: return session, session.frame(frame_index, cancelled=cancel.is_set)
+                try:
+                    frame = session.frame_of(values['cut_value']) if frame_index is None else min(frame_index, session.frame_count - 1)
+                    return session, session.frame(frame, cancelled=cancel.is_set)
                 except Exception:
                     if session is not existing: session.close()
                     raise

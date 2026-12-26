@@ -20,7 +20,8 @@ Basic.Dialog {
     height: Math.min(720, parent ? parent.height - 24 : 720)
     padding: 12
     background: Rectangle { color: dialog.colors.surface; border.color: dialog.colors.border; radius: 6 }
-    onClosed: { dialog.playing = false; if (dialog.state.moviePreviewBusy) dialog.bridge.invoke("movie-cancel-preview") }
+    onAboutToShow: if (dialog.bridge) dialog.bridge.invoke("movie-open")
+    onClosed: { dialog.playing = false; dialog.bridge.invoke("movie-close"); if (dialog.state.moviePreviewBusy) dialog.bridge.invoke("movie-cancel-preview") }
     Timer {
         interval: 30
         running: dialog.visible && dialog.playing && (dialog.state.moviePreviewFrameCount || 0) > 0
@@ -88,6 +89,15 @@ Basic.Dialog {
                         model: ["forward", "reverse", "pingpong"]
                         currentIndex: Math.max(0, model.indexOf(dialog.options.direction || "forward"))
                         onActivated: dialog.bridge.setParameter("movie.direction", currentText)
+                    }
+                    Basic.Label { text: "Colormap"; color: dialog.colors.text }
+                    Basic.ComboBox {
+                        objectName: "megasweep_movie_cmap"
+                        Layout.fillWidth: true
+                        palette.button: dialog.colors.control; palette.buttonText: dialog.colors.text; palette.text: dialog.colors.text; palette.base: dialog.colors.control; palette.highlight: dialog.colors.accent; palette.highlightedText: dialog.colors.selectedText
+                        model: ["RdBu_r", "RdBu"]
+                        currentIndex: Math.max(0, model.indexOf(dialog.options.cmap || "RdBu_r"))
+                        onActivated: dialog.bridge.setParameter("movie.cmap", currentText)
                     }
                     Basic.Label { text: "Color scale"; color: dialog.colors.text }
                     Basic.ComboBox {

@@ -140,7 +140,9 @@ In a connected DeckCraft presentation, double-click a Megasweep picture to reope
 
 For optical slices, **Export video…** opens coordinate-range, stride, playback,
 frame-rate, size, color and axis controls. Preview, play/pause and the timeline
-inspect generated frames. FFmpeg is provided by `imageio-ffmpeg` and included in
+inspect generated frames. The window opens with the colormap, limits, energy range
+and scan range of the slice; automatic colors become one scale for all frames, taken
+from the shown energies. A change updates the preview and stays until another scan is opened. FFmpeg is provided by `imageio-ffmpeg` and included in
 the application packaging configuration. The video dialog shows progress as
 DPTK checks the selected slices, encodes frames, verifies the MP4 and saves it
 with its settings. Choose **Cancel export** to stop the movie and discard its

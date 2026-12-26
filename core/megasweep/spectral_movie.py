@@ -42,6 +42,9 @@ class MovieOptions:
     height: int = 960
     crf: int = 18
     color_mode: str = 'global'
+    cmap: str = ''  # Empty chooses it by the signal, as movies did before it could be set.
+    x_reverse: bool = False
+    y_reverse: bool = False
 
     def validate(self):
         for name in ('hold', 'speed', 'head', 'tail'):
@@ -63,6 +66,8 @@ class MovieOptions:
             raise ValueError('Choose forward, reverse or pingpong playback.')
         if self.color_mode not in ('global', 'manual', 'frame'):
             raise ValueError('Choose global, manual or per-frame color limits.')
+        if self.cmap not in ('', 'RdBu_r', 'RdBu', 'jet'):
+            raise ValueError('Unknown colormap: ' + str(self.cmap))
 
 
 def select_values(values, first=None, last=None, stride=1):
@@ -142,6 +147,16 @@ def _signal_limits(low, high, derivative=False):
     return float(low), float(high)
 
 
+def frame_limits(cut, view):
+    """The color limits of one slice: the shared ones, or those of its own signal inside the shown ranges."""
+    if view['clim'] is not None:
+        return view['clim']
+    grid = _visible_grid(cut, view['xlim'], view['ylim'])
+    valid = np.isfinite(grid)
+    finite = grid.ravel() if valid.all() else grid[valid]
+    return _signal_limits(*display_extrema(finite), derivative=cut.get('processing') == 'second_derivative')
+
+
 def resolve_sequence_view(cut_factory, values, ranges=None, color_mode='global', colors=None,
                           progress=None, cancel=None, statistics=None):
     """Resolve shared axes and visible color statistics in one extraction pass.
@@ -159,7 +174,8 @@ def resolve_sequence_view(cut_factory, values, ranges=None, color_mode='global',
     # Only global colors need extrema from every frame before playback.
     # Manual and per-frame modes still skip empty views, but the latter
     # computes limits only for the frames that are actually rendered.
-    shared_colors = color_mode == 'global'
+    # One typed limit leaves the other to the signal.
+    shared_colors = color_mode == 'global' or color_mode == 'manual' and not {'min', 'max'} <= set(colors)
     visible_values, skipped = [], []
     xmin, xmax, ymin, ymax = math.inf, -math.inf, math.inf, -math.inf
     low, high = math.inf, -math.inf
@@ -210,8 +226,9 @@ def resolve_sequence_view(cut_factory, values, ranges=None, color_mode='global',
     if not visible_values:
         raise ValueError('No finite signal inside the selected display range.')
     xlim, ylim = manual['x'] or (xmin, xmax), manual['y'] or (ymin, ymax)
-    clim = (_limits(dict(colors, auto=False), (low, high)) if color_mode == 'manual'
-            else _signal_limits(low, high, derivative) if color_mode == 'global' else None)
+    clim = _signal_limits(low, high, derivative) if shared_colors else None
+    if color_mode == 'manual':
+        clim = _limits({**(dict(zip(('min', 'max'), clim)) if clim else {}), **colors, 'auto': False}, None)
     precision = spectral_title_precision(visible_values, 4)
     numeric_width = max(len(f'{value:.{precision}g}') for value in visible_values)
     return dict(xlim=xlim, ylim=ylim, clim=clim, color_mode=color_mode,
@@ -254,6 +271,8 @@ class MovieFrameRenderer:
         figure.set_facecolor('white')
         axes.set_facecolor('white')
         axes.set_xlim(view['xlim'])
+        axes.xaxis.set_inverted(options.x_reverse)
+        axes.yaxis.set_inverted(options.y_reverse)
         axes.set_ylabel(textwrap.fill(axes.get_ylabel(), width=52))
         figure.axes[1].set_ylabel(textwrap.fill(label, width=52))
         axes.set_position([.14, .14, .60, .72])
@@ -301,16 +320,12 @@ class MovieFrameRenderer:
     def render(self, cut, view, options):
         derivative = cut.get('processing') == 'second_derivative'
         label = cut.get('signal_label', 'PL Intensity (a.u.)')
-        cmap = 'RdBu_r' if derivative or 'RC' in label else 'jet'
-        clim = view['clim']
-        if clim is None:
-            grid = _visible_grid(cut, view['xlim'], view['ylim'])
-            valid = np.isfinite(grid)
-            finite = grid.ravel() if valid.all() else grid[valid]
-            clim = _signal_limits(*display_extrema(finite), derivative=derivative)
+        cmap = options.cmap or ('RdBu_r' if derivative or 'RC' in label else 'jet')
+        clim = frame_limits(cut, view)
         title = _slice_title(cut, precision=view.get('title_precision', 6))
         layout = (options.width, options.height, tuple(view['xlim']), tuple(view['ylim']),
-                  view.get('title_reference', title), cut.get('axis_label'), label, cmap, tuple(clim))
+                  view.get('title_reference', title), cut.get('axis_label'), label, cmap,
+                  options.x_reverse, options.y_reverse, tuple(clim))
         energy, axis = np.asarray(cut['energy']), np.asarray(cut['axis_values'])
         with _render_lock:
             if layout != self.layout:
