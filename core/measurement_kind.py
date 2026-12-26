@@ -222,10 +222,10 @@ def _same_conditions(path, other):
 
 
 def _wavelengths(path):
-    from core.shg import _numeric_header
+    from core.shg import _guess_separator, _numeric_header
     try:
         with path.open(encoding="utf-8-sig", errors="replace") as stream:
-            return tuple(x for x in map(_numeric_header, stream.readline().split(",")) if x is not None)
+            return tuple(x for x in map(_numeric_header, stream.readline().split(_guess_separator(path))) if x is not None)
     except OSError:
         return None
 
@@ -262,6 +262,10 @@ def _motion_kind(path, record, basis):
     light = [(x, "filename") for x in light_in_name(path.name)]
     light += [(record.number("laser_nm"), "record")] if record and record.number("laser_nm") else []
     light += [(meter, "power meter")] if meter else []
+    if center is None and motion.axis == "shg_angle":
+        # Files of the older program name the angle, not the center. Their spectra must hold half the excitation.
+        waves = _wavelengths(path) or (0.,)
+        center = next((x / 2 for x, _ in light if min(waves) + 3 < x / 2 < max(waves) - 3), None)
     if center is None:
         return found(UNKNOWN, "It may be SHG, but the center wavelength is not recorded.")
     fits = [(x, where) for x, where in light if abs(x - 2 * center) <= HALF_TOLERANCE * 2 * center]
@@ -284,8 +288,8 @@ def classify(path, record=None, neighbours=()) -> Kind:
     mode = str(record.get("measurement_mode") or "").casefold() if record is not None else ""
     recorded = {"pl": PL, "ref": REF, "reflection": REF}.get(mode, "")
     sweep = str(record.get("experiment_type") or "") if record is not None else ""
-    motion = not recorded and (sweep == "motion_sweep" or record is None and not named
-                               and path.parent.name.casefold() in ("motion_sweep", "power_sweep"))
+    motion = not recorded and (sweep == "motion_sweep" or record is None and not named and (
+        path.parent.name.casefold() in ("motion_sweep", "power_sweep") or "shg" in path.stem.casefold()))
     # In a motion sweep "ref" names the reference sample of a twist angle.
     if _kind(path) and not (motion and "background" not in path.stem.casefold()):
         return Kind(BACKGROUND, "filename")

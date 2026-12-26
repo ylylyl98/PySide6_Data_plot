@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 
 from core.shg import ShgSweepData, process_shg_sweep
-from core.shg_angle import plate_in_name, turn
+from core.shg_angle import decide, plate_in_name, turn
 from core.shg_auto import analyze, standard_settings
 from core.shg_window import shared_window
 
@@ -71,6 +71,12 @@ class MultiplierTest(unittest.TestCase):
         found = analyze(sweep(factor=1), 450., "a_hwpIN_b.csv")
         self.assertIsNone(found.multiplier.value)
         self.assertIsNone(found.fit)
+
+    def test_only_a_clear_difference_decides(self):
+        for one, two, named, expected in ((.03, .95, 2, 2), (.98, .001, None, 1), (.72, .02, None, 1), (.2, .77, 2, 2),
+                                          (.74, .06, 2, None), (.4, .45, 2, None), (.12, .5, 2, None), (.3, .01, None, None),
+                                          (.75, .5, None, None), (None, None, None, None), (-.4, .9, None, 2)):
+            self.assertEqual(decide(one, two, named).value, expected, (one, two, named))
 
     def test_names_and_turns(self):
         self.assertEqual([plate_in_name(x) for x in ("a_hwpIN_532nm", "a_hwpOUT", "hwpIN_hwpOUT", "a_hwpinner")], [2, 1, None, None])

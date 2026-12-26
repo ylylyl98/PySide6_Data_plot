@@ -1,8 +1,10 @@
 """The read-only check of what each CSV is and which image it would get."""
 import contextlib
 import io
+import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 import numpy as np
@@ -77,6 +79,17 @@ class MotionTest(ReviewTest):
         self.assertEqual((found.kind, found.save), (kinds.UNKNOWN, False))
         self.assertIn("no excitation wavelength is twice the center", text)
 
+    def test_older_file_without_a_record(self):
+        path = motion_run(self.root, "$SHG_YZ900_ref$~$77K$~$901nm3mW$", record=False, manifest=False)
+        text = path.read_text(encoding="utf-8").replace("rot2_requested,rot2_actual", "Vbg,SHG_angle", 1)
+        rows = text.splitlines()
+        path = self.root / path.name
+        path.write_text("\n".join([rows[0], *("0," + row.split(",", 1)[1] for row in rows[1:])]) + "\n", encoding="utf-8")
+        os.utime(path, (time.time() - 3600,) * 2)
+        found, text = self.review(path)
+        self.assertEqual((found.kind, found.save), (kinds.SHG, True), text)
+        self.assertIn("4 lobes in one turn", text)
+
     def test_wavelength_in_the_name_and_on_the_power_meter(self):
         for name, light in (("a_900_7mWnm_450nmc", (900.,)), ("a_9mW900nm_hwpIN_532nm", (900., 532.)), ("a_450nmc", ())):
             self.assertEqual(kinds.light_in_name(name + ".csv"), light)
@@ -146,7 +159,6 @@ class CommandTest(ReviewTest):
         *lines, counts = report(self.root / "motion_sweep")
         self.assertEqual(sum(counts.values()), 1)
         self.assertEqual(lines[0], f"Folder: {self.root}")
-        import time
         self.assertFalse(list(report(self.root, time.time() - 3600))[-1])
 
 

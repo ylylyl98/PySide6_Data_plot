@@ -13,7 +13,7 @@ import re
 
 import numpy as np
 
-GOOD_R2, POOR_R2 = .8, .3
+GOOD_R2, MARGIN_R2 = .7, .4   # of the better multiplier, and how much worse the other one must be
 _PLATE = re.compile(r"(?<![a-z0-9])hwp[ _-]*(in|out)(?![a-z])", re.I)
 
 
@@ -54,25 +54,37 @@ class Multiplier:
     message: str = ""
 
 
+def decide(one, two, named=None) -> Multiplier:
+    """The multiplier from R² of the fit with 1 and with 2, None where no fit was possible."""
+    found = one, two
+    values = [-np.inf if x is None or not np.isfinite(x) else x for x in found]
+    best = int(np.argmax(values))
+    text = " and ".join(f"R² {'–' if x is None else format(x, '.2f')} for ×{i}" for i, x in enumerate(found, 1))
+    if values[best] < GOOD_R2:
+        return Multiplier(None, found, named, f"The angular fit is too poor to tell four from eight lobes ({text}).")
+    if values[best] - values[1 - best] < MARGIN_R2:
+        return Multiplier(None, found, named, f"The angular fit does not tell four from eight lobes ({text}).")
+    if named not in (None, best + 1):
+        return Multiplier(None, found, named,
+                          f"The filename says the half-wave plate is {'before' if named == 2 else 'behind'} the sample (×{named}), "
+                          f"but the data show {4 * (best + 1)} lobes ({text}).")
+    return Multiplier(best + 1, found, named, f"{4 * (best + 1)} lobes in one turn, ×{best + 1} ({text}).")
+
+
 def choose_multiplier(result, name="") -> Multiplier:
-    """Compare both multipliers over all angles of one processed sweep. The filename only confirms."""
+    """Compare both multipliers over all angles of one processed sweep. The filename only confirms.
+
+    Without weights: uncertainties grow with the signal, so that a weighted fit of the wrong
+    number of lobes follows the minima and its R² says little.
+    """
     from core.shg_fit import fit_shg_angular_result
     from core.shg_settings import ShgFitSettings
-    angles = np.asarray(result.data.measured_angle_deg, float)
-    found, named = [], plate_in_name(name)
+    angles, found = np.asarray(result.data.measured_angle_deg, float), []
     for factor in (1, 2):
         try:
-            fit = fit_shg_angular_result(replace(result, measured_angle_deg=factor * angles), ShgFitSettings())
+            fit = fit_shg_angular_result(replace(result, measured_angle_deg=factor * angles),
+                                         ShgFitSettings(use_uncertainty_weights=False))
             found.append(float(fit.r_squared) if np.isfinite(fit.r_squared) else None)
         except ValueError:
             found.append(None)
-    values = [-np.inf if x is None else x for x in found]
-    best = int(np.argmax(values))
-    text = " and ".join(f"R² {'–' if x is None else format(x, '.2f')} for ×{i}" for i, x in enumerate(found, 1))
-    if values[best] < GOOD_R2 or values[1 - best] >= POOR_R2:
-        return Multiplier(None, tuple(found), named, f"The angular fit does not tell four from eight lobes ({text}).")
-    if named not in (None, best + 1):
-        return Multiplier(None, tuple(found), named,
-                          f"The filename says the half-wave plate is {'before' if named == 2 else 'behind'} the sample (×{named}), "
-                          f"but the data show {4 * (best + 1)} lobes ({text}).")
-    return Multiplier(best + 1, tuple(found), named, f"{4 * (best + 1)} lobes in one turn, ×{best + 1} ({text}).")
+    return decide(*found, plate_in_name(name))

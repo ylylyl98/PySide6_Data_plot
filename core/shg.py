@@ -21,6 +21,7 @@ _MEASURED_ANGLE_COLUMNS = (
     "measuredposition",
     "measured angle",
     "measured_angle",
+    "shg_angle",
 )
 _ACQUISITION_CENTER_COLUMNS = (
     "center_nm",
