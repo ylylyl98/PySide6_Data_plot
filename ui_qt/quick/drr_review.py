@@ -453,6 +453,7 @@ class DrrReviewMixin:
         self._review_reset()
         self._review_navigation = self._sequence
         self._sources = destination.paths
+        self._drr_condition_warning = ""
         self._result = ""
         self._bn_payload = self._drr_pending_background_draft = self._drr_export_state = None
         self._drr_restore_pending = self._drr_background_required = False

@@ -50,7 +50,7 @@ def matching_batches(folder, files, second, *, source, choice, energies=None, sn
     from core.data_io import load_drr_external_cube
     from core.drr_d2e import energy_second
     from core.drr_inventory import measurement_group_key
-    from core.drr_quick_review import _complete, _conditions, _groups
+    from core.drr_quick_review import _complete, _groups, certain
     root, catalog, _ = snapshot
     mine = [root / name for name in files]
     finished = lambda paths: [p.stat().st_mtime for p in paths]
@@ -58,7 +58,7 @@ def matching_batches(folder, files, second, *, source, choice, energies=None, sn
     for paths in _groups(catalog):
         if (paths[0].parent != mine[0].parent or set(paths) & set(mine) or not _complete(paths, catalog)
                 or measurement_group_key(paths[0].name) != measurement_group_key(mine[0].name)
-                or _conditions(paths[0]) != _conditions(mine[0])):
+                or not certain([*mine, *paths], catalog)):
             continue
         times = finished(paths)
         gap = max(min(times) - max(own), min(own) - max(times))

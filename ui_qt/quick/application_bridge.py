@@ -96,6 +96,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
         self._drr_background_bridge = None
         self._drr_background_recipe = None
         self._reference_check = None
+        self._drr_condition_warning = ""
         self._drr_matching_folder = ""
         self._drr_matching_drafts = {}
         self._drr_matching_kind = None
@@ -207,6 +208,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
                     sourceSummary=self._source_summary(),
                     backgroundSummary=self._background_summary(),
                     backgroundMismatch=self._background_mismatch(),
+                    conditionWarning=self._drr_condition_warning if self._workflow == "drr" and len(self._sources) > 1 else "",
                     drrReview=self._review_snapshot(),
                     drrAuto=self._auto_status(),
                     drrSwitching=self._review_switching(),
@@ -218,7 +220,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
                     processingGroups=self._pl_parameter_groups(self._processing_groups()) if self._workflow == "drr" else [],
                     parameterGroups=self._pl_parameter_groups(self._parameter_groups()) if self._workflow == "pl" else [],
                     workspaceMessage=(("Preparing DRR…" if self._busy else
-                        "Measurements selected. Choose a background to calculate and display DRR.")
+                        " ".join(filter(None, (self._drr_condition_warning,
+                            "Measurements selected. Choose a background to calculate and display DRR."))))
                         if self._workflow == "drr" and self._drr_background_required else
                         "" if self._cube is not None else f"Select {feature.label} measurement files to display the heatmap and spectrum.")
                     if available else "" if self._workflow in {"slides", "report", "tools"} else f"{feature.label} is not available in this development preview yet.",
@@ -1051,6 +1054,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
         self._catalog_child_busy = False
         state = self._workflow_states.get(key)
         self._cube, self._source, self._sources = None, None, ()
+        self._drr_condition_warning = ""
         self._export_valid = False
         if state is not None:
             self._cube, self._source, self._sources, self._folder = (state[name] for name in ("cube", "source", "sources", "folder"))
@@ -1319,6 +1323,7 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
                 and all(Path(name).suffix.lower() == ".csv" for name in paths))
             self._clear_files(keep_background=keep_background)
             self._sources = paths
+            self._check_average_conditions()
             if "initial data" in self._folder.casefold():
                 self._folder = str(sample_root(self._folder))
             if not self._folder or not all(Path(name).is_relative_to(self._folder) for name in paths):
@@ -1345,6 +1350,14 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
                 if self._review_follow:
                     self._review_timer.start()
                 self._load_drr(restore_background=True, auto_open_background=True)
+
+    def _check_average_conditions(self):
+        """Say what differs between the selected files before anything is calculated from them."""
+        from core import average_conditions
+        csv = [name for name in self._sources if Path(name).suffix.lower() == ".csv"]
+        self._drr_condition_warning = average_conditions.warning(average_conditions.check(csv)) if len(csv) > 1 else ""
+        if self._drr_condition_warning:
+            self._message(self._drr_condition_warning)
 
     def _load_fixed_background(self, previous_recipe):
         from core.load_cancellation import LoadCancellation, load_scope
@@ -1764,6 +1777,8 @@ class QuickApplicationBridge(DrrReviewMixin, DrrAutoMixin, OpticalAutoMixin, Pow
             reprocessed = (result.history_candidates is None and self._drr_products is not None
                            and result.source is self._drr_products.source)
             self._drr_products = result
+            if result.condition_warning is not None:
+                self._drr_condition_warning = result.condition_warning
             self._source = Path(result.request.files[0]) if result.request.files else None
             with self._drr_display.batch_refresh(preview=result, switching=self._review_switching()) if preview else nullcontext():
                 self.set_cube(result.raw, preserve_view=preserve_bn_view or reprocessed or keep_layout, reprocessed=reprocessed)

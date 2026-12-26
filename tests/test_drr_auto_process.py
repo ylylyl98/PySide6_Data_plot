@@ -1107,6 +1107,24 @@ class AutoSaveTests(unittest.TestCase):
         os.utime(path, (stamp, stamp))
         return path
 
+    def test_batches_with_equal_maps_and_another_or_an_unknown_condition_stay_apart(self):
+        first, second = self.aged("TGonly", 14, 30), self.aged("TGonly_001", 16, 10)
+        self.reference("n_background", 15)
+        for path, power in ((first, 5), (second, 10)):
+            stamp, lines = path.stat(), path.read_text(encoding="utf-8").splitlines()
+            head, *rows = [line.split(",") for line in lines]
+            path.write_text("\n".join([",".join([*head[:2], "Power_uW", *head[2:]]), *(",".join([*r[:2], str(power), *r[2:]]) for r in rows)])
+                            + "\n", encoding="utf-8")
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with patch("core.drr_batches._SHIFT", 1):
+            bridge = self.auto()
+            entries = ledger.read(self.root)
+            self.assertEqual([bool(e.get("average")) for e in entries.values()], [False, False], bridge._auto_error)
+            # A match that an earlier version found is not averaged any more.
+            ledger.update(self.root, ledger.group_id([first.name]), lambda e: {**e, "matches": [dict(files=[second.name], correlation=1., gap_hours=20.)]})
+            self.settle(bridge)
+        self.assertEqual(len(ledger.read(self.root)), 2)
+
     def test_agreeing_batches_get_one_average_that_replaces_the_older_one(self):
         first, second = self.aged("TGonly", 14, 30), self.aged("TGonly_001", 16, 10)
         self.reference("n_background", 15)

@@ -414,7 +414,7 @@ def survey(folder, *, since, backlog, skipped, restored="", catch_up=False, inve
     ``inventory`` is a listing that was made just now.
     """
     from core import drr_auto_ledger as ledger
-    from core.drr_quick_review import (_complete, _groups, recommend_backgrounds,
+    from core.drr_quick_review import (_complete, _groups, certain, recommend_backgrounds,
                                        review_catalog, review_inventory, unused_references)
     from core.drr_batches import average_sets
     from core.drr_sources import _read_all_drr_metadata, split_by_time
@@ -592,7 +592,7 @@ def survey(folder, *, since, backlog, skipped, restored="", catch_up=False, inve
     for anchor, files in average_sets(entries):
         paths = tuple(root / name for name in files)
         key, identity = ledger.group_id(files), _identity(folder, files)
-        if any(p not in catalog for p in paths) or postponed(key, files):
+        if any(p not in catalog for p in paths) or postponed(key, files) or not certain(paths, catalog):
             continue
         entry = entries.get(key)
         wanted = [f"{kind}|{source}" for kind, source in _average_references(entries[anchor])]

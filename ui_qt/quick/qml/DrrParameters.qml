@@ -156,6 +156,15 @@ Rectangle {
                 HoverHandler { id: sourceHover }
                 font.pointSize: 8
             }
+            Text {
+                objectName: "drr_condition_warning"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: root.state.conditionWarning || ""
+                color: root.colors.error
+                wrapMode: Text.Wrap
+                font.pointSize: 8
+            }
             GridLayout {
                 Layout.fillWidth: true
                 columns: root.width < 280 ? 2 : 3

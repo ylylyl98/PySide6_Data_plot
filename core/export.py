@@ -1223,6 +1223,8 @@ def _export_drr_result(
     )
     png_background = background_label(processing) if png_background is None else png_background
     png_title = display_title(params.title, background=png_background) if drr_style else None
+    if drr_style and ((metadata_extra or {}).get("average_conditions") or {}).get("mixed"):
+        png_title += " · mixed conditions"
     def fingerprint(params):
         return _fingerprint_json(
             {

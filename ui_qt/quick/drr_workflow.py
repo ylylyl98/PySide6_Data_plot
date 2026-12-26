@@ -53,6 +53,7 @@ class DrrProducts:
     raw_snapshot: object = None
     d2e: D2eSettings | None = None
     certified_bn: bool = False
+    condition_warning: str | None = None  # How the averaged files differ. None if this load did not check it.
     lit_range: tuple | None = None  # Energies between the steep raw-intensity edges.
 
 
@@ -200,12 +201,16 @@ def load_drr(request: DrrRequest, *, prepared_background=None) -> DrrProducts:
         raise ValueError("DRR supports CSV measurements or one precomputed DAT/XLSX map.")
     if (verified_signatures if verified_signatures is not None else _input_signatures(request)) != signatures:
         raise ValueError("A measurement/background changed during loading. Reload before exporting.")
+    warning = ""
+    if len(paths) > 1:
+        from core import average_conditions
+        warning = average_conditions.warning(average_conditions.check(paths, tables=True))
     from core.drr_display_settings import find_candidates
     candidates = find_candidates(request.experiment_folder or str(paths[0].parent), request.files,
         restore_files=request.restore_files, restore_centers=request.restore_centers)
     return replace(process_drr(source, request, input_signatures=signatures,
         background_references=references, raw_snapshot=raw_snapshot, certified_bn=certified_bn),
-        history_candidates=candidates)
+        history_candidates=candidates, condition_warning=warning)
 
 
 def _export_mode_label(request):
@@ -345,6 +350,9 @@ def _export_drr(products: DrrProducts, *, folder, raw_params, second_params, vie
                 fitted_background_files=references)
             outputs.update({f"background_{index}": Path(folder) / name for index, name in enumerate(references)})
     extra = _reference_frame(products)
+    if len(request.files) > 1:
+        from core.average_conditions import check, record
+        extra["average_conditions"] = record(check(request.files, tables=True), request.files)
     if display_state is not None:
         extra.update(ui_state=display_state, display_save_pending=True)
     for name in (x for x in selections if x not in done):

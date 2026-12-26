@@ -164,6 +164,34 @@ class QuickDrrWorkflowTests(unittest.TestCase):
         self.review_wait(bridge)
         return bridge
 
+    def test_an_average_of_different_conditions_is_announced_and_marked(self):
+        name = "YZ900_p1_1.67KREF_660nmc_0p14sx20_{}uW_TG_rep01.csv"
+        files = [self.csv(name.format(power)) for power in (5, 10)]
+        bridge = self.bridge()
+        bridge.selectFiles([QUrl.fromLocalFile(str(p)) for p in files])
+        text = "Mixed conditions in this average: power 5 µW / 10 µW."
+        self.assertIsNone(bridge._cube)  # Told before anything is drawn.
+        self.assertEqual(bridge.snapshot["conditionWarning"], text)
+        self.wait(lambda: not bridge.snapshot["busy"] and not bridge._pending)
+        self.assertIn(text, bridge.snapshot["workspaceMessage"])
+        apply_self_background(bridge, self.wait)
+        self.wait_plot(bridge)
+        self.assertTrue(bridge.snapshot["canExport"])
+        self.assertEqual(bridge.snapshot["conditionWarning"], text)
+        bridge.selectFiles([QUrl.fromLocalFile(str(files[0]))])
+        self.assertEqual(bridge.snapshot["conditionWarning"], "")
+
+        products = load_drr(self.request(files, experiment_folder=str(self.root)))
+        self.assertEqual(products.condition_warning, text)
+        saved = json.loads(self.export(products, view="raw")["raw_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
+        self.assertTrue(saved["average_conditions"]["mixed"])
+        self.assertTrue(saved["display_title"].endswith("mixed conditions"))
+        same = [files[0], self.csv(files[0].name.replace("rep01", "rep02"))]
+        saved = json.loads(self.export(load_drr(self.request(same, experiment_folder=str(self.root))), view="raw")
+                           ["raw_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
+        self.assertFalse(saved["average_conditions"]["mixed"])
+        self.assertNotIn("mixed", saved["display_title"])
+
     def test_quick_review_log_append_wakes_live_without_periodic_poll(self):
         path = self.review_csv("TGonly", 15, complete=False)
         bridge = self.live_bridge()

@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 
+from core import average_conditions
 from core.drr_baseline_candidates import spectral_grids_match
 from core.drr_inventory import drr_source_paths, is_background_name, measurement_group_key
 from core.drr_reference_match import averages, compare, name_conditions
@@ -680,13 +681,26 @@ def _validate_group(paths, catalog):
                 or profile.frame_count != other.frame_count
                 or not np.allclose(profile.gate_grid, other.gate_grid, rtol=1e-9, atol=1e-10)):
             raise ValueError('Measurements have incompatible conditions, gates or spectral grids.')
+    # Also repeats of one run can have been measured with another power.
+    if len(paths) > 1 and (found := average_conditions.compare(
+            [average_conditions.state(p, catalog[p].settings) for p in paths])).different:
+        raise ValueError(average_conditions.warning(found))
     return profile
+
+
+def certain(paths, catalog):
+    """Whether files that no common run planned as repeats were certainly measured alike."""
+    return average_conditions.confirmed([(p, catalog[p].settings) for p in paths], _stated(catalog))
+
+
+def _stated(catalog):
+    return average_conditions.stated(p.name for p in catalog if not _kind(p))
 
 
 def _groups(catalog):
     # The same condition may restart at repetition 1 later in one run. A
     # reference between repetitions, however, does not end the measurement.
-    groups, latest = [], {}
+    groups, latest, used = [], {}, None
     for path in sorted(catalog, key=lambda p: catalog[p].start):
         check_load_cancelled()
         if _kind(path):
@@ -697,6 +711,11 @@ def _groups(catalog):
         # Without a log only the name and the time can tell two batches apart.
         distant = (key in latest and not capture.run
                    and capture.start - catalog[latest[key][-1]].start > SAME_BATCH_SECONDS)
+        if key in latest and not distant and not capture.run:
+            # Nothing but the name says that these are repeats. It has to state the conditions.
+            used = _stated(catalog) if used is None else used
+            distant = not average_conditions.confirmed(
+                [(p, catalog[p].settings) for p in (latest[key][0], path)], used)
         if key not in latest or distant or (capture.run and capture.repeat == 1):
             latest[key] = []
             groups.append(latest[key])
