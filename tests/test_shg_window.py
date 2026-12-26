@@ -74,6 +74,24 @@ class WindowTest(unittest.TestCase):
             else:
                 self.assertIn("not the one that changes with the angle", result.problem)
 
+    def test_a_background_that_turns_against_the_peak_does_not_hide_it(self):
+        hump = 300 * np.exp(-((WAVES - 445.) / 5.) ** 2 / 2)
+        for factor in (1, 2):
+            for shift, own in ((180, .3), (90, .3), (180, 0.), (90, 0.)):
+                with self.subTest(factor=factor, shift=shift, own=own):
+                    data = sweep(height=0., noise=2., spikes=0)
+                    phase = np.deg2rad(4 * factor * (ANGLES - 20))
+                    data.spectra[:] += (np.outer(300 * (1 + own * np.cos(phase)), line(450.9, 1., 1.4)(WAVES))
+                                        + np.outer(.5 + .4 * np.cos(phase - np.deg2rad(shift)), hump))
+                    found = analyze(data, 450.)
+                    if own:
+                        self.assertEqual(found.multiplier.value, factor, found.problem)
+                        self.assertIn("changes with the angle as well", found.window.message)
+                        self.assertLess(abs(found.fit.x_center_deg - 20 * factor), found.fit.x_center_uncertainty_deg + .02)
+                    else:  # Its area has clear lobes all the same: those of the background that is subtracted.
+                        self.assertIn("not the one that changes with the angle", found.problem)
+                        self.assertIsNone(found.fit)
+
     def test_a_background_that_turns_too_enters_the_error(self):
         step = 40 / (1 + np.exp((WAVES - 451.) / .5)) * np.exp(-((WAVES - 447.) / 12.) ** 2)
         errors = []

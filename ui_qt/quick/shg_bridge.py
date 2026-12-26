@@ -1047,7 +1047,7 @@ class ShgBridge(QObject):
             if fit is not None:
                 parts += [f"xc {fit.x_center_deg:.6g} ± {fit.x_center_uncertainty_deg:.3g}°"
                           + (f" (motor {found.motor_angle_deg:.5g}°)" if found.scale != 1. else "")
-                          + (f", of which {fit.window_uncertainty_deg:.2g}° from the choice of window" if fit.window_uncertainty_deg else ""),
+                          + (f", of which {fit.window_uncertainty_deg:.2g}° from the choice of window and background" if fit.window_uncertainty_deg else ""),
                           f"R² {fit.r_squared:.4f}"]
             else:
                 parts.append("no angle")

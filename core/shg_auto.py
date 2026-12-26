@@ -13,7 +13,7 @@ import numpy as np
 
 from core.shg_angle import GOOD_R2, Multiplier, choose_multiplier
 from core.shg_settings import ShgFitSettings, ShgSettings
-from core.shg_window import Window, find_window, shared_window
+from core.shg_window import Window, find_window, line_heights, shared_window
 
 _SAME_WINDOW_NM = .01
 
@@ -102,7 +102,7 @@ def with_multiplier(result, value):
 
 
 def _window_uncertainty(found, fit, fit_settings):
-    """How far the angle moves with other reasonable windows and background segments.
+    """How far the angle moves at most with other reasonable windows and background segments.
 
     The background beside a weak peak can change with the angle as well. Then no
     choice is the right one, and the statistical error alone promises too much.
@@ -116,18 +116,28 @@ def _window_uncertainty(found, fit, fit_settings):
     gap = s.gate_min_nm - s.left_max_nm, s.right_min_nm - s.gate_max_nm
     width = s.left_max_nm - s.left_min_nm, s.right_max_nm - s.right_min_nm
 
-    def variant(change, near=1., part=1.):
+    def variant(change, near=1., part=1., away=0.):
         low, high = center - half - change, center + half + change
-        left, right = low - near * gap[0], high + near * gap[1]
+        left, right = low - near * gap[0] - away, high + near * gap[1] + away
         return replace(s, gate_min_nm=low, gate_max_nm=high, left_max_nm=left, left_min_nm=left - part * width[0],
                        right_min_nm=right, right_max_nm=right + part * width[1])
     moved = []
-    for settings in (variant(-min(1., half / 3)), variant(1.), variant(0., near=0.), variant(0., part=.5)):
+    for settings in (variant(-min(1., half / 3)), variant(1.), variant(0., near=0.), variant(0., part=.5), variant(0., away=2.)):
         try:
             other = fit_shg_angular_result(process_shg_sweep(data, settings), fit_settings)
         except ValueError:
             continue  # The spectrum ends there.
         moved.append(abs(wrap_phase_difference_deg(other.x_center_deg - fit.x_center_deg)))
+    # The segments beside the peak do not say how the background runs below it. The peak's own height does without them.
+    order = np.argsort(np.asarray(data.wavelength_nm, float))
+    heights = line_heights(np.asarray(data.spectra, float)[:, order], np.asarray(data.wavelength_nm, float)[order], found.window)
+    if heights is not None:
+        try:
+            other = fit_shg_angular_result(replace(found.result, integrated_area=heights),
+                                           replace(fit_settings, use_uncertainty_weights=False))
+            moved.append(abs(wrap_phase_difference_deg(other.x_center_deg - fit.x_center_deg)))
+        except ValueError:
+            pass
     return float(max(moved)) if moved else None
 
 

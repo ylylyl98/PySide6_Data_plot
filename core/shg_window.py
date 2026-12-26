@@ -18,7 +18,9 @@ SEARCH_NM = 6.        # the peak is accepted this far from where it is expected
 MIN_HALF_NM, USUAL_HALF_NM, MAX_HALF_NM = 2., 3., 5.  # half the width of the window
 MAX_FWHM_NM = 6.      # a broader signal is no SHG
 MIN_SNR = 6.
+MIN_OWN_SNR = 3.      # of that change. The lobes of the whole window are judged as well
 MIN_CHANGE = .05      # of its mean height that a peak must change with the angle to be SHG for certain
+_LINE_WIDTHS = 1.25    # how far the fit of the peak's own height reaches, in FWHM
 _BANDS_NM = 8., 14.   # background beside the search range, as distances from the expected position
 
 
@@ -164,17 +166,34 @@ def _turning(spectra, wavelength, angles, expected):
     return None if best is None else best[1]
 
 
+def line_heights(spectra, wavelength, window):
+    """The height of a line of the peak's position and width on a curved background, at every angle. None if it does not fit in."""
+    distance = (wavelength - window.peak_nm) / window.fwhm_nm
+    near = np.abs(distance) <= _LINE_WIDTHS
+    if near.sum() < 8:
+        return None
+    x = distance[near]
+    shapes = np.column_stack((np.exp(-4 * np.log(2) * x ** 2), *(x ** n for n in range(4))))
+    return spectra[:, near] @ np.linalg.pinv(shapes)[0]
+
+
 def _own_change(spectra, wavelength, angles, window):
     """How much the peak itself changes with the angle, in four or eight lobes, relative to its mean height.
 
-    The background beside it is subtracted at every angle, so a background that
-    turns as well does not count. Neither does a steady peak beside which only
-    the background changes. None if no change is certain.
+    Its height is fitted apart from the background. So a background that turns as
+    well does not count, not even one that turns against the peak and hides its
+    change in the sum. Neither does a steady peak beside which only the background
+    changes. The peak minus the background segments must change alike, because that
+    is what gives the angle. None if no change is certain.
     """
+    height = line_heights(spectra, wavelength, window)
+    if height is None:
+        return None
+
     def level(segment):
         inside = (wavelength >= segment[0]) & (wavelength <= segment[1])
         return spectra[:, inside].mean(axis=1), np.mean(segment)
-    peak, center = level((window.peak_nm - window.fwhm_nm / 2, window.peak_nm + window.fwhm_nm / 2))
+    peak, center = level(window.gate)
     (left, a), (right, b) = level(window.left), level(window.right)
     part = {"left": 0., "right": 1.}.get(window.sides, (center - a) / (b - a))
     net = peak - (left if part == 0 else right if part == 1 else (1 - part) * left + part * right)
@@ -182,14 +201,13 @@ def _own_change(spectra, wavelength, angles, window):
     for lobes in (4, 8):
         phase = np.deg2rad(lobes * angles)
         design = np.column_stack((np.ones(len(angles)), (angles - angles.mean()) / np.ptp(angles), np.cos(phase), np.sin(phase)))
-        both = np.column_stack((net, peak))
-        found, *_ = np.linalg.lstsq(design, both, rcond=None)
-        error = np.maximum(np.sqrt(((both - design @ found) ** 2).sum(axis=0) / (len(angles) - 4) * 2 / len(angles)), 1e-12)
-        change = float(np.hypot(*found[2:, 0]))
-        # The peak before subtraction must change in the same direction.
-        certain = min(change / error[0], float(found[2:, 0] @ found[2:, 1]) / max(change, 1e-12) / error[1])
-        if certain >= MIN_SNR and (best is None or certain > best[0]):
-            best = certain, change / max(float(net.mean()), 1e-12)
+        found, *_ = np.linalg.lstsq(design, np.column_stack((height, net)), rcond=None)
+        error = max(np.sqrt(((height - design @ found[:, 0]) ** 2).sum() / (len(angles) - 4) * 2 / len(angles)), 1e-12)
+        own, whole = found[2:, 0], found[2:, 1]
+        change = float(np.hypot(*own))
+        alike = own @ whole >= .5 * change * np.hypot(*whole)
+        if alike and change >= MIN_OWN_SNR * error and (best is None or change / error > best[0]):
+            best = change / error, change / max(float(height.mean()), 1e-12)
     return best[1] if best is not None and best[1] >= MIN_CHANGE else None
 
 
