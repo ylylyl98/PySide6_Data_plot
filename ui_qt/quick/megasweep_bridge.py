@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Sign
 from core.megasweep import display_axis_name
 from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_role
 from ui_qt.quick.megasweep_state import PAGE_KEYS, new_state, restore_export_resolution
+from ui_qt.quick.megasweep_peaks import MegasweepPeaksMixin
 from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits, shown_limits, undrawn_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
@@ -168,7 +169,7 @@ def _export_both(data, result, values, other, backgrounds, directory, cancelled)
     return saved
 
 
-class MegasweepBridge(MegasweepPlotMixin, QObject):
+class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     snapshotChanged = Signal()
     plotBackendChanged = Signal()
     plotLimitsChanged = Signal()
@@ -180,6 +181,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
     savedFigureCloseRequested = Signal()
     _completed = Signal(int, str, object, str, float)
     _movieProgress = Signal(object, float, str)
+    _peaksFound = Signal(object, object)
 
     def __init__(self, *, settings, parent=None, session_directory=None):
         super().__init__(parent)
@@ -231,6 +233,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         self._background_mode = None
         self._background_error = ''
         self._reference_check = None
+        self._init_peaks()
 
     @staticmethod
     def _existing_path(value, *, directory):
@@ -322,7 +325,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             pickerSelected=[selected] if (selected := self._existing_path(state['source'] or state['recent_source'], directory=False)) else [],
             backgroundFolder=self._background_folder(),
             referenceFrame=(self._reflection_preview or {}).get('frame', 0),
-            referencePoint=self._reference_point(),
+            referencePoint=self._reference_point(), peakMarks=self._show_marks,
             backgroundFiles=list(state['backgrounds']), backgroundSelectionError=self._background_error, backgroundMismatch=self._background_mismatch(),
             backgroundRole=state['values']['background_role'],
             backgroundGroups=deepcopy(state['background_groups']),
@@ -613,8 +616,11 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         self.snapshotChanged.emit()
 
     def _queue(self, immediate=False, force=False, keep_reference=False, *, save=True):
-        reopen = keep_reference and (self._reflection_visible or self._reopen_reference)
+        reopen = keep_reference and (self._reflection_visible or self._reopen_reference) and not self._behind
+        kept = self._reflection_preview if self._behind and self._reflection_visible else None
         self._invalidate()
+        if kept is not None:
+            self._reflection_visible, self._reflection_preview = True, kept
         if save:
             self._save()
         self._reopen_reference = reopen
@@ -678,6 +684,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             self._state['experiment_root'] = str(path.parent)
         if str(path) != self._state['source']:
             self._background_error = ''
+            self._stop_peaks(); self._peaks = None
             self._save(); self._state['source'] = str(path)
             self._state['preview_frame'] = None
             root = Path(self._state['experiment_root']).resolve()
@@ -803,6 +810,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 if self._current(): self._save(); self.snapshotChanged.emit()
                 else: self._queue()
                 return
+            if key in ('energy_min', 'energy_max', 'auto_energy_window'): self._pending_mark = None
             if value == old and key not in ('x_reverse', 'y_reverse'): return
             if key in ('view', 'transformed'):
                 display_key = values['view'] + ('/transformed' if values['transformed'] else '/original')
@@ -1030,6 +1038,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             if selected_frame is not None and selected_frame < payload.get('frame_count', 0):
                 self._select_reference_frame(selected_frame)
             self._message('Reference spectra preview ready.')
+            self._request_peaks()
             self._render_reflection_preview()
         elif kind == 'preview':
             session, payload = payload
@@ -1074,7 +1083,8 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 self._reopen_reference = False
                 self.invoke('reflection-preview')
             else:
-                self._message('Megasweep analysis complete.'); self._render()
+                self._message('Megasweep analysis complete.')
+                if not self._reflection_visible: self._render()
         else:
             self._result_sequence = sequence
             self._result_paths = [str(p) for p in (payload.values() if isinstance(payload, dict) else payload if isinstance(payload, (list, tuple)) else [payload])]
@@ -1141,6 +1151,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
         raw = data['Intensity'][frame]
         preview.update(frame=frame, raw=raw, x=float(data['x_data'][frame]), y=float(data['y_data'][frame]),
                        rc=compute_rc_spectra(raw, preview['background'], preview['scale']))
+
+    @Slot(bool)
+    def setPeakMarks(self, shown):
+        self._set_peak_marks(shown)
 
     @Slot(int)
     def setReferenceFrame(self, frame):
@@ -1380,7 +1394,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
     @Slot()
     def close(self):
         if self._closed: return
-        self._save(); self._closed = True; self._invalidate()
+        self._save(); self._closed = True; self._invalidate(); self._stop_peaks()
         self._background.close()
         if self._reference_check is not None: self._reference_check.close()
         # Cancel queued work while letting queued preview cleanup run.

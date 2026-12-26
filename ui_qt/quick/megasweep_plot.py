@@ -98,7 +98,9 @@ class MegasweepPlotMixin:
         self._navigation = NavigationToolbar2(self._canvas)
         self.plotBackendChanged.emit()
         for name, act in (('button_press_event', self._press_cut), ('motion_notify_event', self._drag_cut),
-                          ('button_release_event', self._release_cut), ('resize_event', self._place_cut)):
+                          ('button_release_event', self._release_cut), ('resize_event', self._place_cut),
+                          ('button_press_event', self._press_range), ('motion_notify_event', self._move_range),
+                          ('button_release_event', self._release_range)):
             self._canvas.mpl_connect(name, act)
 
     def _add_cut_map(self, place):
@@ -209,7 +211,8 @@ class MegasweepPlotMixin:
         if self._closed or not self._reflection_preview: return
         try:
             self._need_canvas()
-            self._cut_map = None
+            self._cut_map = self._range_span = None
+            self._mark_artists = []
             fig = self._canvas.figure; fig.clear(); fig.set_facecolor(self._palette.get('inset', '#ffffff'))
             top, bottom = fig.subplots(2, 1, sharex=True)
             data = self._reflection_preview; x = data['energy']
@@ -234,11 +237,11 @@ class MegasweepPlotMixin:
                 self._mark_rc_measurement(bottom, data)
             fig.suptitle(title)
             self._style_axes(fig)
+            self._draw_marks()
             self._canvas.draw_idle()
         except Exception as exc: self._message('Preview: ' + str(exc), error=True)
 
-    @staticmethod
-    def _mark_rc_measurement(ax, preview):
+    def _mark_rc_measurement(self, ax, preview):
         import numpy as np
         from core.megasweep.megasweep_analysis import compute_rc_at_energy_map, compute_rc_peak_position
         params = preview['parameters']
@@ -258,7 +261,7 @@ class MegasweepPlotMixin:
         if view not in ('rc_p2p', 'rc_peak'):
             return
         lo, hi = sorted((params['energy_min'], params['energy_max']))
-        ax.axvspan(lo, hi, alpha=0.10)
+        self._range_span = ax.axvspan(lo, hi, alpha=0.10)
         indices = np.flatnonzero((energy >= lo) & (energy <= hi) & np.isfinite(rc))
         if not len(indices):
             ax.set_title('No valid RC in the selected window')
