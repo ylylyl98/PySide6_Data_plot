@@ -166,6 +166,7 @@ def _review_shg(finding, kind, record):
         finding.add("Angle", "none. " + found.problem)
         return ""
     finding.add("Angle", f"xc {fit.x_center_deg:.3f} ± {fit.x_center_uncertainty_deg:.3f}°, R² {fit.r_squared:.3f}, over all angles. "
+                         f"Other windows move it by up to {fit.window_uncertainty_deg or 0.:.3f}°, which the error includes. "
                           f"First maximum at a motor angle of {fit.x_center_deg / found.multiplier.value:.3f}°")
     return ""
 

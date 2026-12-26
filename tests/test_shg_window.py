@@ -6,7 +6,7 @@ import numpy as np
 
 from core.shg import ShgSweepData, process_shg_sweep
 from core.shg_angle import decide, plate_in_name, turn
-from core.shg_auto import analyze, standard_settings
+from core.shg_auto import analyze, compare, process_sweep, standard_settings
 from core.shg_window import shared_window
 
 WAVES, ANGLES = np.linspace(309., 589., 1024), np.arange(0., 360., 2.)
@@ -59,6 +59,24 @@ class WindowTest(unittest.TestCase):
             found = analyze(sweep(height=25., peak=452., noise=8., extra=line(447., 60., 2.), factor=factor), 450.)
             self.assertFalse(found.window.found)
             self.assertIn("not the one that changes with the angle", found.problem)
+
+    def test_a_background_that_turns_too_enters_the_error(self):
+        step = 40 / (1 + np.exp((WAVES - 451.) / .5)) * np.exp(-((WAVES - 447.) / 12.) ** 2)
+        errors = []
+        for turning in (0., .2):
+            data = sweep(height=120., noise=2., spikes=0, factor=1, sigma=1.4)
+            data.spectra[:] += np.outer(1 + turning * np.sin(np.deg2rad(4 * (ANGLES - 20))), step)
+            fit = analyze(data, 450.).fit
+            self.assertLess(abs(fit.x_center_deg - 20), 2 * fit.x_center_uncertainty_deg)
+            self.assertGreaterEqual(fit.x_center_uncertainty_deg, fit.window_uncertainty_deg)
+            errors.append(fit.window_uncertainty_deg)
+        self.assertGreater(errors[1], 2 * errors[0])
+        manual = process_sweep(data, standard_settings(450.9))
+        self.assertIsNone(manual.fit.window_uncertainty_deg)
+        self.assertNotIn("window_uncertainty_deg", manual.fit.to_dict())
+        found = analyze(data, 450.)
+        twist = compare(found, found).twist
+        self.assertAlmostEqual(twist.delta_x_center_uncertainty_deg, 2 ** .5 * found.fit.x_center_uncertainty_deg)
 
     def test_no_certain_peak_keeps_the_usual_window_and_gives_no_angle(self):
         for name, options in (("none", dict(height=0.)), ("edge", dict(peak=456.3)), ("broad", dict(sigma=8.)),

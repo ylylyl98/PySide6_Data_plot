@@ -1046,7 +1046,9 @@ class ShgBridge(QObject):
             parts = [f"{found.lobes} lobes in one turn" if found.lobes else ""]
             if fit is not None:
                 parts += [f"xc {fit.x_center_deg:.6g} ± {fit.x_center_uncertainty_deg:.3g}°"
-                          + (f" (motor {found.motor_angle_deg:.5g}°)" if found.scale != 1. else ""), f"R² {fit.r_squared:.4f}"]
+                          + (f" (motor {found.motor_angle_deg:.5g}°)" if found.scale != 1. else "")
+                          + (f", of which {fit.window_uncertainty_deg:.2g}° from the choice of window" if fit.window_uncertainty_deg else ""),
+                          f"R² {fit.r_squared:.4f}"]
             else:
                 parts.append("no angle")
             return " · ".join(filter(None, (*parts, f"area {low:.4g} to {high:.4g} counts·nm")))

@@ -101,6 +101,36 @@ def with_multiplier(result, value):
     return replace(result, settings=settings, measured_angle_deg=angles)
 
 
+def _window_uncertainty(found, fit, fit_settings):
+    """How far the angle moves with other reasonable windows and background segments.
+
+    The background beside a weak peak can change with the angle as well. Then no
+    choice is the right one, and the statistical error alone promises too much.
+    """
+    from core.shg import process_shg_sweep
+    from core.shg_fit import fit_shg_angular_result, wrap_phase_difference_deg
+    s = found.result.settings
+    data = replace(found.result.data, spectra=found.result.cleaned_spectra)  # Spikes are gone already.
+    s = replace(s, remove_cosmic_rays=False)
+    half, center = (s.gate_max_nm - s.gate_min_nm) / 2, (s.gate_max_nm + s.gate_min_nm) / 2
+    gap = s.gate_min_nm - s.left_max_nm, s.right_min_nm - s.gate_max_nm
+    width = s.left_max_nm - s.left_min_nm, s.right_max_nm - s.right_min_nm
+
+    def variant(change, near=1., part=1.):
+        low, high = center - half - change, center + half + change
+        left, right = low - near * gap[0], high + near * gap[1]
+        return replace(s, gate_min_nm=low, gate_max_nm=high, left_max_nm=left, left_min_nm=left - part * width[0],
+                       right_min_nm=right, right_max_nm=right + part * width[1])
+    moved = []
+    for settings in (variant(-min(1., half / 3)), variant(1.), variant(0., near=0.), variant(0., part=.5)):
+        try:
+            other = fit_shg_angular_result(process_shg_sweep(data, settings), fit_settings)
+        except ValueError:
+            continue  # The spectrum ends there.
+        moved.append(abs(wrap_phase_difference_deg(other.x_center_deg - fit.x_center_deg)))
+    return float(max(moved)) if moved else None
+
+
 def fit_analysis(found: Analysis, fit_settings=None) -> Analysis:
     """The same processed sweep with its angular fit. Changed fit settings need nothing else again."""
     from core.shg_fit import fit_shg_angular_result
@@ -118,6 +148,8 @@ def fit_analysis(found: Analysis, fit_settings=None) -> Analysis:
         fit = fit_shg_angular_result(found.result, fit_settings)
     except ValueError as exc:
         return replace(found, status="failed", problem=str(exc))
+    if found.window is not None and (moved := _window_uncertainty(found, fit, fit_settings)) is not None:
+        fit = replace(fit, window_uncertainty_deg=moved, x_center_uncertainty_deg=float(np.hypot(fit.x_center_uncertainty_deg, moved)))
     found = replace(found, status="ok", r_squared=float(fit.r_squared))
     if fit.r_squared >= GOOD_R2:
         return replace(found, fit=fit)
@@ -194,6 +226,7 @@ def compare(reference: Analysis, sample: Analysis, fit_settings=None) -> Compari
     if problems:
         return Comparison(reference, sample, None, " ".join(problems))
     try:
-        return Comparison(reference, sample, fit_shg_twist_comparison(reference.result, sample.result, fit_settings))
+        return Comparison(reference, sample, fit_shg_twist_comparison(
+            reference.result, sample.result, fit_settings, fits=(reference.fit, sample.fit)))
     except ValueError as exc:
         return Comparison(reference, sample, None, str(exc))

@@ -353,13 +353,24 @@ def _run_isolated():
             self.assertGreater(canvas.draw_count, draws)
             self.assertEqual(axis.get_xlim(), (30., 140.))
 
+        def same_fit(self, fit, expected):
+            """An automatic window adds only its own part to the error of the angle."""
+            import numpy as np
+            window, found, wanted = fit.window_uncertainty_deg, fit.to_dict(), expected.to_dict()
+            self.assertEqual(found.pop("window_uncertainty_deg"), window)
+            self.assertAlmostEqual(found.pop("x_center_uncertainty_deg"), float(np.hypot(wanted.pop("x_center_uncertainty_deg"), window)))
+            self.assertEqual(found, wanted)
+
         def test_comparison_twist_branch_unequal_grids_and_display_reuses_science(self):
-            from core.shg_fit import fit_shg_twist_comparison
+            from core.shg_fit import fit_shg_angular_result, fit_shg_twist_comparison
             self.compare()
             twist = self.bridge._products.twist
             self.assertIsNotNone(twist)
-            expected = fit_shg_twist_comparison(*self.bridge._products.results, self.bridge._products.request.fit_settings)
+            expected = fit_shg_twist_comparison(*self.bridge._products.results, self.bridge._products.request.fit_settings,
+                                                fits=self.bridge._products.fits)
             self.assertEqual(twist.to_dict(), expected.to_dict())
+            for fit, result in zip(self.bridge._products.fits, self.bridge._products.results):
+                self.same_fit(fit, fit_shg_angular_result(result, self.bridge._products.request.fit_settings))
             self.assertAlmostEqual(twist.nearest_delta_x_center_deg, 6., delta=.02)
             self.assertAlmostEqual(twist.signed_twist_angle_deg, 4., delta=.02)
             results = self.bridge._products.results
@@ -656,7 +667,7 @@ def _run_isolated():
             self.assertIs(self.bridge._products.results, original)
             self.assertTrue(self.bridge._products.fits[0].fit_mask[5])
             expected = fit_shg_angular_result(original[0], self.bridge._products.request.fit_settings)
-            self.assertEqual(self.bridge._products.fits[0].to_dict(), expected.to_dict())
+            self.same_fit(self.bridge._products.fits[0], expected)
             self.bridge.setParameter("fitEnabled", False)
             self.settled()
             fit_settings = self.bridge._products.request.fit_settings

@@ -25,9 +25,13 @@ class ShgAngularFitResult:
     reduced_chi_squared: float
     point_count: int
     angle_span_deg: float
+    # How far x_center moves with other reasonable windows. Part of x_center_uncertainty_deg already.
+    window_uncertainty_deg: float | None = None
 
     def to_dict(self) -> dict[str, object]:
+        window = {} if self.window_uncertainty_deg is None else {"window_uncertainty_deg": self.window_uncertainty_deg}
         return {
+            **window,
             "model": "I(theta) = I0 + A*cos^2(2*(theta-xc))",
             "i0": self.i0,
             "amplitude": self.amplitude,
@@ -225,10 +229,12 @@ def fit_shg_twist_comparison(
     reference: ShgProcessResult,
     sample: ShgProcessResult,
     settings: ShgFitSettings | None = None,
+    *,
+    fits=None,
 ) -> ShgTwistFitResult:
+    """``fits`` are those of the reference and the sample, if they exist already."""
     fit_settings = settings or ShgFitSettings()
-    reference_fit = fit_shg_angular_result(reference, fit_settings)
-    sample_fit = fit_shg_angular_result(sample, fit_settings)
+    reference_fit, sample_fit = fits or (fit_shg_angular_result(x, fit_settings) for x in (reference, sample))
     nearest_delta = wrap_phase_difference_deg(sample_fit.x_center_deg - reference_fit.x_center_deg)
     delta_x_center = nearest_delta + 90.0 * int(fit_settings.phase_branch)
     delta_uncertainty = float(
