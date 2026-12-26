@@ -11,7 +11,7 @@ import re
 FIELDS = ("map_quantity", "map_coordinates", "energy_ev", "energy_range_ev", "lever_arm_ratio", "lever_arm_convention",
           "map_background")
 # What later versions state in addition. Figures imported before keep what they have.
-NEW_FIELDS = ("acquisition_id", "slice_fixed_axis", "slice_fixed_value", "slice_fixed_unit", "slice_varying_axis", "slice_varying_unit",
+NEW_FIELDS = ("acquisition_id", "map_method", "map_baseline", "peak_energy_ev", "slice_fixed_axis", "slice_fixed_value", "slice_fixed_unit", "slice_varying_axis", "slice_varying_unit",
               "slice_quantity", "cmap", "vmin", "vmax", "slice_count", "slice_color_scale", "slice_batch_id", "slice_batch_utc",
               "slice_movie", "slice_movie_sha256")
 SERIES = "dptk-megasweep-slices"
@@ -166,6 +166,15 @@ def fields(png, payload, root=None):
     elif view in _IN_RANGE:
         bounds = [_number(values.get(key)) for key in ("energy_min", "energy_max")]
         found["energy_range_ev"] = None if None in bounds else sorted(bounds)
+    if view == "rc_p2p":
+        found["map_method"] = "tracked_peak" if values.get("p2p_mode") == "peak" else "fixed_range"
+    elif view == "rc_peak":
+        found["map_method"] = {"track": "tracked_peak"}.get(values.get("rc_feature"), values.get("rc_feature"))
+    if found.get("map_method") == "tracked_peak":
+        diagnostics = payload.get("diagnostics") if isinstance(payload.get("diagnostics"), dict) else {}
+        found["peak_energy_ev"] = _number(diagnostics.get("tracked_peak_ev"))
+        if view == "rc_p2p" and diagnostics.get("tracked_p2p", "direct") != "direct":
+            found["map_baseline"] = "linear"
     if values.get("transformed") is True:
         found.update(_ratio(values))
     if payload.get("mode") == "Reflection" and view.startswith("rc_"):

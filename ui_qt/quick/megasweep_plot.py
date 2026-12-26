@@ -17,9 +17,15 @@ def maps_of(result):
     return (result, result['second']) if 'second' in result else (result,)
 
 
+NO_VALUE = '#e5e7eb'
+
+
 def draw_map(ax, result, **colors):
     import numpy as np
+    from matplotlib import colormaps
     z = np.asarray(result['z'])
+    if 'cmap' in colors:  # Points without a value are light grey, as in the saved picture.
+        colors['cmap'] = colormaps[colors['cmap']].with_extremes(bad=NO_VALUE)
     if z.ndim == 1:
         return ax.scatter(result['x'], result['y'], c=z, **colors)
     return ax.pcolormesh(result['x'], result['y'], z, shading='auto', **colors)
@@ -357,6 +363,7 @@ class MegasweepPlotMixin:
     def _mark_rc_measurement(self, ax, preview):
         import numpy as np
         from core.megasweep.megasweep_analysis import compute_rc_at_energy_map, compute_rc_peak_position
+        from core.megasweep.peak_maps import follows_peak
         params = preview['parameters']
         view = params['view']
         energy = preview['energy']
@@ -379,14 +386,29 @@ class MegasweepPlotMixin:
         if not len(indices):
             ax.set_title('No valid RC in the selected window')
             return
-        if view != 'rc_peak':
+        peak = self._followed(preview) if follows_peak(params) else None
+        if view != 'rc_peak' and params['p2p_mode'] == 'peak':
+            if peak is not None and np.isfinite(peak[0]):
+                for place, marker, label in ((peak[3], 'v', 'Minimum'), (peak[2], '^', 'Maximum')):
+                    ax.plot(place, np.interp(place, energy, rc) if energy[0] < energy[-1] else np.interp(place, energy[::-1], rc[::-1]),
+                            marker, label=label)
+                ax.set_title(f'Peak-to-peak RC of the peak = {peak[1]:.5g}')
+                ax.legend()
+            elif peak is not None: ax.set_title('The peak was not found here')
+        elif view != 'rc_peak':
             low = indices[np.argmin(rc[indices])]
             high = indices[np.argmax(rc[indices])]
             ax.plot(energy[low], rc[low], 'v', label='Minimum')
             ax.plot(energy[high], rc[high], '^', label='Maximum')
             ax.set_title(f'Peak-to-peak RC = {rc[high] - rc[low]:.5g}')
             ax.legend()
-        if view != 'rc_p2p':
+        if view != 'rc_p2p' and params['rc_feature'] == 'track':
+            if peak is not None and np.isfinite(peak[0]):
+                order = slice(None, None, 1 if energy[0] < energy[-1] else -1)
+                ax.plot(peak[0], np.interp(peak[0], energy[order], rc[order]), 'o', label=f'Peak at {peak[0]:.5f} eV')
+                ax.legend()
+            elif peak is not None and view == 'rc_peak': ax.set_title('The peak was not found here')
+        elif view != 'rc_p2p':
             position, value = compute_rc_peak_position(energy, rc, lo, hi, params['sg_window'],
                                                        params['sg_poly'], params['rc_feature'])
             if np.isfinite(position):

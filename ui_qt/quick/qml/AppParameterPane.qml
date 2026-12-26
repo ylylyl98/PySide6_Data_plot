@@ -65,7 +65,8 @@ Basic.Control {
                         keys.push(actionKey)
                     }
                     rows.push({key: "actions:" + key, type: "actions", keys: keys})
-                } else rows.push(field.fold ? {key: key, type: field.type, fold: true} : {key: key, type: field.type})
+                } else if (field.buttons) rows.push({key: key, type: "buttons"})
+                else rows.push(field.fold ? {key: key, type: field.type, fold: true} : {key: key, type: field.type})
             }
             return {key: groupKey, rows: rows,
                     pinned: group.pinned === true || (pinDataGroup && groupKey.toLowerCase() === "data")}

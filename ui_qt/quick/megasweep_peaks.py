@@ -3,6 +3,7 @@ from threading import Event
 
 RANGE_VIEWS = ('rc_p2p', 'rc_peak', 'rc_both')
 _REACH = 6  # Pixels around a line that belong to it.
+_SAME_PEAK = .004  # eV. A new background or ratio moves a mark a little.
 
 
 class MegasweepPeaksMixin:
@@ -28,28 +29,25 @@ class MegasweepPeaksMixin:
         preview = self._reflection_preview
         data = preview.get('dataset') if preview else None
         if data is None: return
-        import numpy as np
-        background = np.asarray(preview['background'], float)
-        key = background.tobytes()
+        from core.megasweep import peak_maps
+        background, values = preview['background'], dict(preview['parameters'])
+        key = peak_maps._key(data, background, values)
         if self._peaks is not None and self._peaks['data'] is data and self._peaks['key'] == key: return
         self._stop_peaks()
-        found = self._peaks = data.get('_peaks')
-        if found is not None and found['key'] == key: return
-        found = self._peaks = dict(data=data, key=key, finder=None, scan=None)
+        found = self._peaks = dict(data=data, key=key, finder=None, scan=peak_maps.known_scan(data, background, values))
+        if found['scan'] is not None:
+            found['finder'] = found['scan'].finder
+            return
         self._peak_cancel = cancel = Event()
 
+        def ready(finder):
+            found['finder'] = finder
+            self._peaksFound.emit(cancel, found)
+
         def search():
-            from core.megasweep import peaks
-            from core.megasweep.megasweep_analysis import compute_rc_spectra
-            counts = data['Intensity']
-            spectra = lambda frames: compute_rc_spectra(counts[frames], background)
             try:
-                step = max(1, len(counts) // 300)
-                found['finder'] = peaks.make_finder(data['energy'], spectra(slice(None, None, step)))
-                if found['finder'] is None or cancel.is_set(): return
-                self._peaksFound.emit(cancel, found)
-                found['scan'] = peaks.track_peaks(data['energy'], spectra, data['x_data'], data['y_data'], intensity=counts,
-                                                  background=background, cancelled=cancel.is_set)
+                found['scan'] = peak_maps.scan_peaks(data, background, values, cancel.is_set, ready)
+                found['finder'] = found['scan'].finder
             except InterruptedError:
                 return
             except Exception as exc:
@@ -62,10 +60,9 @@ class MegasweepPeaksMixin:
 
     def _accept_peaks(self, cancel, found):
         if self._closed or cancel is not self._peak_cancel or found is not self._peaks: return
-        if found['scan'] is not None:
-            # Kept with the scan, so that nothing is searched again on the next visit.
-            found['data']['_peaks'] = found
-        if self._reflection_visible:
+        if self._reflection_visible and found['scan'] is not None and self._reflection_preview.get('dataset') is found['data']:
+            self._render_reflection_preview()  # The followed peak is known now, too.
+        elif self._reflection_visible:
             self._draw_marks()
             self._canvas.draw_idle()
         if found['scan'] is not None and self._pending_mark is not None:
@@ -89,7 +86,7 @@ class MegasweepPeaksMixin:
         if (not self._show_marks or not preview or len(axes) < 2 or found is None or found['finder'] is None
                 or preview.get('dataset') is not found['data']): return
         from core.megasweep.peaks import marks
-        self._marks = marks(found['finder'], preview['rc'], found['scan'], preview['frame'])
+        self._marks = marks(found['finder'], preview['rc'], found['scan'])
         ax, color = axes[1], self._palette.get('text', '#172b4d')
         limits, last, level = ax.get_xlim(), None, 0
         for mark in self._marks:
@@ -168,27 +165,57 @@ class MegasweepPeaksMixin:
             self._pending_mark = None
             if drag[1] > drag[0]: self._set_range(round(drag[0], 5), round(drag[1], 5))
         elif mark is not None:
-            self._choose_mark(mark['center'], self._reflection_preview['frame'])
+            self._choose_mark(mark['energy'], self._reflection_preview['frame'])
 
-    def _choose_mark(self, center, frame):
-        """Fill in the range of this peak once. Whatever is entered later stays."""
+    def _choose_mark(self, energy, frame):
+        """Follow the peak of this mark, in its own range: the one it had last, or the recommended one."""
         found = self._peaks
         if found is None or found['finder'] is None or not self._can_choose_range(): return
-        if found['scan'] is None:
-            self._pending_mark = center, frame
+        scan = found['scan']
+        if scan is None:
+            self._pending_mark = energy, frame
             return
         import numpy as np
         from core.megasweep import peaks
-        from core.megasweep.megasweep_analysis import compute_rc_spectra
-        scan = found['scan']
-        off = np.abs(scan.energies[:, frame] - center) if len(scan.energies) else np.array([np.nan])
-        if np.isfinite(off).any() and np.nanmin(off) < 5e-4:
-            chosen = peaks.recommend_range(scan, int(np.nanargmin(off)))
-        else:
-            data = found['data']
-            background = np.frombuffer(found['key'], float)
-            chosen = peaks.single_range(found['finder'], compute_rc_spectra(data['Intensity'][frame], background), center)
-        if chosen.high > chosen.low: self._set_range(chosen.low, chosen.high)
+        off = np.abs(scan.energies[:, frame] - energy)
+        peak = int(np.nanargmin(off)) if (off < .002).any() else peaks.nearest_peak(scan, energy)
+        if peak is None:
+            self._message('This peak was not found at enough points of the scan.')
+            return
+        energy = next(mark['energy'] for mark in peaks.marks(None, scan=scan) if mark['peak'] == peak)
+        values = self._state['values']
+        kept = self._range_of_peak(energy)
+        # A second click on the same mark goes back to the recommended range.
+        if kept is None or self._is_chosen(energy):
+            chosen = peaks.recommend_range(scan, peak)
+            kept = chosen.low, chosen.high
+        values.update(track_energy=energy, rc_feature='track')
+        self._set_range(*kept)
+
+    def _is_chosen(self, energy):
+        chosen = self._state['values']['track_energy']
+        return chosen is not None and abs(chosen - energy) < _SAME_PEAK
+
+    def _range_of_peak(self, energy):
+        return next(((low, high) for place, low, high in self._state['values']['peak_ranges'] if abs(place - energy) < _SAME_PEAK), None)
+
+    def _keep_range(self):
+        """The range in use belongs to the chosen peak."""
+        values = self._state['values']
+        energy = values['track_energy']
+        if energy is None or values['auto_energy_window']: return
+        values['peak_ranges'] = [row for row in values['peak_ranges'] if abs(row[0] - energy) >= _SAME_PEAK] + [
+            [energy, values['energy_min'], values['energy_max']]]
+
+    def _followed(self, preview):
+        """Energy, height, and high and low place of the followed peak in the shown spectrum. None while it is searched."""
+        found = self._peaks
+        if found is None or found['scan'] is None or found['data'] is not preview.get('dataset'): return None
+        from core.megasweep.peak_maps import tracked_values
+        scan, frame = found['scan'], preview['frame']
+        energies, heights, peak = tracked_values(scan, preview['parameters'], preview.get('scale', 1.))
+        if peak is None: return (float('nan'),) * 4
+        return tuple(map(float, (energies[frame], heights[frame], scan.high[peak, frame], scan.low[peak, frame])))
 
     def _set_range(self, low, high):
         """Use this range for the maps. The spectra stay on the page while the maps are calculated behind them."""
@@ -197,7 +224,8 @@ class MegasweepPeaksMixin:
         try:
             if values['view'] not in RANGE_VIEWS: self.setParameter('view', RANGE_VIEWS[0])
             values.update(energy_min=float(low), energy_max=float(high), auto_energy_window=False)
-            preview['parameters'].update({key: values[key] for key in ('view', 'energy_min', 'energy_max')})
+            self._keep_range()
+            preview['parameters'].update({key: values[key] for key in ('view', 'energy_min', 'energy_max', 'track_energy', 'rc_feature')})
             self._queue(immediate=True)
         finally:
             self._behind = False

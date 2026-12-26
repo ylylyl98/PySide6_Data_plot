@@ -64,6 +64,7 @@ def main(temp):
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuickControls2 import QQuickStyle
     from core.megasweep import peaks
+    from core.megasweep.workflow import export_result
     from ui_qt.quick.application_bridge import QuickApplicationBridge
     from ui_qt.quick.plot_surface import register_plot_surface
 
@@ -140,8 +141,9 @@ def main(temp):
     settle()
     assert page.snapshot["reflectionPreviewVisible"] and find("megasweep_peak_marks").isVisible()
     page.setReferencePoint(0., 0., 1)
-    near = lambda energy: [m for m in page._marks if abs(m["center"] - energy) < .003]
-    weak, = near(moving(0, 0))
+    near = lambda energy: [m for m in page._marks if abs(m["energy"] - energy) < .003]
+    weak_mark = lambda: [m for m in page._marks if m["energy"] > 1.80]
+    weak, = weak_mark()
     strong, = near(1.775)
     assert weak["certain"] and strong["certain"] and len(page._marks) == 2, page._marks
     texts = [t.get_text() for t in page._canvas.figure.axes[1].texts]
@@ -160,9 +162,10 @@ def main(temp):
     assert page._result["parameters"]["energy_min"] == low
     picture("2-range-after-click.png")
 
-    # Another frame marks other places and keeps the range, and so do a new background and Update.
+    # Another frame shows the same marks and keeps the range, and so do a new background and Update.
     page.setReferencePoint(6., 6., 1)
-    assert near(moving(6, 6)) and not near(moving(0, 0)) and values() == (low, high, False)
+    assert weak_mark() == [weak] and values() == (low, high, False)
+    assert near(1.775) == [strong]
 
     def drag(start, stop):
         mouse("button_press_event", start)
@@ -194,26 +197,71 @@ def main(temp):
     settle()
     assert values() == typed, "A manual range was replaced"
 
-    # The other quantity uses the same range.
-    page.setParameter("view", "rc_peak")
+    # The other quantity uses the same range and follows the chosen peak.
+    page.setParameter("view", "rc_both")
     settle()
-    assert values() == typed
+    assert values() == typed and page.snapshot["values"]["rc_feature"] == "track"
+    page.invoke("return-to-map")
+    settle()
+    place = page._result["second"]["data"]["z_flat"]
+    assert page._result["second"]["title"].count("Tracked RC peak position"), page._result["second"]["title"]
+    assert np.nanmin(place) >= typed[0] and np.nanmax(place) <= typed[1] and .5 < np.isfinite(place).mean() < 1
+    assert "Tracked" not in page._result["title"]
+    button = lambda name: find("app_parameter_p2p_mode_" + name)
+    assert button("range").property("checked") and not button("peak").property("checked")
+    fixed = page._result["data"]["z_flat"].copy()
+    button("peak").clicked.emit()
+    settle()
+    assert button("peak").property("checked") and "Tracked RC peak-to-peak" in page._result["title"], page._result["title"]
+    assert np.array_equal(np.isfinite(page._result["data"]["z_flat"]), np.isfinite(page._result["second"]["data"]["z_flat"]))
+    picture("3-tracked-maps.png")
+    names = {Path(name).name for part in (page._result, page._result["second"]) for name in export_result(part, temp / "out")}
+    window_text = "-".join(f"{edge:.6f}".rstrip("0") for edge in typed[:2])
+    assert {f"{table.stem}_{kind}_{window_text}eV.csv" for kind in ("rc_p2p_tracked", "rc_position_tracked")} <= names, names
+    button("range").clicked.emit()
+    settle()
+    assert np.array_equal(page._result["data"]["z_flat"], fixed)
+    assert len(searches) == 1, "The page and the maps searched separately"
+
+    # Every peak keeps its own range, also the changed one. A second click recommends it again.
+    page.invoke("reflection-preview")
+    settle()
+    strong, = near(1.775)
+    click(strong["energy"])
+    settle()
+    first = values()
+    assert first[0] < 1.775 < first[1] < typed[0] + .02 and page.snapshot["values"]["track_energy"] == strong["energy"], first
+    weak, = weak_mark()
+    click(weak["energy"])
+    settle()
+    assert values() == typed, (values(), typed)
+    click(weak["energy"])
+    settle()
+    assert abs(values()[0] - low) < .002 and abs(values()[1] - high) < .002, values()
+    page.setParameter("energy_min", typed[0])
+    settle()
+    typed = values()
+    click(near(1.775)[0]["energy"])
+    settle()
+    assert values() == first
 
     # A click before the search has ended takes effect when it has. A range typed meanwhile wins.
-    page._show_marks = True
-    if not page.snapshot["reflectionPreviewVisible"]:
-        page.invoke("reflection-preview")
-        settle()
-    page.setReferencePoint(0., 0., 1)
-    weak, = near(moving(0, 0))
+    weak, = weak_mark()
     scan, page._peaks["scan"] = page._peaks["scan"], None
     click(weak["energy"])
-    assert page._pending_mark and values() == typed
-    page.setParameter("energy_min", typed[0] + .001)
+    assert page._pending_mark and values() == first
+    page.setParameter("energy_min", first[0] + .001)
     assert page._pending_mark is None
     page._peaks["scan"] = scan
     settle()
-    assert values() == (typed[0] + .001, typed[1], False)
+    assert values() == (first[0] + .001, first[1], False)
+
+    # The ranges stay with the session of the scan. A typed range without a mark keeps the automatic position.
+    from core.megasweep_store import load_session
+    page._save()
+    saved = load_session(page._session_directory, str(table), "Reflection")["values"]
+    assert len(saved["peak_ranges"]) == 2 and saved["rc_feature"] == "track", saved
+    assert "peak_ranges" not in page._effective_values()
 
     page.setPeakMarks(False)
     assert not page._marks and not page._canvas.figure.axes[1].texts and not page.snapshot["peakMarks"]

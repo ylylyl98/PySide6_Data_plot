@@ -136,7 +136,7 @@ with TemporaryDirectory() as directory:
         bridge.setParameter('convention', 'TG+rBG')
         assert groups['processing']['title'] == 'Energy window'
         assert {f['key'] for f in groups['processing']['fields']} == {'auto_energy_window', 'energy_min', 'energy_max'}
-        assert list(groups) == ['data', 'processing']
+        assert list(groups) == ['data', 'processing', 'peak_to_peak']
         reference_groups = {g['key']: g for g in bridge.snapshot['referenceParameterGroups']}
         assert {f['key'] for f in reference_groups['background_normalization']['fields']} == {'auto_background_scale', 'background_average', 'background_scale'}
         for view, expected in [('rc_energy', {'auto_energy_target', 'energy_target'}), ('rc_peak', {'auto_energy_window', 'energy_min', 'energy_max'}), ('ibias', set())]:

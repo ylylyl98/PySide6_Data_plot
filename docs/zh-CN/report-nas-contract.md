@@ -267,6 +267,9 @@ DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目
 | `map_coordinates` | Megasweep 二维图，可省略 | `BG-TG` 或 `D-E`（掺杂–电场） |
 | `energy_ev` | Megasweep 二维图，可省略 | 固定能量，单位 eV |
 | `energy_range_ev` | Megasweep 二维图，可省略 | 能量范围 `[低, 高]`，单位 eV |
+| `map_method` | `rc_p2p` 和 `rc_peak`，可省略 | 取法。峰峰值：`fixed_range`（能量范围内最高减最低）或 `tracked_peak`（只取跟踪到的峰）。峰位：`auto`、`peak`、`dip` 或 `tracked_peak`。缺少时按 `fixed_range` 或未知处理 |
+| `map_baseline` | 跟踪的峰峰值，可省略 | `linear`：弱峰扣掉了局部直线本底。省略表示直接相减 |
+| `peak_energy_ev` | `tracked_peak`，可省略 | 跟踪的是哪个峰：该峰最强处的能量，单位 eV |
 | `lever_arm_ratio` | `D-E` 图，可省略 | 换算掺杂和电场所用的比值 r |
 | `lever_arm_convention` | `D-E` 图，可省略 | `TG+rBG`：D = TG + r·BG，E = TG − r·BG。`rTG+BG`：D = r·TG + BG，E = r·TG − BG |
 | `map_background` | 反射二维图和切片，可省略 | 参考谱：`N`、`P`、`BN` 或 `Custom` |

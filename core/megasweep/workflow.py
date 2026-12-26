@@ -4,6 +4,7 @@ import numpy as np
 from . import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS, has_legacy_scale_windows
 from . import megasweep_analysis as a
 from . import transport_analysis as t
+from .peak_maps import TRACK_KEYS, follows_peak
 from .axis_names import axis_decimals, axis_quantity, axis_text, classify_axis_role, file_token
 from .spectral_processing import process_spectral_slice
 
@@ -15,7 +16,7 @@ def default_parameters():
                 epsilon=0.03, min_points=2, exact_coordinates=False, derivative='spectrum',
                 derivative_window=9, background_role='custom', background_groups={}, background_average='all_frames', background_scale=1.0, auto_background_scale=False, background_scale_frame=None, background_scale_x=0.0, background_scale_y=0.0, auto_scale_windows=None, background_scale_windows=list(LEGACY_SCALE_WINDOWS),
                 x_column='', y_column='', channel='', direction=None, pass_index=None,
-                rc_feature='auto', cmap='RdBu_r', color_auto=True, vmin=0.0, vmax=1.0, x_auto=True, x_reverse=False, xmin=0.0, xmax=1.0, y_auto=True, y_reverse=False, ymin=0.0, ymax=1.0, export_dpi=DEFAULT_EXPORT_DPI, movie_options={}, movie_ranges={}, movie_colors={})
+                rc_feature='auto', p2p_mode='range', track_energy=None, peak_groups='doping', cmap='RdBu_r', color_auto=True, vmin=0.0, vmax=1.0, x_auto=True, x_reverse=False, xmin=0.0, xmax=1.0, y_auto=True, y_reverse=False, ymin=0.0, ymax=1.0, export_dpi=DEFAULT_EXPORT_DPI, movie_options={}, movie_ranges={}, movie_colors={})
 
 
 def _top_gate_axis(x_name, y_name):
@@ -377,8 +378,12 @@ def rc_map_labels(parameters):
     # The file name states the window exactly. A title needs no more than the spectrometer resolves.
     window = '–'.join(axis_text(float(parameters[key]), 4) for key in ('energy_min', 'energy_max'))
     if view == 'rc_p2p':
+        if parameters.get('p2p_mode') == 'peak':
+            return f'Tracked RC peak-to-peak {window} eV', f'rc_p2p_tracked_{low}-{high}eV'
         return f'RC peak-to-peak {window} eV', f'rc_p2p_{low}-{high}eV'
     feature = str(parameters['rc_feature']).strip().lower()
+    if feature == 'track':
+        return f'Tracked RC peak position {window} eV', f'rc_position_tracked_{low}-{high}eV'
     description = {'peak': 'peak position', 'dip': 'dip position', 'auto': 'feature position (auto)'}[feature]
     return f'RC {description} {window} eV', f'rc_position_{feature}_{low}-{high}eV'
 
@@ -416,6 +421,7 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
             base['title']=f"{a.display_axis_name(p['cut_type'])} = {axis_text(p['cut_value'],decimals)} {unit}".rstrip()
             return dict(base,kind='curve',x=cut['coordinates'],values=cut['values'],x_label=label(cut['axis'],axis=True),y_label=signal_label,signal_label=signal_label,data=cut)
         return dict(base,kind='map',x=raw['X2D'],y=raw['Y2D'],z=raw['Z2D'],x_label=label(x,axis=True),y_label=label(y,axis=True),signal_label=signal_label,data=raw)
+    tracked=None
     spectra=dataset['Intensity']; diagnostics={'background_average':p['background_average']} if mode=='Reflection' else {}
     if mode=='Reflection' and view not in ('ibias','resistance'):
         from .background_roles import inspect_background_roles
@@ -436,6 +442,9 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
             scale,info=_estimate_reference_scale(p, spectra[frame], bg, dataset['energy'])
             diagnostics.update(background_scale=scale,background_scale_info=info,background_scale_frame=frame)
         diagnostics['background_scale']=float(scale)
+        if follows_peak(p):
+            from .peak_maps import scan_peaks
+            tracked=scan_peaks(dataset,bg,p,cancelled),float(scale)
         if view!='slice': spectra=a.compute_rc_spectra(spectra,bg,scale)
     _check(cancelled)
     if view=='slice':
@@ -447,9 +456,9 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
         maps=[]
         for part in RC_PAIR:
             q=dict(p,view=part)
-            maps.append(_analysis_map(dataset,q,dict(base,parameters=q,title=part),spectra,diagnostics)); _check(cancelled)
+            maps.append(_analysis_map(dataset,q,dict(base,parameters=q,title=part),spectra,diagnostics,tracked)); _check(cancelled)
         return dict(maps[0],second=maps[1])
-    return _analysis_map(dataset,p,base,spectra,diagnostics)
+    return _analysis_map(dataset,p,base,spectra,diagnostics,tracked)
 
 
 def finished_cut(dataset,p,reference=None):
@@ -470,7 +479,7 @@ def slice_result(dataset,p,base,cut):
 RC_PAIR=('rc_p2p','rc_peak')
 
 
-def _analysis_map(dataset,p,base,spectra,diagnostics):
+def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
     view=p['view']; diagnostics=dict(diagnostics)
     lo=float(p['energy_min']); hi=float(p['energy_max']); energy=dataset['energy']
     if view=='intensity':
@@ -481,6 +490,15 @@ def _analysis_map(dataset,p,base,spectra,diagnostics):
         diagnostics['baseline']=float(baseline)
         values=a.compute_intensity_map(dataset,lo,hi,baseline); label='PL intensity'
     elif view=='peak': values=a.compute_peak_energy_map(dataset,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
+    elif view in ('rc_p2p','rc_peak') and follows_peak(p):
+        from .peak_maps import tracked_values
+        from .peaks import strongest
+        places,heights,peak=tracked_values(tracked[0],p,tracked[1])
+        baseline=view=='rc_p2p' and peak is not None and not tracked[0].direct[peak]
+        values,label=(heights,'Tracked RC peak-to-peak'+' (linear baseline)'*baseline) if view=='rc_p2p' else (places,'Tracked RC peak position (eV)')
+        if view=='rc_p2p': diagnostics['tracked_p2p']='smoothed minus linear baseline' if baseline else 'direct'
+        diagnostics.update(tracked_peak_ev=None if peak is None else strongest(tracked[0],peak),
+                           tracked_points=int(np.isfinite(values).sum()))
     elif view=='rc_p2p': values=a.compute_rc_peak_to_peak_map(spectra,energy,lo,hi); label='RC peak-to-peak'
     elif view=='rc_energy': values=a.compute_rc_at_energy_map(spectra,energy,float(p['energy_target'])); label='RC'
     elif view=='rc_peak': values=a.compute_rc_peak_position_map(spectra,energy,lo,hi,int(p['sg_window']),int(p['sg_poly']),p['rc_feature']); label='RC peak position (eV)'
@@ -495,6 +513,7 @@ def _analysis_map(dataset,p,base,spectra,diagnostics):
     else: raise ValueError('Unknown analysis view: '+str(view))
     if view in ('rc_p2p', 'rc_energy', 'rc_peak'):
         quantity, base['export_label'] = rc_map_labels(p)
+        if diagnostics.get('tracked_p2p','direct')!='direct': quantity += ' · linear baseline'
     else:
         quantity, base['export_label'] = label.removesuffix(' (eV)'), view
         if view=='intensity': quantity += f" {axis_text(lo,4)}–{axis_text(hi,4)} eV"
@@ -615,6 +634,11 @@ def export_result(result,directory,*,parameters=None,unused=()):
     for key in ('transformed', 'tg_is_y', 'ratio', 'convention', 'auto_scale_windows', 'background_scale_windows'):
         if key in result.get('parameters', {}):
             p[key] = result['parameters'][key]
+    # What a map does not use is not stated. So a map in a fixed range keeps the record that earlier versions wrote.
+    if not follows_peak(p):
+        for key in TRACK_KEYS: p.pop(key,None)
+    elif p['view']=='rc_peak': p.pop('p2p_mode',None)
+    if p['view']=='rc_p2p': unused=(*unused,'rc_feature')
     def limits(auto,lo,hi,label):
         if auto: return None
         lo=float(lo); hi=float(hi)

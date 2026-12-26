@@ -12,7 +12,7 @@ from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KE
                                          restore_export_resolution, store_display)
 from ui_qt.quick.megasweep_movie import MegasweepMovieMixin
 from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin
-from ui_qt.quick.megasweep_plot import MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
+from ui_qt.quick.megasweep_plot import NO_VALUE, MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
 _BACKGROUND_OPTIONS = (('custom', 'Custom'), ('p', 'P'), ('n', 'N'), ('bn', 'BN'))
@@ -81,6 +81,15 @@ def _resolve_ratio(data, path, values):
         values['ratio'] = ratio if values['convention'] == 'TG+rBG' else 1 / ratio
 
 
+def _ratio_unknown(data, values, automatic, earlier):
+    return automatic and not earlier and values['ratio'] == 1 and data.get('recorded_ratio') is None
+
+
+def _settle_peak_groups(data, values, unknown, reopened):
+    """Peaks are followed along the E-field only with a known ratio. A reopened figure keeps how it was made."""
+    if not reopened: values['peak_groups'] = 'adjacent' if unknown else 'doping'
+
+
 def _settle_cut(data, values, kept=False):
     """Move the fixed value of a cut to the nearest one that is measured. ``kept`` leaves a saved cut that has points."""
     from core.megasweep.workflow import match_cut_axis, slice_choices, slice_point_counts
@@ -97,7 +106,7 @@ def _settle_cut(data, values, kept=False):
 
 # What changes the map beside a cut. Its own settings do not.
 _MAP_SETTINGS = ('x_column', 'y_column', 'channel', 'direction', 'pass_index', 'transformed', 'energy_min', 'energy_max',
-                 'energy_target', 'baseline', 'auto_baseline', 'sg_window', 'sg_poly', 'rc_feature', 'background_role',
+                 'energy_target', 'baseline', 'auto_baseline', 'sg_window', 'sg_poly', 'rc_feature', 'p2p_mode', 'track_energy', 'peak_groups', 'background_role',
                  'background_average', 'background_scale', 'auto_background_scale', 'background_scale_frame',
                  'background_scale_x', 'background_scale_y', 'auto_scale_windows', 'background_scale_windows')
 
@@ -850,12 +859,16 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if key == 'ratio':
                 values.update(auto_ratio=False, ratio_typed=True)
                 self._state['earlier_ratio'] = False
+                values['peak_groups'] = 'doping'
+            if key == 'p2p_mode' and value == 'peak':
+                values['rc_feature'] = 'track'  # Both maps show the same peak.
             if key == 'convention' and values['auto_ratio'] and values['ratio'] != 1:
                 values['ratio'] = 1 / values['ratio']
             if key in ('ratio', 'convention'):
                 _forget_transformed_limits(values)
             if self._mode == 'Reflection' and key in ('energy_min', 'energy_max'):
                 values['auto_energy_window'] = False
+                self._keep_range()
             if self._mode == 'Reflection' and key == 'energy_target':
                 values['auto_energy_target'] = False
             if key in ('view', 'transformed', 'cut_type'):
@@ -893,7 +906,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 if self._reflection_visible: self._render_reflection_preview()
                 elif color_artist is not None:
                     if key == prefix + 'cmap':
-                        color_artist.set_cmap(value)
+                        from matplotlib import colormaps
+                        color_artist.set_cmap(colormaps[value].with_extremes(bad=NO_VALUE))
                     else:
                         color_artist.set_clim(*self._map_color_limits(prefix))
                     self._canvas.draw_idle()
@@ -989,7 +1003,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         if not path or self._closed: return
         values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
         auto_ratio = state['values']['auto_ratio']
-        earlier_ratio, kept_cut = state.get('earlier_ratio'), state.get('kept_cut')
+        earlier_ratio, kept_cut, reopened = state.get('earlier_ratio'), state.get('kept_cut'), state.get('reopened')
         map_view = ('transport_map' if mode == 'Transport' else
                     values['last_map_view'] if mode == 'Reflection' else state.get('map_view', 'intensity'))
         self._status = 'Processing Megasweep…'
@@ -1020,7 +1034,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                         values['cut_value'] = 0.
                         _settle_cut(data, values)
             try:
-                unknown = auto_ratio and not earlier_ratio and values['ratio'] == 1 and data.get('recorded_ratio') is None
+                unknown = _ratio_unknown(data, values, auto_ratio, earlier_ratio)
+                _settle_peak_groups(data, values, unknown, reopened)
                 if unknown and uses_ratio(data, values):
                     raise ValueError('Enter the lever-arm ratio (r). No record of this sample states it.')
                 if values['view'] == 'slice':
@@ -1100,6 +1115,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if self._mode == 'Reflection':
                 for key in ('energy_min', 'energy_max', 'energy_target'):
                     self._state['values'][key] = used_values[key]
+                self._state['values']['peak_groups'] = used_values['peak_groups']
             if self._mode != 'Transport':
                 self._accept_ratio(used_values['ratio'])
                 if self._state['values']['transformed'] != used_values['transformed']:
@@ -1257,11 +1273,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             state = self._state; path = state['source']; mode = self._mode; values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
             if mode != 'Reflection' or not path: return
             cached = self._cached_dataset(path, mode); auto_ratio = state['values']['auto_ratio']
+            earlier_ratio, reopened = state.get('earlier_ratio'), state.get('reopened')
             def reflection_preview(cancel):
                 from core.megasweep.workflow import reflection_preview
                 data = _scan_snapshot(cached, path, mode, values)
                 _resolve_reflection_energies(data, values)
                 if auto_ratio: _resolve_ratio(data, path, values)
+                _settle_peak_groups(data, values, _ratio_unknown(data, values, auto_ratio, earlier_ratio), reopened)
                 preview = reflection_preview(data, values, backgrounds, cancelled=cancel.is_set)
                 if values['view'] == 'slice':
                     values['view'] = values['last_map_view']
@@ -1494,7 +1512,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                           ('rTG+BG', 'D = r × TG + BG\nE = r × TG − BG')],
             'derivative':[('spectrum','Spectrum'),('second_derivative','Second derivative')],
             'background_average':[('all_frames','All frames equally'),('file_equal','Files equally'),('first_frame','First frame'),('last_frame','Last frame')],
-            'rc_feature':[('auto','Automatic'),('peak','Peak'),('dip','Dip')]}
+            'p2p_mode':[('range','Fixed range'),('peak','Tracked peak')],
+            'rc_feature':[('track','Tracked peak'),('auto','Automatic'),('peak','Peak'),('dip','Dip')]}
         cache = next((data for key,data in self._dataset_cache.items() if key[0] == self._state['source'] and key[1] == mode), None)
         current_data = self._dataset_cache.get((self._state['source'], mode, values['x_column'], values['y_column']))
         axes = {}
@@ -1537,6 +1556,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                     from core.megasweep.acquisition import RATIO_SOURCES
                     item['description'] = RATIO_SOURCES[current_data['ratio_source']]
             if key == 'cut_type': item.update(equals='cut_value', buttons=True)
+            if key == 'p2p_mode': item['buttons'] = True
             if key in ('cut_value', 'epsilon') and view == 'slice' and (current_data or mode == 'Transport' and cache):
                 from core.megasweep.workflow import fixed_axis_unit
                 item['unit'] = fixed_axis_unit(current_data or cache, values)
@@ -1599,9 +1619,11 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         if processing:
             title = {**dict.fromkeys(RANGE_VIEWS, 'Energy window'), 'rc_energy': 'Target energy'}.get(view, 'Processing')
             groups.append(dict(key='processing', title=title, fields=[field(k) for k in processing]))
+        if view in ('rc_p2p', 'rc_both'):
+            groups.append(dict(key='peak_to_peak', title='Peak-to-peak', fields=[field('p2p_mode')]))
         if view in ('rc_peak', 'rc_both'):
             groups.append(dict(key='peak_detection', title='Peak detection',
-                               fields=[field(k) for k in ('rc_feature', 'sg_window', 'sg_poly')]))
+                               fields=[field(k) for k in ('rc_feature', *(() if values['rc_feature'] == 'track' else ('sg_window', 'sg_poly')))]))
         reference_groups = []
         if mode == 'Reflection':
             normalization = [field('background_average'), field('auto_background_scale')]
