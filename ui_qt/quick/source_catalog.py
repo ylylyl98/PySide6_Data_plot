@@ -91,7 +91,7 @@ class CatalogModel(QAbstractListModel):
             self.replace(rows)
 
     def replace(self,rows,grow=False):
-        """``grow`` adds new rows without moving a list that was complete before."""
+        """``grow`` adds and removes rows without moving a list that was complete before."""
         if rows==self.rows:return
         if [row["id"] for row in rows]==[row["id"] for row in self.rows]:
             changed=[index for index,(old,new) in enumerate(zip(self.rows,rows)) if old!=new]
@@ -106,7 +106,9 @@ class CatalogModel(QAbstractListModel):
             self.beginResetModel();self.rows=rows;self._index_rows();self.endResetModel()
 
     def _insert_new(self, rows):
-        """Add the few rows that are new and leave all others as they are on the screen."""
+        """Add the few rows that are new, take out the few that are gone and leave all others as they are on the screen."""
+        wanted = {row["id"] for row in rows}
+        gone = [index for index, row in enumerate(self.rows) if row["id"] not in wanted]
         known = {row["id"] for row in self.rows}
         runs = []
         for index, row in enumerate(rows):
@@ -116,8 +118,14 @@ class CatalogModel(QAbstractListModel):
                 else:
                     runs.append([index, index])
         kept = [row["id"] for row in rows if row["id"] in known]
-        if not self.rows or not runs or len(runs) > 20 or kept != [row["id"] for row in self.rows]:
+        if (not kept or len(runs) + len(gone) > 20 or len(wanted) != len(rows)
+                or kept != [row["id"] for row in self.rows if row["id"] in wanted]):
             return False
+        for index in reversed(gone):
+            self.beginRemoveRows(QModelIndex(), index, index)
+            self.rows = [*self.rows[:index], *self.rows[index + 1:]]
+            self._index_rows()
+            self.endRemoveRows()
         for first, last in runs:
             self.beginInsertRows(QModelIndex(), first, last)
             self.rows = [*self.rows[:first], *rows[first:last + 1], *self.rows[first:]]
@@ -499,7 +507,7 @@ class SourceCatalogBridge(QObject):
         self._visible_order = {}
         self._visible_group = None
         self._busy,self._closed,self._generation=False,False,0
-        self._quiet=False
+        self._quiet=self._calm=False
         self._dialog_open=self._foreground_busy=self._prepare_pending=False
         self._status,self._error="Choose an experiment folder.",""
         self._cancel=None;self._future=None
@@ -774,11 +782,13 @@ class SourceCatalogBridge(QObject):
         if workflow=="megasweep":cache_base=cache_base/("megasweep-v2-"+sha256(repr(active).encode()).hexdigest())
         cache=cache_base/(sha256(folder.casefold().encode()).hexdigest()+".json")
         self._preserve_catalog=validated
-        self._quiet=bool(quiet and not force and validated and same_scope and workflow in {"drr","pl","megasweep"})
+        self._quiet=bool(quiet and not force and validated and same_scope and workflow in {"drr","pl","megasweep","cmp"})
+        # Unlike a stored list that is trusted later, this one changes nothing on the screen until it is checked.
+        self._calm=self._quiet
         cold = not self._catalog["files"]
         previous = ((self._catalog, self._watch_signature) if self._preserve_catalog and
                     same_scope and workflow == "drr" and self._watch_signature is not None else None)
-        unchanged=self._quiet and workflow=="megasweep" and not self._error
+        unchanged=self._calm and not self._error
         self._busy=True;self._catalog_validated=False;self._error=""
         if not self._quiet:
             self._status=("Source inventory is available; checking acquisition grids and processing history…"
@@ -845,7 +855,7 @@ class SourceCatalogBridge(QObject):
 
     @Slot(int,object)
     def _preview(self,generation,result):
-        if self._closed or generation!=self._generation or not self._busy:return
+        if self._closed or generation!=self._generation or not self._busy or self._calm:return
         if result.get("membership_preview"):
             self._catalog=result
             self._refresh_models()
@@ -860,7 +870,6 @@ class SourceCatalogBridge(QObject):
             # Saved results may arrive between the filename and grouped previews.
             self._catalog = dict(self._catalog, files=[*self._catalog["files"], *result["files"]])
             self._refresh_models()
-        elif self._quiet and self._workflow=="megasweep":return
         elif self._preserve_catalog or saved_preview and have_raw:self.snapshotChanged.emit()
         else:
             self._catalog=result;self._catalog_validated=False
@@ -880,9 +889,9 @@ class SourceCatalogBridge(QObject):
     @Slot(int,object,str,float,object)
     def _finish(self,generation,result,error,elapsed,inventory):
         if self._closed or generation!=self._generation:return
-        quiet=self._quiet_active() and self._workflow=="megasweep"
+        quiet=self._quiet_active() and self._calm
         self._quiet_before=self.snapshot if quiet else None
-        self._busy=self._quiet=False;self._error=error
+        self._busy=self._quiet=self._calm=False;self._error=error
         self._order_stale=False
         if quiet and result is not None and not self._resort:result=self._in_place(result)
         if result is not None:self._catalog=result;self._catalog_validated=True;self._watch_signature=inventory
@@ -901,8 +910,8 @@ class SourceCatalogBridge(QObject):
         if self._watch_active and result is not None:self._watch_timer.start(350)
 
     def _rechecks_quietly(self):
-        """Whether new files join the list without a busy picker."""
-        return self._workflow=="megasweep"
+        """Whether files that come or go change the list without a busy picker."""
+        return self._workflow in {"megasweep","pl","drr","cmp"}
 
     def _in_place(self,result):
         """The new list in the order that is on the screen. A growing scan does not move, a new one is added."""
@@ -911,19 +920,32 @@ class SourceCatalogBridge(QObject):
         def shown(row):return {key:value for key,value in row.items() if key not in ("modified","size")}
         for identity,row in old.items():
             if identity in found and shown(found[identity])==shown(row):found[identity]=row
-        files=[found[identity] for identity in old if identity in found]
-        self._order_stale=[row["id"] for row in files]!=[row["id"] for row in result["files"] if row["id"] in old]
+        files,moved=self._merged([found[row["id"]] for row in result["files"]],old)
+        groups,regrouped=self._merged(result["groups"],[row["id"] for row in self._catalog["groups"]])
+        self._order_stale=moved or regrouped
+        return dict(result,files=files,groups=groups)
+
+    @staticmethod
+    def _merged(rows,old):
+        """``rows`` with the ones listed before in their ``old`` order, and whether that differs from their own."""
+        found={row["id"]:row for row in rows}
+        if len(found)!=len(rows):return list(rows),False  # Two aliases of one file.
+        kept=[identity for identity in old if identity in found]
+        known=set(kept)
+        moved=kept!=[row["id"] for row in rows if row["id"] in known]
+        if not moved and all("group" not in row for row in rows):return list(rows),False
+        order=list(kept)
         above=None
-        for row in result["files"]:
-            if row["id"] in old:
-                above=row
-                continue
-            # Tables of one scan stay next to each other, all others follow the row above them.
-            index=next((i for i,other in enumerate(files) if other.get("group")==row["group"]),None)
-            if index is None:index=files.index(above)+1 if above is not None else 0
-            files.insert(index,found[row["id"]])
-            above=found[row["id"]]
-        return dict(result,files=files)
+        for row in rows:
+            identity=row["id"]
+            if identity not in known:
+                # Tables of one scan stay next to each other, all others follow the row above them.
+                index=None if row.get("group") is None else next(
+                    (i for i,other in enumerate(order) if found[other].get("group")==row["group"]),None)
+                if index is None:index=order.index(above)+1 if above is not None else 0
+                order.insert(index,identity)
+            above=identity
+        return [found[identity] for identity in order],moved
 
     def _concerns_list(self,inventory):
         """Whether a change of the files can add, remove or reclassify a Megasweep."""
@@ -1013,7 +1035,7 @@ class SourceCatalogBridge(QObject):
         self._resort=explicit
         if megasweep and inventory is not None and not explicit and not self._concerns_list(inventory):
             self._watch_signature=inventory;self._order_stale=True
-        if inventory is None or inventory==self._watch_signature and not (megasweep and explicit and self._order_stale):
+        if inventory is None or inventory==self._watch_signature and not (explicit and self._order_stale):
             # A failed probe is not evidence of changed sources. Do not create
             # a scan -> failed post-scan probe -> scan feedback loop.
             self._watch_candidate=None;self._watch_candidate_since=0.
@@ -1024,9 +1046,10 @@ class SourceCatalogBridge(QObject):
         membership=(self._watch_signature is None or len(inventory)!=len(self._watch_signature)
                     or any(a[0]!=b[0] for a,b in zip(inventory,self._watch_signature)))
         if explicit or membership:
-            # Rewritten or growing files keep their rows; recheck them without
-            # blocking the list that is already shown.
-            self.refresh(quiet=self._rechecks_quietly() or not membership)
+            # Recheck behind the list that is already shown. Someone who opens the
+            # picker of PL, DR/R or Compare sees the names of new files at once.
+            named=explicit and self._workflow!="megasweep"
+            self.refresh(quiet=not membership or self._rechecks_quietly() and not named)
             return
         now=perf_counter()
         # A running scan never settles, but its next points can make it a map.

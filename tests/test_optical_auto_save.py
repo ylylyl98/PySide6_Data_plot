@@ -177,6 +177,35 @@ class SavingTests(Case):
         self.settle(bridge)
         self.assertEqual(list(self.out.iterdir()), [])   # Deleted results stay deleted.
 
+    def test_saving_does_not_list_the_measurements_again(self):
+        gate_run(self.root, [NAME], laser=660.)
+        motion_run(self.root, "YZ900_ref_7mW900nm_hwpIN_450nmc_a", pattern=8)
+        from ui_qt.quick.source_catalog import SourceCatalogBridge, _catalog_inventory
+        before = {name: _catalog_inventory(self.root, name, True) for name in ("drr", "megasweep")}
+        settings = QSettings(str(self.root.parent / "lists.ini"), QSettings.Format.IniFormat)
+        lists, seen = {}, []
+        for workflow in ("pl", "cmp", "drr"):
+            catalog = lists[workflow] = SourceCatalogBridge(settings=settings)
+            self.addCleanup(catalog.close)
+            catalog.open(workflow, str(self.root), [], False)
+            self.wait(lambda: not catalog._busy)
+            catalog.snapshotChanged.connect(lambda c=catalog, w=workflow: seen.append((w, "busy")) if c.snapshot["busy"] else None)
+            catalog.statusMessage.connect(lambda text, w=workflow: seen.append((w, text)))
+            for signal in ("modelAboutToBeReset", "rowsInserted", "rowsRemoved"):
+                getattr(catalog.filesModel, signal).connect(lambda *_, w=workflow, s=signal: seen.append((w, s)))
+        scans = lists["drr"]._generation
+        self.settle(self.bridge(**{"shg/auto_save": True, "shg/auto_save_since": 0.}))
+        self.assertTrue(self.metadata() and self.packages())
+        for catalog in lists.values():
+            catalog._directory_changed(str(self.root))
+        until = monotonic() + 1.5
+        self.wait(lambda: monotonic() > until and not any(x._busy or x._watch_probe_running for x in lists.values()))
+        # Results change no other list. PL and Compare read them without a busy state or a moved row.
+        self.assertEqual({name: _catalog_inventory(self.root, name, True) for name in before}, before)
+        self.assertEqual((lists["drr"]._generation, seen), (scans, []))
+        row, = (x for x in lists["pl"]._catalog["files"] if x["name"] == NAME + ".csv")
+        self.assertEqual(row["status"], "processed")
+
     def test_display_and_files_equal_a_manual_save(self):
         path, = gate_run(self.root, [NAME], laser=660.)
         bridge = self.bridge()

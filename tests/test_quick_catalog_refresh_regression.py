@@ -178,6 +178,55 @@ def _run_isolated():
             settle()
             self.assertEqual(self.bridge._generation, generation + 1)
 
+        def test_files_that_come_and_go_leave_the_open_list_alone(self):
+            for workflow in ("pl", "drr", "cmp"):
+                with self.subTest(workflow=workflow):
+                    root = self.base / ("calm_" + workflow)
+                    folder = root / "Initial Data" / "REF" if workflow == "drr" else root
+                    folder.mkdir(parents=True)
+                    def write(name, age=0.):
+                        path = folder / (name + "_730nmc.csv")
+                        path.write_text("Vbg,730,731\n0,1,2\n1,2,3\n", encoding="utf-8")
+                        os.utime(path, (time.time() - age,) * 2)
+                        return path
+                    old = [write(f"sample_PL_p{index}", 100. * (index + 1)) for index in range(6)]
+                    bridge = self.create_bridge()
+                    bridge.setParameter("onlyNew", False)
+                    bridge.open(workflow, str(root), [], False)
+                    wait(lambda: not bridge._busy)
+                    settle()
+                    model = bridge.filesModel
+                    self.assertEqual([row["id"] for row in model.rows], [str(path) for path in old])
+                    bridge.selectFile(str(old[2]), True)
+                    calls = []
+                    bridge.snapshotChanged.connect(lambda: calls.append("busy") if bridge.snapshot["busy"] else None)
+                    bridge.statusMessage.connect(lambda text: calls.append(text))
+                    for each in (model, bridge.groupsModel):
+                        each.modelAboutToBeReset.connect(lambda: calls.append("reset"))
+                    model.rowsInserted.connect(lambda *_: calls.append("added"))
+                    model.rowsRemoved.connect(lambda *_: calls.append("removed"))
+                    new = write("sample_PL_p8")
+                    bridge._directory_changed(str(folder))
+                    wait(lambda: len(model.rows) == 7 and not bridge._busy)
+                    self.assertEqual([row["id"] for row in model.rows], [str(path) for path in (new, *old)])
+                    settle()
+                    old[4].unlink()
+                    bridge._directory_changed(str(folder))
+                    wait(lambda: len(model.rows) == 6 and not bridge._busy)
+                    settle()
+                    self.assertEqual(calls, ["added", "removed"])
+                    # The oldest file is written again: it moves up when the picker is opened the next time.
+                    write("sample_PL_p5")
+                    late = write("sample_PL_p9")
+                    bridge._directory_changed(str(folder))
+                    wait(lambda: len(model.rows) == 7 and not bridge._busy)
+                    self.assertEqual((model.rows[0]["id"], model.rows[-1]["id"]), (str(late), str(old[5])))
+                    self.assertEqual(bridge.snapshot["selected"], [str(old[2])])
+                    self.assertEqual(calls, ["added", "removed", "added"])
+                    settle()
+                    bridge.open(workflow, str(root), [str(old[2])], False)
+                    wait(lambda: not bridge._busy and str(old[5]) in [row["id"] for row in bridge._catalog["files"][:2]])
+
         def test_acquisition_appends_wait_for_settling_without_losing_selection(self):
             self.open()
             self.bridge._watch_timer.stop()
