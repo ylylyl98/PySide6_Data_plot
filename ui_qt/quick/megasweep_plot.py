@@ -224,6 +224,7 @@ class MegasweepPlotMixin:
 
     def _place_cut(self, event):
         figure = self._canvas.figure
+        if figure._suptitle: self._fit_title(figure, self._title)
         if self._pair_axes:
             for ax, place in zip(self._pair_axes, _pair_places(figure)): ax.set_subplotspec(place)
         if self._cut_map is None: return
@@ -237,11 +238,11 @@ class MegasweepPlotMixin:
             return auto_map_limits(self._result['second'] if prefix else self._result)
         return values[prefix + 'vmin'], values[prefix + 'vmax']
 
-    @staticmethod
-    def _fit_title(fig, title):
-        """The conditions stay on one line, also in a narrow window."""
-        room = fig.get_figwidth() * 72 / max(1, .55 * len(title))
-        fig.suptitle(title, fontsize=max(6, min(11, room)))
+    def _fit_title(self, fig, title):
+        """The conditions stay on one line if they fit, also after the window was resized."""
+        from core.megasweep.figure_text import fit_title
+        self._title = title
+        if title: fit_title(fig._suptitle or fig.suptitle(''), title, .98 * fig.bbox.width, size=11, smallest=8, lines=3)
 
     def _draw_second(self, fig, ax, place):
         """The other quantity beside the map. Both share their axes, so zoom and limits are the same."""
@@ -352,7 +353,7 @@ class MegasweepPlotMixin:
                     title = f'{metric} · {title}'
                 title += self._place_of(data)
                 self._mark_rc_measurement(bottom, data)
-            fig.suptitle(title)
+            self._fit_title(fig, title)
             self._style_axes(fig)
             self._draw_marks()
             self._canvas.draw_idle()
@@ -378,7 +379,7 @@ class MegasweepPlotMixin:
         ax.set_xlim(x.min(), x.max())
         ax.set(xlabel='Energy (eV)', ylabel='Intensity')
         ax.legend()
-        fig.suptitle('Sample spectrum' + self._place_of(data))
+        self._fit_title(fig, 'Sample spectrum' + self._place_of(data))
         self._style_axes(fig)
         self._draw_marks()
         self._canvas.draw_idle()
@@ -441,6 +442,8 @@ class MegasweepPlotMixin:
                 ax.set_title(f'{ax.get_title()} · No feature found in the selected window'.removeprefix(' · '))
 
     def _style_axes(self, figure):
+        from core.megasweep.figure_text import plain_text
+        plain_text(figure)
         text = self._palette.get('text', '#172b4d'); background = self._palette.get('inset', '#ffffff')
         for ax in figure.axes:
             ax.set_facecolor(background)

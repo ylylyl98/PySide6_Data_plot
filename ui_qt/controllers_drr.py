@@ -118,7 +118,7 @@ def format_drr_source_summary(source, peers=(), *, peer_condition_values=None) -
     filename = str(getattr(source, "filename", source))
     conditions = parse_drr_acquisition_conditions(filename)
     stem = Path(filename).stem
-    sample_match = re.search(r"(?<![A-Za-z0-9])(YZ\d+)(?![A-Za-z0-9])", stem, re.IGNORECASE)
+    sample_match = re.search(r"(?<![A-Za-z0-9])(YZ\d+)(?=(?:MEGASWEEP)?(?![A-Za-z0-9]))", stem, re.IGNORECASE)
     point_match = re.search(r"(?<![A-Za-z0-9])(p[A-Za-z0-9]+)(?![A-Za-z0-9])", stem, re.IGNORECASE)
     identity_parts = []
     if sample_match:

@@ -121,7 +121,7 @@ def _conditions(source, workflow):
                  r"(?:\d+(?:[.p]\d+)?(?:K(?:PL|REF)?|m?T|uW|mW|nm|deg)|KKp?|KpKp?|VP|MCD|SHG|DRR|TG|BG)"
                  r"(?![a-z0-9])", name):
         sample = ""
-    if not sample and (device := re.search(r"(?i)(?<![a-z0-9])YZD?\d+(?![a-z0-9])", name)):
+    if not sample and (device := re.search(r"(?i)(?<![a-z0-9])YZD?\d+(?=(?:MEGASWEEP)?(?![a-z0-9]))", name)):
         sample = device.group()
     angles = []
     # PL files can encode Rot2 = 20.5° as Rot220p5deg. DRR files also

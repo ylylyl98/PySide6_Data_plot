@@ -566,6 +566,7 @@ def _export_stem(directory, source_path, label):
 def _save_result_png(fig, ax, path, dpi):
     """Keep the data rectangle aligned when exported pictures have the same width."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .figure_text import fit_title, plain_text
 
     canvas_width, canvas_height = 4.5, 3.05
     left, bottom, plot_width, plot_height = 0.69, 0.49, 3.0, 2.25
@@ -578,7 +579,8 @@ def _save_result_png(fig, ax, path, dpi):
     fig.set_size_inches(canvas_width, canvas_height, forward=False)
     ax.set_position(rectangle(left, plot_width))
     title_text = ax.get_title()
-    ax.set_title(title_text, fontsize=9, pad=4)
+    ax.set_title('')
+    plain_text(fig)
     for item in fig.axes:
         item.tick_params(axis='both', labelsize=8, pad=2, length=3)
         for axis in (item.xaxis, item.yaxis):
@@ -590,15 +592,16 @@ def _save_result_png(fig, ax, path, dpi):
         colorbar.set_box_aspect(None)
         colorbar.set_aspect('auto')
         colorbar.set_position(rectangle(left + plot_width + 0.05, 0.09))
-    canvas = FigureCanvasAgg(fig)
-    # The conditions of a cut can be longer than the plot. They use the whole width, in one line.
-    title = ax.title
-    width = title.get_window_extent(canvas.get_renderer()).width / fig.dpi
-    room = canvas_width - 0.16
-    if width > 2 * (canvas_width - 0.08 - left - plot_width / 2):
-        size = max(5, 9 * min(1, room / width))
-        ax.set_title('')
-        fig.text(0.5, (bottom + plot_height + 4 / 72) / canvas_height, title_text, fontsize=size, ha='center', va='bottom')
+    FigureCanvasAgg(fig)
+    if title_text:
+        # The title can be longer than the plot. It uses the whole width, and two lines if one is not enough.
+        fig.set_dpi(dpi)  # Glyphs are measured as they are saved.
+        gap = 3 / 72
+        title = fig.text(0.5, (bottom + plot_height + gap) / canvas_height, '', ha='center', va='bottom')
+        fit_title(title, title_text, (canvas_width - 0.16) * dpi, (canvas_height - bottom - plot_height - gap - 1 / 72) * dpi)
+        # A short one stays centered on the plot.
+        half, middle = title.get_window_extent().width / dpi / 2, left + plot_width / 2
+        if half <= min(middle, canvas_width - middle) - 0.08: title.set_x(middle / canvas_width)
     fig.savefig(path, dpi=dpi, bbox_inches=fig.bbox_inches, pad_inches=0)
 
 

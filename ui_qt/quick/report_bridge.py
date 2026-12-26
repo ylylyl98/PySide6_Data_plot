@@ -150,7 +150,7 @@ class ReportBridge(QObject):
     def _reset(self, root):
         self._active = None
         base = Path(root).name
-        guess = re.search(r"(?i)(?<![a-z0-9])YZ\d+(?![a-z0-9])", base)
+        guess = re.search(r"(?i)(?<![a-z0-9])YZ\d+(?=(?:MEGASWEEP)?(?![a-z0-9]))", base)
         self._state = dict(root=root, rootUrl=_url(root), output="", outputUrl="", title="", description="",
                            device=guess.group().upper() if guess else "", reportId="", auto=True, ready=False,
                            status="", error=False, points=[], mapUrl="", figures=[], reports=[])

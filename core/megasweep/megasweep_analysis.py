@@ -32,6 +32,7 @@ from scipy import optimize
 from scipy.signal import find_peaks, savgol_filter, medfilt2d
 
 from core.megasweep import display_axis_name
+from core.megasweep.figure_text import plain_text
 from core.megasweep.axis_names import classify_axis_role, guess_sweep_axis_columns, normalize_axis_name
 from core.spectral_header import parse_spectral_column_name
 
@@ -1693,6 +1694,7 @@ def plot_map(X2D, Y2D, Z2D,
     ax.set_ylabel(y_label)
     if title:
         ax.set_title(title)
+    plain_text(fig)
     fig.tight_layout()
     return fig, ax
 
@@ -1791,6 +1793,7 @@ def plot_line_cut_spectrogram(line_cut: dict,
         plot_axis.tick_params(labelsize=12)
         plot_axis.xaxis.get_offset_text().set_fontsize(12)
         plot_axis.yaxis.get_offset_text().set_fontsize(12)
+    plain_text(fig)
     if tight_layout:
         fig.tight_layout()
     return fig, ax

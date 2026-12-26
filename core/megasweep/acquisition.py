@@ -118,16 +118,23 @@ def recorded_ratio(path):
     return record_of(path).get("ratio")
 
 
+def plain_sample(name):
+    """YZ900 for a name such as $YZ900MEGASWEEP$."""
+    name = str(name).strip().strip("$")
+    return re.sub(r"(?i)(?<=[^\s_-])[\s_-]*megasweep$", "", name)
+
+
 def sample_of(path):
     """The sample at the start of a file name."""
-    return re.split(r"[~_\s]", Path(path).stem, maxsplit=1)[0].casefold()
+    return plain_sample(re.split(r"[~_\s]", Path(path).stem, maxsplit=1)[0]).casefold()
 
 
 def _sample_folder(path):
     sample = sample_of(path)
-    for folder in path.parents:
-        if folder.name.casefold() == sample:
-            return folder
+    for known in (str, plain_sample):  # A folder YZ900 goes before one named YZ900MEGASWEEP inside it.
+        for folder in path.parents:
+            if known(folder.name).casefold() == sample:
+                return folder
     return path.parent.parent if (path.parent.parent / "Initial Data").is_dir() else path.parent
 
 
@@ -196,7 +203,7 @@ def find_ratio(path):
         if not found or not found["ratio"]:
             continue
         named = {sample_of(name) for name in found["files"]}
-        if found["sample"].casefold() != sample if found["sample"] else named and sample not in named:
+        if plain_sample(found["sample"]).casefold() != sample if found["sample"] else named and sample not in named:
             continue
         if (Path(entry[0]).parent == path.parent and not found["files"]
                 and (found["base"] and scan_key(found["base"]) in scan_key(path.name)
@@ -254,7 +261,7 @@ def scan_conditions(path):
     from core.report.catalog import _conditions
     name = Path(path).name
     named, record = _conditions(name, "megasweep"), record_of(path)
-    sample = named["device"] or record.get("sample", "") or (Path(name).stem.split("~")[0] if "~" in name else "")
+    sample = named["device"] or plain_sample(record.get("sample", "") or (Path(name).stem.split("~")[0] if "~" in name else ""))
 
     def recorded(key, unit):
         value = record.get(key)

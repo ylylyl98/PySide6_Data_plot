@@ -57,7 +57,7 @@ _SAMPLE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:sample|specimen|device)[_\-:=\s]+(?P<value>[A-Za-z0-9]+)",
     re.IGNORECASE,
 )
-_YZ_SAMPLE_RE = re.compile(r"(?<![A-Za-z0-9])(?P<value>YZ\d+)(?![A-Za-z0-9])", re.IGNORECASE)
+_YZ_SAMPLE_RE = re.compile(r"(?<![A-Za-z0-9])(?P<value>YZ\d+)(?=(?:MEGASWEEP)?(?![A-Za-z0-9]))", re.IGNORECASE)
 _FIELD_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:b|field|mag)(?:[_\-:=\s]*)"
     r"(?P<value>[+\-]?\d+(?:[pP.]\d+)?)\s*(?P<unit>mT|T)(?![A-Za-z0-9])",
