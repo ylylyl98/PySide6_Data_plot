@@ -172,6 +172,57 @@ def main(temp):
     assert f"{moved['energy']:.3f} eV" in [t.get_text() for t in page._canvas.figure.axes[1].texts]
     assert near(1.775)[0]["peak"] == strong["peak"]
 
+    # The heights follow the energies that are shown, in both parts. Home shows everything again.
+    def shown():
+        return [(np.array(ax.get_xlim()), np.array(ax.get_ylim())) for ax in page._canvas.figure.axes]
+
+    def same(first, second):
+        return all(np.allclose(a, b) for one, other in zip(first, second) for a, b in zip(one, other))
+
+    def zoom(low, high, part=0):
+        page.plotAction("zoom")
+        ax = page._canvas.figure.axes[part]
+        bottom, top = ax.bbox.y0 + .3 * ax.bbox.height, ax.bbox.y0 + .7 * ax.bbox.height
+        points = [(ax.transData.transform((energy, 0))[0], y) for energy, y in ((low, bottom), (high, top))]
+        for kind, (x, y) in zip(("button_press_event", "motion_notify_event", "button_release_event"), (points[0], points[1], points[1])):
+            more = dict(buttons=(MouseButton.LEFT,)) if "motion" in kind else {}
+            page._canvas.callbacks.process(kind, MouseEvent(kind, page._canvas, x, y, MouseButton.LEFT, **more))
+        page.plotAction("zoom")
+
+    def fits():
+        """Each part has the heights of its own curves between the energies."""
+        data = page._reflection_preview
+        for (x, y), curves in zip(shown(), ((data["raw"], data["background"]), (data["rc"],))):
+            inside = (data["energy"] >= x[0]) & (data["energy"] <= x[1])
+            visible = np.concatenate([curve[inside] for curve in curves])
+            assert y[0] < visible.min() and y[1] > visible.max() and np.ptp(visible) > .85 * np.ptp(y), (x, y)
+    whole = shown()
+    for part in (0, 1):  # Either part can be zoomed.
+        zoom(1.82, 1.88, part)
+        assert np.allclose(shown()[1][0], (1.82, 1.88), atol=.001) and np.ptp(shown()[1][1]) < .3 * np.ptp(whole[1][1]), shown()
+        fits()
+        page.plotAction("home")
+        assert same(shown(), whole), (shown(), whole)
+    zoom(1.82, 1.88)
+    picture("2-zoomed-weak-peak.png")
+    near_view = shown()
+    # A click on a mark and another point keep the energies, and Home still shows everything.
+    click(weak_mark()[0]["energy"])
+    settle()
+    assert same(shown(), near_view) and values() == (low, high, False)
+    page.setReferencePoint(0., 0., 1)
+    assert np.allclose(shown()[1][0], near_view[1][0])
+    fits()
+    page.setReferencePoint(6., 6., 1)
+    page.plotAction("home")
+    assert same(shown(), whole), (shown(), whole)
+    page.plotAction("back")
+    assert same(shown(), near_view)
+    page.plotAction("home")
+    click(weak_mark()[0]["energy"])
+    settle()
+    assert same(shown(), whole), "A click on a mark changed the energies"
+
     # Where the peak was not found, its line stays at the strongest place, light and dashed, and can be clicked.
     scan, frame = page._peaks["scan"], page._reflection_preview["frame"]
     kept, scan.energies[weak["peak"], frame] = scan.energies[weak["peak"], frame], np.nan

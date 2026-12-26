@@ -7,7 +7,8 @@ import unittest
 from core.megasweep.slice_export import export_slices
 from core.megasweep.workflow import analyze, export_result, load_dataset
 from core.report.catalog import collect
-from core.report.gate_maps import NEW_FIELDS
+from core.report import acquisition
+from core.report.gate_maps import FIELDS, NEW_FIELDS
 from core.report.project import Report
 from core.report.public import public_report
 from tests.test_megasweep_slice_export import settings, write_scan
@@ -22,10 +23,26 @@ class SliceBatchReportTests(unittest.TestCase):
         self.data, self.background = load_dataset(self.path, "Reflection"), [str(background)]
         self.out = self.root / "Processed Data" / "Megasweep" / "scan"
 
-    def report(self, name="report"):
+    def report(self, name="report", automatic=True):
         report = Report(self.root.parent / name, "YZ900")
-        report.data["automatic"] = True
+        if automatic: report.data["automatic"] = True
         return report
+
+    def test_a_report_made_by_hand_states_the_same(self):
+        export_slices(self.data, settings(), self.background, self.out)
+        for values in (dict(view="rc_p2p"), dict(view="rc_peak", rc_feature="dip"), dict(cut_value=0.)):
+            p = {**settings(), "energy_min": 1.67, "energy_max": 1.73, **values}
+            export_result(analyze(self.data, p, self.background), self.out, parameters=p)
+        found = []
+        for automatic in (True, False):
+            report = self.report(f"report {automatic}", automatic)
+            report.ingest(self.root, collect(self.root))
+            figures = {f["id"]: f for f in public_report(report)["figures"]}
+            found.append({key: {k: v for k, v in f.items() if k in (*FIELDS, *NEW_FIELDS, "slice_batch_latest", *acquisition.published())} for key, f in figures.items()})
+        self.assertEqual(found[0], found[1])
+        self.assertEqual(len(found[1]), 5)
+        named = set().union(*found[1].values())
+        self.assertLessEqual({"map_quantity", "map_method", "acquisition_id", "slice_fixed_axis", "slice_fixed_value", "slice_count", "slice_batch_latest"}, named)
 
     def test_a_series_is_one_entry(self):
         paths, _ = export_slices(self.data, settings(), self.background, self.out)

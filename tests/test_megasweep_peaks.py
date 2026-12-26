@@ -89,6 +89,24 @@ class SideTests(unittest.TestCase):
                         self.assertEqual(first["dip"], expected, "The mark moves when the search ends")
                         self.assertLess(abs(first["energy"] - place[frame]), .002)
 
+    def test_clear_points_count_more_than_many_weak_ones(self):
+        clear = lambda doping: abs(doping) < .08  # The dip is much larger here. Elsewhere the top is larger.
+        top = lambda doping: np.where(clear(doping), .010, .012)
+        for dense in (False, True):
+            for weak in (.004, .006, .0065, .007):  # Another reference changes the weak points a little.
+                with self.subTest(dense=dense, weak=weak):
+                    found, center, _ = top_and_dip(top, lambda doping: np.where(clear(doping), .045, weak), dense)
+                    self.assertTrue(found.dip[track_near(found, center + .011)])
+
+    def test_the_weights_have_a_limit(self):
+        config = peaks.PeakConfig()
+        above, below = np.full(100, .012), np.full(100, .008)
+        above[:2], below[:2] = .01, 5.  # Single points do not decide.
+        self.assertFalse(peaks._leaves_more(above, np.minimum(below, .05), True, config))
+        above[:20], below[:20] = .01, .035
+        self.assertTrue(peaks._leaves_more(above, below, False, config))
+        self.assertTrue(peaks._leaves_more(np.full(9, np.nan), np.full(9, np.nan), True, config))
+
     def test_a_valley_that_changes_sides_leaves_the_mark_on_the_top(self):
         for dense in (False, True):
             x, y, energy = (*(axis.ravel() for axis in np.meshgrid(np.linspace(-6, 6, 60), np.linspace(-6, 6, 50), indexing="ij")),

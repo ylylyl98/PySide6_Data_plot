@@ -150,6 +150,7 @@ class MegasweepPlotMixin:
     _cut_curves = ()
     _cut_drag = False
     _cut_hand = False
+    _spectra_zoom = None, None  # The scan and the energies that are shown of its spectra, if not all.
 
     def _need_canvas(self):
         if self._canvas is not None: return
@@ -169,7 +170,10 @@ class MegasweepPlotMixin:
         self._cut_map, self._pair_axes, self._cut_curves = None, (), ()
         if self._pointer is not None: self._pointer.close()
         self._pointer = None
+        zoom = self._spectra_zoom
         self._canvas.figure.clear()
+        self._spectra_zoom = zoom  # Clearing also resets the energies of the old axes.
+        self._navigation.update()  # Home and Back belong to the axes that are gone.
 
     def _map_axes(self, prefix=''):
         """The axes of the map or cut, or of the second map beside it."""
@@ -372,8 +376,46 @@ class MegasweepPlotMixin:
             self._fit_title(fig, title)
             self._style_axes(fig)
             self._draw_marks()
+            self._follow_energies(data)
             self._canvas.draw_idle()
         except Exception as exc: self._message('Preview: ' + str(exc), error=True)
+
+    def _follow_energies(self, data):
+        """Fit the heights of the spectra to the energies that are shown.
+
+        The energies stay when the same scan is drawn again, for example at another point. Home shows all of them.
+        """
+        import numpy as np
+        axes, scan = list(self._canvas.figure.axes), data.get('dataset')
+        ends = np.nanmin(data['energy']), np.nanmax(data['energy'])
+        whole = [ax.get_ylim() for ax in axes]
+        curves = [[(line.get_xdata(), line.get_ydata()) for line in ax.lines if np.array_equal(line.get_xdata(), data['energy'])] for ax in axes]
+        fitting = False
+
+        def fit(changed):
+            nonlocal fitting
+            if fitting: return
+            fitting = True
+            try:
+                low, high = sorted(changed.get_xlim())
+                everything = low <= ends[0] and high >= ends[1]
+                self._spectra_zoom = (None, None) if everything else (scan, changed.get_xlim())
+                for ax, limits, lines in zip(axes, whole, curves):
+                    if not everything:
+                        shown = np.concatenate([y[(x >= low) & (x <= high) & np.isfinite(y)] for x, y in lines])
+                        if not shown.size: continue
+                        room = .05 * np.ptp(shown) or .05 * abs(shown[0]) or 1.
+                        limits = shown.min() - room, shown.max() + room
+                    ax.set_ylim(limits)
+            finally:
+                fitting = False
+        kept, energies = self._spectra_zoom
+        self._navigation.push_current()
+        for ax in axes:
+            for name in ('xlim_changed', 'ylim_changed'): ax.callbacks.connect(name, fit)
+        if kept is not None and kept is scan:
+            axes[0].set_xlim(energies)
+            self._navigation.push_current()
 
     @staticmethod
     def _place_of(data):
@@ -399,6 +441,7 @@ class MegasweepPlotMixin:
         self._fit_title(fig, 'Sample spectrum' + self._place_of(data))
         self._style_axes(fig)
         self._draw_marks()
+        self._follow_energies(data)
         self._canvas.draw_idle()
 
     def _mark_rc_measurement(self, ax, preview):

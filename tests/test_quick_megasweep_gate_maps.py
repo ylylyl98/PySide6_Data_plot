@@ -247,11 +247,7 @@ def main(temp):
         assert len(shown) == 4, [f["title"] for f in shown]
         assert len({f.get("card") or f["id"] for f in shown}) == 4 and not any("earlier_for" in f for f in shown)
         assert {f["point"] for f in shown} == {"pa"}
-        extra = {"detector", "map_quantity", "map_coordinates", "energy_ev", "map_background", "lever_arm_ratio",
-                 "lever_arm_convention"}
-        if not automatic:
-            assert not any(extra & set(f) for f in shown), "A report made by hand changed"
-            continue
+        # A report made by hand states the same.
         assert {(f["detector"], f["map_coordinates"], f["energy_ev"], f["map_background"], f.get("lever_arm_ratio"))
                 for f in shown} == {(d, *c) for d, e in (("PIXIS", 1.65), ("Andor InGaAs", 1.13))
                                     for c in (("BG-TG", e, "N", None), ("D-E", e, "N", RATIO))}, shown

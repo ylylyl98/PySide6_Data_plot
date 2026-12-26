@@ -121,7 +121,27 @@ def main(temp):
         assert abs(values["cut_value"] - value) < 1e-6 and bridge._result["kind"] == "slice", (earlier, value, values["cut_value"])
         bridge.close()
 
+    # The spectra of PL: the heights follow the energies that are shown, also at another point. Home shows everything.
     bridge = opened("page", table)
+    bridge.invoke("reflection-preview")
+    settle(bridge)
+    view = lambda: (*bridge._canvas.figure.axes[0].get_xlim(), *bridge._canvas.figure.axes[0].get_ylim())
+    whole, energy = view(), bridge._reflection_preview["energy"]
+    middle, reach = float(np.median(energy)), float(np.ptp(energy)) / 6
+
+    def fits():
+        inside = abs(energy - middle) <= reach
+        curves = np.concatenate([bridge._reflection_preview[name][inside] for name in ("raw", "highest")])
+        assert view()[2] < curves.min() and view()[3] > curves.max() and np.ptp(curves) > .85 * (view()[3] - view()[2]), view()
+    bridge._canvas.figure.axes[0].set_xlim(middle - reach, middle + reach)
+    fits()
+    bridge.setReferenceFrame(3)
+    assert np.allclose(view()[:2], (middle - reach, middle + reach))
+    fits()
+    bridge.plotAction("home")
+    assert np.allclose(view()[:2], whole[:2]) and view()[3] > bridge._reflection_preview["highest"].max(), (view(), whole)
+    bridge.invoke("return-to-map")
+    settle(bridge)
     change(bridge, "view", "slice")
     keys = [g["key"] for g in bridge.snapshot["parameterGroups"]]
     assert keys[0] == "slice" and "slice_points" not in keys, keys

@@ -399,7 +399,8 @@ class Report:
         eligible = [dict(f) for f in entries if not f.get("mixed_device")
                     and (not f["device"] or f["device"].casefold() == expected)]
         for entry in eligible:
-            # Only automatic reports publish these fields. Others stay exactly as they were.
+            # Only automatic reports publish these fields, except those of Megasweep. Others stay exactly as they were.
+            stated = self.data.get("automatic") or entry.get("kind") == "megasweep"
             sources = entry.pop("_gate_sources", None)
             if sources and self.data.get("automatic") and acquisition.WEBSITE_READY:
                 entry["_acquisition"] = {**(entry.get("_acquisition") or {}), **fixed_gate.read(root, sources)}
@@ -410,9 +411,9 @@ class Report:
                 entry["shg"] = shg
             if group and self.data.get("automatic"):
                 entry["view_group"] = group
-            if (fields := entry.pop("_acquisition", None)) and self.data.get("automatic"):
+            if (fields := entry.pop("_acquisition", None)) and stated:
                 entry["acquisition"] = fields
-            if (fields := entry.pop("_gate_map", None)) and self.data.get("automatic"):
+            if (fields := entry.pop("_gate_map", None)) and stated:
                 entry["gate_map"] = fields
         previews = {}
         for entry in eligible:

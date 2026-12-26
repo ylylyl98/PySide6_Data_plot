@@ -121,6 +121,7 @@ class PeakConfig:
     side_mev: float = 8.0  # The background of a weak peak is taken this far outside of the peak and its valley,
     side_channels: int = 5  # as the mean of so many channels.
     similar_share: float = 0.2  # A top and its valley that leave the background by less than this share apart are alike.
+    strength_percent: float = 95.0  # Each point counts by its strength in this, up to this percentile of all.
     changed_share: float = 0.05  # A valley that is on the other side of its top at this share of the points has changed sides.
     margin_mev: float = 2.0
     outer_percent: float = 0.5  # Of the positions at each end of a part that the range may leave out.
@@ -209,11 +210,20 @@ def _steady_side(high, low, links, config):
 
 
 def _leaves_more(above, below, before, config):
-    """Whether the valleys of one peak leave the background more than its tops. If both are alike, it stays as ``before``."""
+    """Whether the valleys of one peak leave the background more than its tops. If both are alike, it stays as ``before``.
+
+    A point counts by its strength, from the valley to the top. Many weak points would otherwise decide for the few
+    where the peak is clear. The limit keeps single points from deciding alone.
+    """
     known = np.isfinite(above) & np.isfinite(below)
-    if not known.any():
+    above, below = above[known], below[known]
+    strength = np.maximum(above + below, 0)
+    if not strength.any():
         return before
-    above, below = float(np.mean(above[known])), float(np.mean(below[known]))
+    weight = np.minimum(strength, np.percentile(strength, config.strength_percent))
+    if not weight.any():
+        weight = strength
+    above, below = float(np.average(above, weights=weight)), float(np.average(below, weights=weight))
     if max(above, below) <= 0 or abs(above - below) < config.similar_share * max(above, below):
         return before
     return below > above
