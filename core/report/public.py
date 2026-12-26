@@ -3,7 +3,7 @@
 import math
 import re
 
-from . import acquisition, backgrounds, gate_maps
+from . import acquisition, backgrounds, gate_maps, measured_light
 from .render import _page_data
 
 
@@ -59,6 +59,8 @@ def _versions(row, versions):
         digest = original.get("dat_sha256", row.get("dat_sha256") if ordinary or matched_latest else None)
         if isinstance(digest, str) and _DIGEST.fullmatch(digest):
             version["dat_sha256"] = digest
+        if acquisition.WEBSITE_READY:
+            version.update({k: v for k, v in (original.get("shg") or {}).items() if k in measured_light.SHG_FIELDS})
     return versions
 
 

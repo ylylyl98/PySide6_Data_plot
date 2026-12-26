@@ -31,6 +31,7 @@ class Completion:
     missing: int = 0              # planned points that were not measured
     recheck: float | None = None  # when an unchanged file may count as complete
     evidence: tuple = ()          # paths of the records relied on
+    planned: int | None = None    # planned points, if a record names them
 
     @property
     def note(self):
@@ -103,7 +104,7 @@ def completion(path, record, motion, *, now=None) -> Completion:
     said = ", ".join(said) or "neither record nor manifest"
     problem = _broken_rows(path, info.st_size, info.st_mtime_ns)
     missing = max(0, planned - rows) if planned else 0
-    values = dict(full=shape.full, missing=missing, evidence=tuple(evidence))
+    values = dict(full=shape.full, missing=missing, evidence=tuple(evidence), planned=planned)
     if not ended:
         due = info.st_mtime + STABLE_SECONDS
         if now < due or not shape.full or problem:

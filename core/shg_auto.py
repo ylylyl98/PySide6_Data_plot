@@ -27,6 +27,8 @@ class Analysis:
     fit: object = None                  # None if there is no angle
     problem: str = ""                   # why there is none
     warning: str = ""                   # why the angle of a setting made by a person is not to be trusted
+    status: str = ""                    # ok, no_peak, multiplier_unclear, poor_fit, failed or off
+    r_squared: float | None = None      # also of a fit that gives no angle
 
     @property
     def scale(self):
@@ -67,6 +69,7 @@ class Analysis:
             angle_multiplier=settings.angle_scale, multiplier_method="manual" if self.multiplier is None else "automatic",
             multiplier_r_squared=list(self.multiplier.r_squared) if self.multiplier is not None else None,
             multiplier_message=self.multiplier.message if self.multiplier is not None else "", lobes=self.lobes,
+            fit_status=self.status, r_squared=self.r_squared,
             maximum_motor_angle_deg=self.motor_angle_deg, largest_area=high, smallest_area=low,
             spikes_replaced=int(self.result.cosmic_pixels_removed.sum()), problem=self.problem, warning=self.warning)
 
@@ -102,20 +105,23 @@ def fit_analysis(found: Analysis, fit_settings=None) -> Analysis:
     """The same processed sweep with its angular fit. Changed fit settings need nothing else again."""
     from core.shg_fit import fit_shg_angular_result
     fit_settings = fit_settings or ShgFitSettings()
-    found = replace(found, fit=None, problem="", warning="")
+    found = replace(found, fit=None, problem="", warning="", status="", r_squared=None)
     if not fit_settings.enabled:
-        return replace(found, problem="Angular fitting is disabled. Integrated data can still be exported.")
+        return replace(found, status="off", problem="Angular fitting is disabled. Integrated data can still be exported.")
     reasons = [found.window.message] if found.window is not None and not found.window.found else []
     if found.multiplier is not None and found.multiplier.value is None:
         reasons.append(found.multiplier.message)
     if reasons:
-        return replace(found, problem=" ".join(reasons))
+        no_peak = found.window is not None and not found.window.found
+        return replace(found, status="no_peak" if no_peak else "multiplier_unclear", problem=" ".join(reasons))
     try:
         fit = fit_shg_angular_result(found.result, fit_settings)
     except ValueError as exc:
-        return replace(found, problem=str(exc))
+        return replace(found, status="failed", problem=str(exc))
+    found = replace(found, status="ok", r_squared=float(fit.r_squared))
     if fit.r_squared >= GOOD_R2:
         return replace(found, fit=fit)
+    found = replace(found, status="poor_fit")
     poor = f"R² {fit.r_squared:.2f} is low, the angle is not reliable."
     if found.multiplier is not None:  # The unweighted fit was good, the one over the chosen range is not.
         return replace(found, problem=poor)

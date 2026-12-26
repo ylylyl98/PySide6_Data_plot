@@ -84,7 +84,7 @@ def describe_source(path, angles, *, records=None) -> SourceNote:
     if not shape.full and np.isfinite(shape.span):
         notes.append(_span(shape))
     return SourceNote(kind.kind, kind.excitation_nm, kind.excitation_from, record.number("pm_wl_nm") if record is not None else None,
-                      state.missing + kind.motion.rows if state is not None and state.missing else None,
+                      state.planned if state is not None else None,
                       state.missing if state is not None else 0, shape.full, tuple(dict.fromkeys(notes)), ", ".join(image))
 
 

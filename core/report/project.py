@@ -402,6 +402,13 @@ class Report:
             sources = entry.pop("_gate_sources", None)
             if sources and self.data.get("automatic") and acquisition.WEBSITE_READY:
                 entry["_acquisition"] = {**(entry.get("_acquisition") or {}), **fixed_gate.read(root, sources)}
+            light, shg, group = (entry.pop(name, None) for name in ("_light", "_shg", "_view_group"))
+            if light and self.data.get("automatic") and acquisition.WEBSITE_READY:
+                entry["_acquisition"] = {**(entry.get("_acquisition") or {}), **light}
+            if shg and self.data.get("automatic") and acquisition.WEBSITE_READY:
+                entry["shg"] = shg
+            if group and self.data.get("automatic"):
+                entry["view_group"] = group
             if (fields := entry.pop("_acquisition", None)) and self.data.get("automatic"):
                 entry["acquisition"] = fields
             if (fields := entry.pop("_gate_map", None)) and self.data.get("automatic"):
@@ -484,6 +491,11 @@ class Report:
                         known = {k: v for k, v in (row.get(name) or {}).items() if k in fixed_gate.FIELDS} \
                             if name == "acquisition" and not any(k in entry[name] for k in fixed_gate.FIELDS) else {}
                         row[name] = {**known, **entry[name]} if known else entry[name]
+            if results := entry.get("shg"):
+                # An analysis belongs to its own version. A later one can find another angle.
+                for version in figures[entry["id"]]["versions"]:
+                    if version["src"] == f'images/{entry["png_sha256"]}.png':
+                        version["shg"] = results
         if backgrounds.enabled(self):
             backgrounds.assign(figures, eligible, accepted)
         if previews:

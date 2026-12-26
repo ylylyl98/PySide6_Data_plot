@@ -607,6 +607,65 @@ class AutomaticReportTests(unittest.TestCase):
         self.assertGreater(after["revision"], before["revision"])
         self.assertEqual([(f["id"], f["versions"]) for f in after["figures"]], [(f["id"], f["versions"]) for f in before["figures"]])
 
+    def test_an_shg_analysis_states_its_light_points_and_angle(self):
+        from core.shg_settings import ShgFitSettings, ShgSettings
+        from tests.measurement_record_helpers import motion_run
+        from ui_qt.quick.shg_workflow import ShgRequest, export_shg, load_shg
+        root = self.sample()
+        self.six(root)
+        settings = ShgSettings(automatic_window=True, automatic_multiplier=True, protect_peak=True)
+        good = motion_run(root, "YZ900_297K_9mW900nm_p1_hwpIN_450nmc_0.2sx1_a", pattern=8, planned=73)
+        flat = motion_run(root, "YZ900_297K_9mW900nm_p2_450nmc_0.2sx1_b", amplitude=0.)
+        found = [load_shg(ShgRequest(str(root), "single", (("single", str(path)),), settings, ShgFitSettings()))
+                 for path in (good, flat)]
+        outputs = [export_shg(x) for x in found]
+        export_shg(found[0])  # The same images again are the same figures.
+        create(self.library, root)
+        self.publish()
+        plain = [f for f in self.index()["figures"] if f["workflow"] == "SHG"]
+        self.assertEqual(len({f["card"] for f in plain}), 2)
+        self.assertFalse([k for f in plain for k in (*f, *f["versions"][0]) if k.startswith(("shg_", "excitation"))])
+        with patch.object(acquisition, "WEBSITE_READY", True):
+            self.publish()
+        cards = {}
+        for figure in self.index()["figures"]:
+            if figure["workflow"] == "SHG":
+                cards.setdefault(figure["card"], []).append(figure)
+        self.assertEqual(sorted(sorted(f["kind"] for f in rows) for rows in cards.values()), [["Angular", "Polar"]] * 2)
+        for rows in cards.values():
+            a, b = rows
+            self.assertEqual((a["excitation_nm"], a["excitation_power_uw"], a["center_wavelength_nm"]), (900, 9000, 450))
+            results = [{k: v for k, v in f["versions"][-1].items() if k.startswith("shg_")} for f in rows]
+            self.assertEqual(results[0], results[1])
+            if a["position"] == "p2":
+                self.assertEqual(results[0], dict(shg_fit_status="no_peak"))
+                self.assertEqual((a["shg_planned_points"], a["shg_missing_points"]), (72, 0))
+                continue
+            self.assertEqual((a["shg_planned_points"], a["shg_missing_points"]), (73, 1))
+            fit = found[0].fits[0]
+            self.assertEqual((results[0]["shg_fit_status"], results[0]["shg_angle_multiplier"]), ("ok", 2))
+            self.assertAlmostEqual(results[0]["shg_xc_deg"], fit.x_center_deg)
+            self.assertAlmostEqual(results[0]["shg_xc_error_deg"], fit.x_center_uncertainty_deg)
+            self.assertGreater(results[0]["shg_r_squared"], .9)
+            self.assertLess(results[0]["shg_window_nm"][0], 450.6)
+
+    def test_light_and_shg_results_say_nothing_that_is_unknown(self):
+        from core.report.measured_light import excitation, power_uw, shg_results
+        self.assertEqual([power_uw(x + ".csv") for x in ("a_730nm0.02uW_x", "a_1.947uw930nm", "a_900_18mWnm_450nmc", "a_40uWx0.5s", "a_p5_1.5nW")],
+                         [.02, 1.947, 18000, 40, .0015])
+        self.assertEqual([power_uw(x + ".csv") for x in ("a_730nm", "a_1uW_2uW", "a_0uW", "a_5uwater")], [None] * 4)
+        self.assertEqual(excitation(["a_730nm1uW.csv", "b_730nm2uW.csv"]), dict(excitation_nm=730))
+        self.assertEqual(excitation(["a_730nm_900nm.csv"]), {})
+        self.assertEqual(excitation(["a_730nm1uW_900nmc.csv"], 660.), dict(excitation_nm=660, excitation_power_uw=1))
+        fit = dict(x_center_deg=12., x_center_uncertainty_deg=float("nan"))
+        analysis = dict(fit_status="poor_fit", r_squared=.4, multiplier_method="manual", angle_multiplier=1., window_nm=[448, 452])
+        rows = [dict(role="reference", analysis={}), dict(role="sample", analysis=analysis, angular_fit=fit)]
+        twist = dict(possible_twist_angles_deg=[10., -50.], twist_uncertainty_deg=.5)
+        self.assertEqual(shg_results(dict(datasets=rows, twist_fit=twist)), dict(
+            shg_fit_status="poor_fit", shg_xc_deg=12, shg_r_squared=.4, shg_angle_multiplier=1, shg_window_nm=[448, 452],
+            shg_twist_candidates_deg=[10, -50], shg_twist_error_deg=.5))
+        self.assertEqual(shg_results(dict(datasets=[dict(role="single", angular_fit=fit)])), {})
+
     def test_a_fixed_gate_needs_set_voltages_that_agree(self):
         root = self.sample()
         scan = [(1.5, 1.5, i, i, 0, 1, 1) for i in range(3)]
