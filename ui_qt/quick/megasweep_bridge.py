@@ -293,8 +293,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
     @Property('QVariantMap', notify=snapshotChanged)
     def snapshot(self):
         state = self._state; result = self._result if self._current() else None
+        former = self._keeps_former()
         summary = ''
-        if result:
+        if result or former:
+            result = self._result
             summary = str(result.get('title', '')) + ' · ' + Path(state['source']).name
             dataset = next((data for key, data in self._dataset_cache.items() if key[0] == state['source'] and key[1] == self._mode), None)
             if dataset and dataset.get('x_name') and dataset.get('y_name'):
@@ -307,6 +309,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             for key, label in (('grid_kind','Grid'), ('missing_count','Missing cells'), ('background_scale_factor','Background scale'), ('background_scale_frame','Reference frame')):
                 if key in diagnostics and isinstance(diagnostics[key], (str, int, float)):
                     summary += ' · ' + label + ': ' + str(diagnostics[key])
+        result = self._result if self._current() else None
         groups, reference_groups = self._groups()
         picker_folder = self._picker_folder()
         return dict(workflow='megasweep', title='Megasweep', mode=self._mode, values=deepcopy(state['values']),
@@ -327,11 +330,18 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             movieOptions=self._movie_options(), moviePreviewUrl=self._movie_preview, moviePreviewStatus=self._status, movieError=self._movie_error, moviePreviewFrameIndex=self._preview_frame, moviePreviewFrameCount=self._preview_count, movieDuration=self._preview_duration, moviePreviewBusy=self._busy and self._operation == 'preview',
             movieExportBusy=self._busy and self._operation == 'export' and self._movie_export,
             movieExportProgress=self._movie_progress,
-            resultPaths=list(self._result_paths), inspectionVisible=bool(result) or self._steps_slice(), canStepSlice=self._can_step(), workspaceMessage=self._error or self._status)
+            resultPaths=list(self._result_paths), inspectionVisible=bool(result) or former, canStepSlice=self._can_step(), workspaceMessage=self._error or self._status)
 
     def _can_step(self):
         return (self._state['values']['view'] == 'slice' and not (self._busy and self._operation == 'export')
                 and self._cached_dataset(self._state['source'], self._mode) is not None)
+
+    def _keeps_former(self):
+        """The former map or cut and all that describes it stay on the page until the next one is drawn."""
+        drawn, axes = self._drawn
+        return bool(drawn is not None and drawn is self._result and drawn.get('source_path') == self._state['source']
+                    and drawn['mode'] == self._mode and not self._error and not self._reflection_visible
+                    and self._canvas.figure.axes and self._canvas.figure.axes[0] is axes)
 
     def _steps_slice(self):
         """The former cut stays on the page until the next one is drawn."""
@@ -868,7 +878,10 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 self._save()
                 if value and not self._current(): self._queue()
                 else: self.snapshotChanged.emit()
-            else: self._queue(keep_reference=self._mode == 'Reflection' and values['view'] in ('rc_p2p', 'rc_peak', 'rc_energy'))
+            else: self._queue(
+                # A map needs time, a cut is there at once. Its number and its picture never differ.
+                force=key in _CUT_KEYS and values['view'] == 'slice' and cached is not None,
+                keep_reference=self._mode == 'Reflection' and values['view'] in ('rc_p2p', 'rc_peak', 'rc_energy'))
         except (ValueError, TypeError) as exc: self._message('Invalid parameter: ' + str(exc), error=True)
 
     @Slot('QVariantList')
@@ -1297,6 +1310,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
 
     @Slot(result='QVariantList')
     def mapLimits(self):
+        if not self._current() and self._keeps_former(): return self._drawn_limits
         if not self._current() or self._reflection_visible or not self._canvas or not self._canvas.figure.axes:
             return []
         ax = self._canvas.figure.axes[0]
@@ -1309,6 +1323,7 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
                 for key, axis, label, limits in bounds]
         if rows[-1]['key'] == 'color_auto':
             rows[-1].update(cmap=values['cmap'], colormaps=list(_MAP_COLORMAPS))
+        self._drawn_limits = rows
         return rows
 
     @Slot('QVariantList', result=str)

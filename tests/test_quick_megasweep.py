@@ -68,8 +68,11 @@ with TemporaryDirectory() as directory:
         assert wait_for(lambda: bridge.snapshot['canExport'] and bridge._result['data']['c_value_used'] == 1.)
         bridge.setParameter('auto_update', False)
         bridge.invoke('slice-previous')
-        assert wait_for(lambda: not bridge.snapshot['busy'])
-        assert bridge.snapshot['values']['cut_value'] == 0. and not bridge._timer.isActive()
+        # A cut follows its number at once. Other changes wait for Update.
+        assert wait_for(lambda: bridge.snapshot['canExport'] and bridge._result['data']['c_value_used'] == 0.)
+        assert bridge.snapshot['values']['cut_value'] == 0.
+        bridge.setParameter('epsilon', .02)
+        assert not bridge.snapshot['canExport'] and not bridge._timer.isActive()
         bridge.setParameter('auto_update', True)
         assert wait_for(lambda: bridge.snapshot['canExport'])
         bridge.setParameter('movie.width', 420)

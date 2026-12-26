@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
+import time
 
 from core.load_cancellation import check_load_cancelled
 from core.megasweep.scan_table import Peek, is_map, is_no_scan, planned_size, scan_key
@@ -46,6 +47,11 @@ def source_paths(folder, recursive=True, *, stats=None, watch_dirs=None):
         yield from sorted(files, key=lambda path: path.name)
 
 
+def is_recent(modified):
+    """Whether a table can still be growing. Clocks of network drives differ a little."""
+    return time.time() - modified < 3600
+
+
 def inventory(folder, cancellation=None, *, recursive=True, watch_dirs=None):
     root = Path(folder).resolve()
     rows = []
@@ -54,7 +60,14 @@ def inventory(folder, cancellation=None, *, recursive=True, watch_dirs=None):
         if cancellation:
             cancellation.check()
         stat = stats.pop(path)
-        rows.append([path.relative_to(root).as_posix(), stat.st_size, stat.st_mtime_ns])
+        relative = path.relative_to(root).as_posix()
+        if is_recent(stat.st_mtime) and not is_no_scan(relative):
+            # Windows lists the former size of a file for as long as its writer keeps it open.
+            try:
+                stat = os.stat(path)
+            except OSError:
+                pass
+        rows.append([relative, stat.st_size, stat.st_mtime_ns])
     return sorted(rows)
 
 

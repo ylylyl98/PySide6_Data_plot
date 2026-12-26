@@ -83,6 +83,8 @@ class _CutMap:
 
 
 class MegasweepPlotMixin:
+    _drawn = None, None  # The result on the canvas and its axes.
+    _drawn_limits = ()
     _cut_map = None
     _cut_drag = False
     _cut_hand = False
@@ -182,6 +184,7 @@ class MegasweepPlotMixin:
             ax.xaxis.set_inverted(values['x_reverse'])
             ax.yaxis.set_inverted(values['y_reverse'])
             self._style_axes(fig)
+            self._drawn = result, ax
             self._canvas.draw_idle()
             ax.callbacks.connect('xlim_changed', self._notify_map_axis_limits)
             ax.callbacks.connect('ylim_changed', self._notify_map_axis_limits)

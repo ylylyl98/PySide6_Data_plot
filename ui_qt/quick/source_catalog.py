@@ -480,6 +480,7 @@ class SourceCatalogBridge(QObject):
     _previewed=Signal(int,object)
     _watch_checked=Signal(int,object)
     _trusted=Signal(int,object)
+    _grown=Signal(int,bool)
     # The last session's list may be used while the same files are rechecked.
     _trust_stored_list=True
 
@@ -528,6 +529,9 @@ class SourceCatalogBridge(QObject):
         self._watch_signature=None
         self._watch_candidate=None;self._watch_candidate_since=0.
         self._watch_settle_ms=3000
+        self._growth_timer=QTimer(self);self._growth_timer.setSingleShot(True);self._growth_timer.setInterval(3000)
+        self._growth_timer.timeout.connect(self._check_growth)
+        self._grown.connect(self._finish_growth)
         self._order_stale=False
         self._resort=False
         self._quiet_before=None
@@ -978,7 +982,38 @@ class SourceCatalogBridge(QObject):
         added = [path for path in paths-current if Path(path).is_dir()]
         if added:self._watcher.addPaths(added)
 
+    def _undecided(self):
+        """Tables of the last hour that hold too few points to tell whether they are a Megasweep."""
+        from core.megasweep.scan_table import is_no_scan
+        from core.megasweep_catalog import is_recent
+        rows=[row for row in self._catalog["files"] if row["kind"] not in {"Optical","Transport"}
+              and is_recent(row["modified"]) and not is_no_scan(row["source"])]
+        return sorted(rows,key=lambda row:-row["modified"])[:20]
+
+    def _follow_growth(self):
+        """Windows reports new files of a watched folder, but not that one grows. Ask for the few that matter."""
+        if self._workflow=="megasweep" and self._watch_active and self._undecided():self._growth_timer.start()
+
+    def _check_growth(self):
+        if self._closed or not self._watch_active:return
+        if self._busy or self._watch_probe_running or self._watch_timer.isActive():return  # Its end asks again.
+        sizes={row["id"]:row["size"] for row in self._undecided()};serial=self._watch_serial
+        def check():
+            grown=False
+            for path,size in sizes.items():
+                try:grown=grown or Path(path).stat().st_size!=size
+                except OSError:pass
+            if not self._closed:self._grown.emit(serial,grown)
+        if sizes:self._executor.submit(check)
+
+    @Slot(int,bool)
+    def _finish_growth(self,serial,grown):
+        if self._closed or not self._watch_active or serial!=self._watch_serial:return
+        if grown:self._watch_timer.start(0)
+        else:self._follow_growth()
+
     def _stop_watches(self):
+        self._growth_timer.stop()
         self._watch_active=self._refresh_pending=False
         self._cancel_watch_check()
         self._watch_candidate=None;self._watch_candidate_since=0.
@@ -1040,6 +1075,7 @@ class SourceCatalogBridge(QObject):
             # a scan -> failed post-scan probe -> scan feedback loop.
             self._watch_candidate=None;self._watch_candidate_since=0.
             if pending:self._watch_timer.start(350)
+            else:self._follow_growth()
             return
         # The quiet period protects continuous writes to an existing sweep.
         # New/removed files and explicit reopens can be inspected immediately.

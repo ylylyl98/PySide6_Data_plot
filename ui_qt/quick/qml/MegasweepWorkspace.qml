@@ -40,7 +40,6 @@ Rectangle {
             ToolbarButton { objectName: "megasweep_slice_next"; text: "Next ›"; description: "Next value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-next") }
             ToolbarButton { objectName: "megasweep_export_batch"; text: "Batch export"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: page.bridge.invoke("export-batch") }
             ToolbarButton { objectName: "megasweep_export_video"; text: "Export video…"; visible: page.state.mode !== "Transport"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: movieDialog.open() }
-            ToolbarButton { objectName: "megasweep_cancel"; text: "Cancel"; visible: page.state.busy; onClicked: page.bridge.invoke("cancel") }
             RowLayout {
                 spacing: 3
                 visible: page.state.mode === "Reflection" && (page.state.values?.view !== "slice" || page.state.reflectionPreviewVisible === true)
@@ -60,6 +59,8 @@ Rectangle {
                     onActivated: index => page.bridge.setParameter("view", options[index].value)
                 }
             }
+            // Last, and with its room reserved: a second line of buttons would move the plot.
+            ToolbarButton { objectName: "megasweep_cancel"; text: "Cancel"; enabled: page.state.busy === true; opacity: enabled ? 1 : 0; onClicked: page.bridge.invoke("cancel") }
         }
         MegasweepMapLimits {
             Layout.fillWidth: true
@@ -146,7 +147,16 @@ Rectangle {
             Layout.margins: 8
             spacing: 3
             Text { objectName: "megasweep_source"; Layout.fillWidth: true; text: page.state.sourceFile || page.state.sourcePath || ""; color: page.colors.text; elide: Text.ElideMiddle; font.pixelSize: 12 }
-            Text { objectName: "megasweep_summary"; Layout.fillWidth: true; text: page.state.summary || ""; visible: text.length > 0; color: page.colors.text; wrapMode: Text.Wrap; font.pixelSize: 12 }
+            Text { objectName: "megasweep_summary"; Layout.fillWidth: true; text: page.state.summary || ""; visible: text.length > 0; color: page.colors.text; wrapMode: Text.Wrap; font.pixelSize: 12
+                // The next value of a cut can need one line less. The plot stays where it is.
+                readonly property string file: page.state.sourceFile || ""
+                property real room: 0
+                Layout.preferredHeight: room
+                onImplicitHeightChanged: room = Math.max(room, implicitHeight)
+                function fit() { room = implicitHeight }
+                onWidthChanged: Qt.callLater(fit)
+                onFileChanged: Qt.callLater(fit)
+            }
             Text { objectName: "megasweep_preview_notice"; Layout.fillWidth: true; visible: page.state.reflectionPreviewVisible === true; text: "Reference spectra preview. Select Analysis map to export the analysis."; color: page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11 }
             Text { objectName: "megasweep_status"; Layout.fillWidth: true; text: page.state.error || page.state.status || ""; color: page.state.error ? page.colors.error : page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11; Accessible.name: text }
             // Its room stays reserved: a plot that changes its height is drawn again.
