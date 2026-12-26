@@ -48,6 +48,18 @@ class WindowTest(unittest.TestCase):
         window = analyze(sweep(extra=line(457.5, 60., .6)), 450.).window
         self.assertGreater(window.right[0], 458.)
 
+    def test_the_width_follows_the_width_of_the_peak(self):
+        for sigma, low, high in ((.4, 4., 4.2), (1., 5.5, 6.), (1.3, 6., 6.), (2., 7., 8.)):
+            for noise in (1., 25.):
+                gate = analyze(sweep(sigma=sigma, noise=noise), 450.).window.gate
+                self.assertTrue(low - .01 <= gate[1] - gate[0] <= high + .01, (sigma, noise, gate))
+
+    def test_a_signal_that_ignores_the_angle_is_not_the_peak(self):
+        for factor in (1, 2):
+            found = analyze(sweep(height=25., peak=452., noise=8., extra=line(447., 60., 2.), factor=factor), 450.)
+            self.assertFalse(found.window.found)
+            self.assertIn("not the one that changes with the angle", found.problem)
+
     def test_no_certain_peak_keeps_the_usual_window_and_gives_no_angle(self):
         for name, options in (("none", dict(height=0.)), ("edge", dict(peak=456.3)), ("broad", dict(sigma=8.)),
                               ("hot pixel", dict(height=0., extra=lambda w: np.where(np.arange(w.size) == 517, 400., 0.)))):

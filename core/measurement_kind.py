@@ -144,7 +144,8 @@ class Motion:
     angles: tuple = ()         # its readbacks, in file order
     requested: tuple = ()
     changing: tuple = ()       # every other setting that changed
-    turning: tuple = ()        # every rotation that changed
+    turning: tuple = ()        # every rotation that changed by MIN_TURN_DEG or more
+    small: tuple = ()          # ((name, degrees), ...) of rotations that changed less
 
 
 def _numbers(frame, name):
@@ -169,7 +170,7 @@ def read_motion(path, _size, _mtime) -> Motion:
         raise ValueError("It has no columns of settings.")
     frame = pd.read_csv(path, sep=separator, usecols=keep, encoding="utf-8-sig")
     frame.columns = [str(name).strip().casefold() for name in frame.columns]
-    turning = {}
+    turning, small = {}, []
     for name in frame.columns:
         axis = name.removesuffix("_actual")
         if name not in ("rot1_actual", "rot2_actual", "shg_angle", "measured_value", "measured position"):
@@ -177,8 +178,11 @@ def read_motion(path, _size, _mtime) -> Motion:
         requested = _numbers(frame, f"{axis}_requested")
         values = _numbers(frame, name)
         # Motors at rest still scatter. Judge the requested angles when both exist.
-        if _span(requested if requested is not None and np.isfinite(requested).any() else values) >= MIN_TURN_DEG:
+        turned = _span(requested if requested is not None and np.isfinite(requested).any() else values)
+        if turned >= MIN_TURN_DEG:
             turning[axis] = values, requested if requested is not None else values
+        elif turned > .5:
+            small.append((axis, turned))
     changing = []
     stage = _numbers(frame, "stage_pos")
     for name in frame.columns:
@@ -199,7 +203,7 @@ def read_motion(path, _size, _mtime) -> Motion:
             changing.append(name)
     axis = next(iter(turning)) if len(turning) == 1 else ""
     angles, requested = turning.get(axis, ((), ()))
-    return Motion(len(frame), axis, tuple(map(float, angles)), tuple(map(float, requested)), tuple(changing), tuple(turning))
+    return Motion(len(frame), axis, tuple(map(float, angles)), tuple(map(float, requested)), tuple(changing), tuple(turning), tuple(small))
 
 
 @dataclass(frozen=True)
@@ -247,6 +251,9 @@ def _motion_kind(path, record, basis):
     sweeps = record.sweeps if record is not None else None
     if "stage_pos" in motion.changing or "power_uw" in motion.changing or sweeps == ("stage",):
         return found(POWER)
+    if not motion.turning and motion.small:
+        return found(UNKNOWN, "Too short for an angular fit: " + " and ".join(f"{name} turned only {span:g}°" for name, span in motion.small)
+                              + f" in {motion.rows} points, not a full turn.")
     if sweeps is not None and (len(sweeps) != 1 or motion.axis != sweeps[0]):
         return found(UNKNOWN, f"The record says {' and '.join(sweeps) or 'nothing'} was swept, the columns show "
                               f"{' and '.join(motion.turning) or 'no turning axis'}.")

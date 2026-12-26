@@ -113,15 +113,19 @@ def _existing(folder: Folder):
     return results
 
 
+def _measured(folder, path, record, finding):
+    from core.pl_completion import gate_sweep
+    state = gate_sweep(path, folder.items.get(path), folder.reasons.get(path, ""), record, folder.records, folder.logged)
+    finding.add("Measured", ("yes, " if state.ready else "no. ") + state.text)
+    return state
+
+
 def _review_pl(folder, finding):
     """The first reason against an automatic PL map, or what it would show."""
     from core.data_io import load_pl_cube
-    from core.pl_completion import gate_sweep
     path = finding.path
     record = kinds.record_of(path, folder.records, folder.runs.get(path, ""))
-    state = gate_sweep(path, folder.items.get(path), folder.reasons.get(path, ""), record, folder.records, folder.logged)
-    finding.add("Measured", ("yes, " if state.ready else "no. ") + state.text)
-    if not state.ready:
+    if not _measured(folder, path, record, finding).ready:
         return "It is not confirmed as one complete gate sweep."
     try:
         cube = load_pl_cube(str(folder.root), path.relative_to(folder.root).as_posix())
@@ -187,6 +191,8 @@ def review_file(folder: Folder, path, existing=None) -> Finding:
         why = _review_pl(folder, finding)
         finding.save = not why
         result = "PL maps, Linear and Log"
+    elif kind.kind == PL:
+        _measured(folder, path, record, finding)
     elif kind.kind == SHG and not why:
         why = _review_shg(finding, kind, record)
         finding.save = not why

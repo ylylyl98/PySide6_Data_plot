@@ -2,7 +2,9 @@
 
 The peak is looked for near half the excitation wavelength, in two spectra made
 from all angles: their average, and the typical spectrum of the bright angles.
-Neither follows a spike in a single spectrum. All angles share one window.
+Neither follows a spike in a single spectrum. All angles share one window. Its
+width follows from the width of the peak at half its height, never from its
+faint edges. What changes with the angle must peak at the same place.
 Without a reliable peak the usual window is kept and ``found`` is false: no
 angle from such a window may be shown as certain.
 """
@@ -13,8 +15,8 @@ from dataclasses import asdict, dataclass, field, replace
 import numpy as np
 
 SEARCH_NM = 6.        # the peak is accepted this far from where it is expected
-MIN_HALF_NM, MAX_HALF_NM = 2., 8.
-EDGE = .07            # the window ends where the peak has fallen to this part of its height
+MIN_HALF_NM, USUAL_HALF_NM, MAX_HALF_NM = 2., 3., 5.  # half the width of the window
+MAX_FWHM_NM = 6.      # a broader signal is no SHG
 MIN_SNR = 6.
 _BANDS_NM = 8., 14.   # background beside the search range, as distances from the expected position
 
@@ -52,17 +54,18 @@ class _NoPeak(ValueError):
 def _segment(shapes, edge, sign, gap, width):
     """The nearest quiet stretch beside the window, clear of other peaks and laser light. None if there is none."""
     for shift in np.arange(0., 8.1, .5):
-        near, far = edge + sign * (gap + shift), edge + sign * (gap + shift + width)
-        quiet = True
-        for wavelength, flat, noise, height in shapes:
-            far = min(far, float(wavelength[-1])) if sign > 0 else max(far, float(wavelength[0]))
-            inside = (wavelength >= min(near, far)) & (wavelength <= max(near, far))
-            if sign * (far - near) < min(1.5, width) or inside.sum() < 4:
-                return None  # The spectrum ends here.
-            part = _smooth(flat)[inside]
-            quiet = quiet and float(np.ptp(part)) < max(.1 * height, 6 * noise)
-        if quiet:
-            return tuple(round(float(x), 3) for x in sorted((near, far)))
+        near = edge + sign * (gap + shift)
+        for length in dict.fromkeys((width, min(width, 2.5))):  # A shorter one can end before another signal.
+            far, quiet = near + sign * length, True
+            for wavelength, flat, noise, height in shapes:
+                far = min(far, float(wavelength[-1])) if sign > 0 else max(far, float(wavelength[0]))
+                inside = (wavelength >= min(near, far)) & (wavelength <= max(near, far))
+                if sign * (far - near) < min(1.5, width) or inside.sum() < 4:
+                    return None  # The spectrum ends here.
+                part = _smooth(flat)[inside]
+                quiet = quiet and float(np.ptp(part)) < max(.1 * height, 6 * noise)
+            if quiet:
+                return tuple(round(float(x), 3) for x in sorted((near, far)))
     return None
 
 
@@ -102,6 +105,15 @@ def _above(values, peak, level):
     return low, high
 
 
+def _crossing(wavelength, values, index, step, level):
+    """Where the line from the last point above ``level`` to the next one crosses it."""
+    other = index + step
+    if not 0 <= other < len(values) or values[index] <= values[other]:
+        return float(wavelength[index])
+    part = min(1., max(0., (values[index] - level) / (values[index] - values[other])))
+    return float(wavelength[index] + part * (wavelength[other] - wavelength[index]))
+
+
 def _flat(spectrum, wavelength, expected, level):
     """One spectrum without its local linear background, and its noise. ``level`` is the quantile read as background."""
     distance = wavelength - expected
@@ -124,8 +136,35 @@ def _flat(spectrum, wavelength, expected, level):
     return flat, float(max(noise, 1e-9 * max(1., np.nanmax(np.abs(spectrum)))))
 
 
+def _half_width(fwhm):
+    """4 to 6 nm for the usual peaks. Only a clearly broader one gets more, up to 10 nm."""
+    return min(MAX_HALF_NM, max(MIN_HALF_NM, min(1.25 * fwhm, USUAL_HALF_NM), .8 * fwhm))
+
+
+def _turning(spectra, wavelength, angles, expected):
+    """Where the signal that changes with the angle, in four or eight lobes, is strongest. None if none is certain."""
+    near = np.flatnonzero(np.abs(wavelength - expected) <= _BANDS_NM[0])
+    if len(near) < 5 or len(spectra) < 12 or np.ptp(angles) < 90.:
+        return None
+    best = None
+    for lobes in (4, 8):
+        phase = np.deg2rad(lobes * angles)
+        design = np.column_stack((np.ones(len(angles)), (angles - angles.mean()) / np.ptp(angles), np.cos(phase), np.sin(phase)))
+        found, *_ = np.linalg.lstsq(design, spectra[:, near], rcond=None)
+        error = np.sqrt(((spectra[:, near] - design @ found) ** 2).sum(axis=0) / (len(angles) - 4) * 2 / len(angles))
+        # One phase for all wavelengths: the direction in which most of the change lies.
+        direction = np.linalg.svd(found[2:] / np.maximum(error, 1e-12), full_matrices=False)[0][:, 0]
+        change = _smooth(direction @ found[2:])
+        change = change if change[np.argmax(np.abs(change))] > 0 else -change
+        certain = change / np.maximum(_smooth(error), 1e-12)
+        if certain.max() >= MIN_SNR and (best is None or certain.max() > best[0]):
+            top = int(np.argmax(np.where(certain >= MIN_SNR, change, -np.inf)))
+            best = float(certain.max()), float(wavelength[near[top]])
+    return None if best is None else best[1]
+
+
 def _peak(spectrum, wavelength, expected):
-    """(position, FWHM, half width of the window, SNR, shape) of the peak in one combined spectrum."""
+    """(position, FWHM, SNR, shape) of the peak in one combined spectrum."""
     try:
         return _peak_above(spectrum, wavelength, expected, .5)
     except _NoPeak as exc:
@@ -159,14 +198,12 @@ def _peak_above(spectrum, wavelength, expected, level):
     raw_low, raw_high = _above(flat, low + int(np.argmax(flat[low:high + 1])), float(np.max(flat[low:high + 1])) / 2)
     if raw_high == raw_low:
         raise _NoPeak("the strongest signal is one pixel wide")
-    fwhm = float(wavelength[high] - wavelength[low])
-    first, last = _above(smooth, top, max(EDGE * height, 2 * noise))
+    fwhm = _crossing(wavelength, smooth, high, 1, height / 2) - _crossing(wavelength, smooth, low, -1, height / 2)
     core = slice(low, high + 1)
     position = float(np.average(wavelength[core], weights=np.maximum(smooth[core] - height / 2, 0.) + 1e-12))
-    half = max(position - wavelength[first], wavelength[last] - position)
-    if fwhm > MAX_HALF_NM:
+    if fwhm > MAX_FWHM_NM:
         raise _NoPeak(f"the signal is {fwhm:.1f} nm wide, too broad for SHG")
-    return position, fwhm, float(half), height / noise, (wavelength, flat, noise, height)
+    return position, fwhm, height / noise, (wavelength, flat, noise, height)
 
 
 def find_window(data, expected_nm, settings) -> Window:
@@ -178,7 +215,8 @@ def find_window(data, expected_nm, settings) -> Window:
         cleaned, _ = _remove_cosmic_ray_spikes(np.asarray(data.spectra, float)[:, order], wavelength,
                                                np.asarray(data.measured_angle_deg, float),
                                                replace(settings, remove_cosmic_rays=True))
-        cleaned = cleaned[np.isfinite(cleaned).all(axis=1)]
+        complete = np.isfinite(cleaned).all(axis=1)
+        cleaned, angles = cleaned[complete], np.asarray(data.measured_angle_deg, float)[complete]
         if len(cleaned) < 3:
             raise _NoPeak("fewer than three complete spectra")
         # What is left of a spike sits in the largest values of one wavelength.
@@ -191,14 +229,17 @@ def find_window(data, expected_nm, settings) -> Window:
         # Rank by a high quantile over neighbours, not the maximum, so that one pixel cannot select a spectrum.
         signal = np.quantile(cleaned[:, inside], .9, axis=1) - np.median(cleaned[:, beside], axis=1)
         bright = cleaned[np.argsort(signal)[-max(3, len(cleaned) // 4):]]
-        position, fwhm, half, snr, shape = _peak(np.median(bright, axis=0), wavelength, expected_nm)
+        position, fwhm, snr, shape = _peak(np.median(bright, axis=0), wavelength, expected_nm)
         try:
             other = _peak(average, wavelength, expected_nm)[0]
         except _NoPeak:
             other = None  # Weak in the average. The bright angles decide.
         if other is not None and abs(other - position) > max(1., fwhm / 2):
             raise _NoPeak(f"the average peaks at {other:.2f} nm, the bright angles at {position:.2f} nm")
-        half = float(np.ceil(10 * min(MAX_HALF_NM, max(MIN_HALF_NM, half))) / 10)
+        turning = _turning(cleaned[np.isfinite(angles)], wavelength, angles[np.isfinite(angles)], expected_nm)
+        if turning is not None and abs(turning - position) > max(1., fwhm / 2):
+            raise _NoPeak(f"the strongest signal at {position:.2f} nm is not the one that changes with the angle, at {turning:.2f} nm")
+        half = float(np.ceil(10 * _half_width(fwhm)) / 10)
         room = min(position - wavelength[0], wavelength[-1] - position)
         if room < MIN_HALF_NM:
             raise _NoPeak("the peak lies at the end of the spectrum")

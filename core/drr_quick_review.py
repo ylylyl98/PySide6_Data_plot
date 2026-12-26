@@ -164,7 +164,9 @@ def _read_log(path, size, mtime):
             problem = ("The log says this acquisition was interrupted." if key in interrupted
                        else "The log has no completion record.")
         elif end.get('event') != 'file_completed':
-            problem = f"The log says this acquisition {'failed' if end['event'] == 'file_failed' else 'was stopped'}."
+            problem = f"The log says this acquisition {'failed' if end['event'] == 'file_failed' else 'was stopped'}"
+            done, wanted = end.get('completed_points', rows), end.get('planned_points', event.get('planned_points'))
+            problem += f" after {done} of {wanted} points." if type(done) is int and type(wanted) is int and done < wanted else "."
         elif not end.get('csv_closed', True):
             problem = "The log says the CSV was not closed."
         elif not rows:

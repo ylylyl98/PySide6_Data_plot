@@ -67,6 +67,11 @@ class MotionTest(ReviewTest):
                 self.assertFalse(found.save)
                 self.assertIn(expected, text)
 
+    def test_a_short_turn_names_its_angle(self):
+        found, text = self.review(motion_run(self.root, "YZ900_900nm_450nmc_short", angles=np.arange(0., 17.)))
+        self.assertEqual((found.kind, found.save), (kinds.UNKNOWN, False))
+        self.assertIn("rot2 turned only 16° in 17 points, not a full turn", text)
+
     def test_complete_half_turn_counts(self):
         found, text = self.review(motion_run(self.root, "YZ900_900nm_450nmc_half", angles=np.arange(0., 181., 5.)))
         self.assertTrue(found.save, text)
@@ -112,14 +117,17 @@ class GateTest(ReviewTest):
         self.assertTrue(self.review(done)[0].save)
         found, text = self.review(open_)
         self.assertFalse(found.save)
-        self.assertIn("was stopped", text)
+        self.assertIn("was stopped after 9 of 21 points", text)
 
     def test_reflection_recorded_as_pl(self):
         name = "YZ900_p1_3.6KPL_730nmc_0.2sx10_{}_PIXIS"
-        scan, _ = gate_run(self.root, [name.format("TGonly"), name.format("BNbackground")])
-        found, text = self.review(scan)
-        self.assertFalse(found.save)
-        self.assertIn(kinds.LOOKS_REFLECTED, text)
+        scan, open_, _ = gate_run(self.root, [name.format(x) for x in ("TGonly", "BGonly", "BNbackground")],
+                                  status="cancelled", stopped=(name.format("BGonly"), 9))
+        for path, measured in ((scan, "Measured: yes"), (open_, "was stopped after 9 of 21 points")):
+            found, text = self.review(path)
+            self.assertFalse(found.save)
+            self.assertIn(kinds.LOOKS_REFLECTED, text)
+            self.assertIn(measured, text)
         # Another wavelength range is no background of this scan, and a missing laser alone says nothing.
         other, = gate_run(self.root, ["YZ900_p3_3.6KPL_5uW_1100nmc_2sx1_TGonly_WinSpec"], hours_ago=3.)
         found, text = self.review(other)
