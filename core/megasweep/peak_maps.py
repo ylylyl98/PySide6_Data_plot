@@ -81,17 +81,17 @@ def scan_peaks(dataset, background, parameters, cancelled=None, first=None):
 
 
 def tracked_peak(scan, parameters):
-    """The chosen peak. If it has no place in the energy range, the one that is there most often, or None."""
+    """The chosen peak. Only choose by coverage when the user did not specify a mark."""
     low, high = sorted((float(parameters['energy_min']), float(parameters['energy_max'])))
+    places = scan.places
     with np.errstate(invalid='ignore'):
-        inside = ((scan.energies >= low) & (scan.energies <= high)).sum(axis=1)
+        inside = ((places >= low) & (places <= high)).sum(axis=1)
     if not inside.size or not inside.any():
         return None
     chosen = parameters.get('track_energy')
     if chosen is not None:
         peak = peaks.nearest_peak(scan, float(chosen))
-        if peak is not None and inside[peak]:
-            return peak
+        return peak if peak is not None and inside[peak] else None
     return int(inside.argmax())
 
 
@@ -104,7 +104,7 @@ def tracked_values(scan, parameters, scale=1.):
         return empty, empty.copy(), None
     energy = scan.energies[peak].copy()
     with np.errstate(invalid='ignore'):
-        outside = ~((energy >= low) & (energy <= high))
+        outside = ~((scan.places[peak] >= low) & (scan.places[peak] <= high))
     height = scan.contrast[peak] / float(scale)  # The reference is multiplied by the scale.
     energy[outside] = height[outside] = np.nan
     return energy, height, peak
