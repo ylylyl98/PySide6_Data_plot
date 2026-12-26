@@ -60,12 +60,46 @@ Rectangle {
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: panel.colors.divider }
         Basic.ScrollView {
+            id: scroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             Basic.TextArea {
+                id: body
                 objectName: "app_panel_text"
-                text: panel.selectedPanel === "results" ? panel.results : panel.log
+                readonly property string content: panel.selectedPanel === "results" ? panel.results : panel.log
+                property string shownPanel: ""
+                property bool atEnd: true
+                property bool placing: false
+                property real position: 0
+                readonly property real lastPosition: Math.max(0, scroll.contentItem.contentHeight - scroll.contentItem.height)
+                // A new log line keeps the lines being read in place, and only the end of the log follows it.
+                function show() {
+                    const isLog = panel.selectedPanel === "log"
+                    if (shownPanel !== panel.selectedPanel || !isLog) { atEnd = isLog; position = 0 }
+                    shownPanel = panel.selectedPanel
+                    placing = true
+                    if (isLog && length && content.startsWith(text)) insert(length, content.slice(length))
+                    else text = content
+                    Qt.callLater(place)
+                }
+                function place() {
+                    scroll.contentItem.contentY = atEnd ? lastPosition : Math.min(position, lastPosition)
+                    placing = false
+                }
+                function moved() {
+                    if (placing) return
+                    position = scroll.contentItem.contentY
+                    atEnd = shownPanel === "log" && position >= lastPosition - 4
+                }
+                // A new height moves the text as well. Only what remains afterwards was the reader's choice.
+                onLastPositionChanged: { placing = true; Qt.callLater(place) }
+                Connections {
+                    target: scroll.contentItem
+                    function onContentYChanged() { Qt.callLater(body.moved) }
+                }
+                onContentChanged: show()
+                Component.onCompleted: show()
                 readOnly: true
                 selectByMouse: true
                 wrapMode: TextEdit.Wrap

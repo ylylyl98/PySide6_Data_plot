@@ -123,6 +123,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         scope = (self._scans, self._source_kind, self._role, self._show_all_files, outside)
         if self._rank_scope is not None and self._rank_scope[0] is self._catalog and self._rank_scope[1] == scope:
             return
+        known = self._rechecks_quietly() and self._rank_scope is not None and self._rank_scope[1] == scope
         self._stop_rank()
         # A run that stopped without a final record would be read forever.
         self._rank_again.setInterval(min(self._rank_again.interval() * 2, 120_000) if quiet else 10_000)
@@ -130,7 +131,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         from core.load_cancellation import LoadCancellation, load_scope
         token, cancellation = self._rank_token, LoadCancellation()
         self._rank_cancel = cancellation
-        self._ranking = not quiet
+        self._ranking = not (quiet or known)
         folder, scans, complete = self._folder, self._scans, self._inventory_kind == 'drr'
         rows = [row for row in self._catalog["files"] if self._show_all_files or self._matches_kind(row)
                 or row["id"] in self._selected]
@@ -223,6 +224,7 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         label = self._role if self._role in {"P", "N"} else _LABELS[self._source_kind]
         can_accept = bool(self._selected) if self._multiple else len(self._selected) == 1
         can_accept = can_accept or not self._selected and self._selection_touched
+        busy = state["busy"] if self._rechecks_quietly() else self._busy
         hidden_selected = bool(self._hidden_bn)
         if hidden_selected:
             can_accept = False
@@ -230,13 +232,13 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
                      sourceKindLabel=label, acceptLabel="Use selected", showAllFiles=self._show_all_files,
                      multipleSelection=self._multiple,
                      inlineSelection=self._inline_selection,
-                     busy=self._busy or self._ranking,
+                     busy=busy or self._ranking,
                      scanKey="\n".join(self._scans),
                      editEnabled=self._selection_open and self._editing_enabled,
                      selectionOpen=self._selection_open, selectionToken=self._selection_token,
                      canAccept=self._selection_open and self._editing_enabled and can_accept,
                      canAddGroup=False,
-                     status=("Listing reference files…" if self._busy else
+                     status=("Listing reference files…" if busy else
                          "A calibrated BN is hidden; choose an original measured BN." if hidden_selected else
                          f"{len(self._files.rows)} files · {len(self._selected)} chosen"))
         return state
@@ -557,7 +559,10 @@ class BackgroundSourceCatalogBridge(SourceCatalogBridge):
         # Reference rows show header-derived state, so a changed file is
         # always rechecked visibly here; ``quiet`` applies to measurements.
         if self._selection_open:
-            super().refresh(force)
+            super().refresh(force, quiet=quiet and self._rechecks_quietly())
+
+    def _rechecks_quietly(self):
+        return self._inventory_kind == 'megasweep'
 
     @Slot(str)
     def invoke(self, action):

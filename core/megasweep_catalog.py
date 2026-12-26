@@ -103,7 +103,7 @@ def _arrange(rows):
             key = folder, scan_key(row["name"]), row["run"]
         else:
             key = row["source"]
-        row["scan"] = folder
+        row["scan"], row["group"] = folder, str(key)
         scans.setdefault(key, []).append(row)
     ordered = []
     for members in sorted(scans.values(), key=lambda m: (-max(r["modified"] for r in m), m[0]["source"].casefold())):

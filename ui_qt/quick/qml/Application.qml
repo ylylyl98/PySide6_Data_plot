@@ -556,7 +556,10 @@ Controls.ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 50
                 implicitHeight: 30
-                text: window.state.sourcePath || ""
+                // Other messages of the window leave a path that is being typed alone.
+                readonly property string folder: window.state.sourcePath || ""
+                onFolderChanged: text = folder
+                Component.onCompleted: text = folder
                 placeholderText: "Choose a data folder or file"
                 selectByMouse: true
                 Accessible.name: "Data source path"

@@ -588,6 +588,11 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
             self._queue()
 
     @Slot()
+    def restBackgroundList(self):
+        """Nobody looks at the closed list. The next opening checks the folder again."""
+        self._background._stop_watches()
+
+    @Slot()
     def invalidateBackgroundSelection(self):
         self._background_error = ''
         self._background_mode = None
@@ -1218,9 +1223,14 @@ class MegasweepBridge(MegasweepPlotMixin, QObject):
 
     @Slot('QVariantMap')
     def setPalette(self, colors):
-        self._palette.update(dict(colors))
-        if self._reflection_visible: self._render_reflection_preview()
-        else: self._render()
+        palette = {**self._palette, **dict(colors)}
+        if palette == self._palette: return
+        self._palette = palette
+        # New colors leave the drawn range as it is.
+        if self._canvas is None or self._closed: return
+        self._canvas.figure.set_facecolor(palette['inset'])
+        self._style_axes(self._canvas.figure)
+        self._canvas.draw_idle()
 
     def _limit_decimals(self, axis, limits):
         """The digits of the scan steps. A closer view shows more of them."""

@@ -149,7 +149,8 @@ Rectangle {
             Text { objectName: "megasweep_summary"; Layout.fillWidth: true; text: page.state.summary || ""; visible: text.length > 0; color: page.colors.text; wrapMode: Text.Wrap; font.pixelSize: 12 }
             Text { objectName: "megasweep_preview_notice"; Layout.fillWidth: true; visible: page.state.reflectionPreviewVisible === true; text: "Reference spectra preview. Select Analysis map to export the analysis."; color: page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11 }
             Text { objectName: "megasweep_status"; Layout.fillWidth: true; text: page.state.error || page.state.status || ""; color: page.state.error ? page.colors.error : page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11; Accessible.name: text }
-            Basic.ProgressBar { Layout.fillWidth: true; visible: page.state.busy === true; indeterminate: true }
+            // Its room stays reserved: a plot that changes its height is drawn again.
+            Basic.ProgressBar { objectName: "megasweep_progress"; Layout.fillWidth: true; opacity: page.state.busy === true ? 1 : 0; indeterminate: page.state.busy === true }
         }
     }
 }
