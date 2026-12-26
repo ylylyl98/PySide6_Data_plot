@@ -263,7 +263,7 @@ class MegasweepPlotMixin:
         for place, (values, label) in zip(places, self._result['_curves']):
             side = fig.add_subplot(place, sharey=ax)
             side.plot(values, self._result['data']['axis_values'], '.-', color=CUT_COLOR, markersize=3, linewidth=1)
-            side.set_xlabel(label.replace(' (', '\n('), fontsize=9)
+            side.set_xlabel(label.replace('Tracked RC ', 'Tracked RC\n').replace(' (', '\n('), fontsize=9)
             side.tick_params(labelleft=False, labelsize=8)
             side.locator_params(axis='x', nbins=2)
             curves.append(side)
