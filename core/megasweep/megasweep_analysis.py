@@ -247,7 +247,10 @@ def _split_numeric_spectral_columns(columns, excluded=None):
 
 def _spectral_column_wavelengths(spectral_cols):
     """Wavelength (nm) named by each spectral header, e.g. '703.2' or 'nm_703.2'."""
-    return np.array([parse_spectral_column_name(column) for column in spectral_cols], dtype=float)
+    values = np.array([parse_spectral_column_name(column) for column in spectral_cols], dtype=float)
+    if values.size > 1 and values.min() in (0, 1) and (np.abs(np.diff(values)) == 1).all():
+        raise ValueError(f"This file has no wavelengths. Its columns are pixel numbers {values.min():.0f} to {values.max():.0f}.")
+    return values
 
 
 def spectral_axes_match(left, right, atol=1e-3):

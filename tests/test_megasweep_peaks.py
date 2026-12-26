@@ -40,7 +40,49 @@ def track_near(result, center):
     return int(np.argmin(off))
 
 
+def dense_scan(noise=.0006):
+    """Many points at each doping: a strong peak and a weak narrow one, on channels of 0.4 meV."""
+    energy = np.linspace(1.70, 1.95, 625)
+    x, y = (axis.ravel() for axis in np.meshgrid(np.linspace(-6, 6, 60), np.linspace(-6, 6, 50), indexing="ij"))
+    weak, strong = 1.85 + .0006 * (y - x), 1.775 + .0005 * (x + y)
+    resonance = lambda center, width, phase: (np.exp(1j * phase) * 1j / ((energy - center[:, None]) / width + 1j)).real
+    spectra = .012 * resonance(weak, .0016, np.pi / 2) + .25 * (1 + .03 * (x + y))[:, None] * resonance(strong, .004, .7)
+    return energy, spectra + np.random.default_rng(5).normal(0, noise, spectra.shape), x, y, weak, strong
+
+
 class PeakTests(unittest.TestCase):
+    def test_places_in_a_dense_scan_lie_between_the_channels(self):
+        energy, spectra, x, y, weak, strong = dense_scan()
+        found = peaks.track_peaks(energy, spectra, x, y, grouping=peaks.gate_grouping(x, y, (1, 1), (-1, 1)), background=np.full(energy.size, 1000.))
+        self.assertEqual(sorted(found.direct), [False, True])
+        for direct, center in ((True, strong), (False, weak)):
+            with self.subTest(direct=direct):
+                i = list(found.direct).index(direct)
+                there = np.isfinite(found.energies[i])
+                self.assertGreater(there.mean(), .5)
+                scatter = [np.std((places[i] - center)[there]) for places in (found.energies, found.channels[0])]
+                self.assertLess(scatter[0], .75 * scatter[1])
+                self.assertGreater(np.unique(found.energies[i, there]).size, 20 * np.unique(found.channels[0, i, there]).size)
+                # Nothing else depends on the finer place.
+                self.assertLessEqual(np.nanmax(abs(found.energies[i] - found.channels[0, i])), .5001 * (energy[1] - energy[0]))
+                from dataclasses import replace
+                whole = replace(found, energies=found.channels[0], high=found.channels[1], low=found.channels[2], channels=None)
+                self.assertEqual(peaks.recommend_range(found, i), peaks.recommend_range(whole, i))
+
+    def test_spectra_without_values_do_not_hide_a_peak(self):
+        energy, spectra, x, y, _, _ = dense_scan()
+        spectra[::40] = np.nan
+        found = peaks.track_peaks(energy, spectra, x, y, grouping=peaks.gate_grouping(x, y, (1, 1), (-1, 1)), background=np.full(energy.size, 1000.))
+        self.assertEqual(sorted(found.direct), [False, True])
+        self.assertTrue(np.isnan(found.energies[:, ::40]).all())
+
+    def test_one_peak_has_a_largest_span_and_step(self):
+        config, doping = peaks.PeakConfig(), np.arange(40)
+        self.assertTrue(peaks._bounded(1.8 + .0014 * doping, doping, config))
+        self.assertFalse(peaks._bounded(1.8 + .0016 * doping, doping, config), "Farther than one peak goes")
+        self.assertFalse(peaks._bounded(1.8 + .026 * (doping > 20), doping, config), "Farther than one peak jumps")
+        self.assertTrue(peaks._bounded(1.8 + .024 * (doping > 20), doping, config))
+
     def test_marks_follow_the_peak_of_the_shown_spectrum(self):
         moving = 1.845 + .0012 * (BG + TG)
         there = BG + TG > -6
@@ -241,6 +283,19 @@ class FollowedMapTests(unittest.TestCase):
         empty = self.map(view="rc_p2p", p2p_mode="peak", energy_min=1.90, energy_max=1.92)
         self.assertTrue(np.isnan(empty["data"]["z_flat"]).all())
         self.assertEqual(len(export_result(empty, self.folder / "out")), 3)
+        from core.megasweep.figure_text import empty_note
+        self.assertEqual(empty_note(empty), "No peak was found in this range")
+
+    def test_another_peak_never_stands_in_for_the_chosen_one(self):
+        from core.megasweep.figure_text import empty_note
+        # The strong peak is in this range, the chosen one is not.
+        for chosen in (self.mark, 1.90):
+            both = self.map(view="rc_both", p2p_mode="peak", rc_feature="track", track_energy=chosen, energy_min=1.77, energy_max=1.81)
+            for part in (both, both["second"]):
+                self.assertTrue(np.isnan(part["data"]["z_flat"]).all())
+                self.assertEqual(empty_note(part), "The chosen peak was not found in this range")
+        self.assertEqual(empty_note(self.map(view="rc_p2p", p2p_mode="peak", track_energy=self.mark)), "")
+        self.assertEqual(empty_note(self.map(view="rc_p2p")), "")
 
     def test_the_height_follows_the_scale_of_the_reference(self):
         one, two = (self.map(view="rc_p2p", p2p_mode="peak", track_energy=self.mark, background_scale=s)["data"]["z_flat"] for s in (1., 2.))

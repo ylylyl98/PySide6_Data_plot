@@ -27,6 +27,12 @@ def write_scan(folder, x_name="BG_set"):
     return folder / SCAN, folder / REFERENCE
 
 
+def labelled(ax, fig):
+    """The room that the name of a vertical axis leaves to the end of its axis and to the side of the picture."""
+    box = ax.yaxis.label.get_window_extent(fig.canvas.get_renderer())
+    return ax.bbox.height - box.height, min(box.x0, fig.bbox.width - box.x1)
+
+
 def saved_texts(result, folder, parameters):
     """The title and the other texts of a saved picture, with the room around the title in inches."""
     found = {}
@@ -38,6 +44,7 @@ def saved_texts(result, folder, parameters):
         box = title.get_window_extent(fig.canvas.get_renderer())
         width, height = fig.get_size_inches() * dpi
         found.update(title=title.get_text(), size=title.get_fontsize(), room=(box.x0, box.y0 - ax.bbox.y1, width - box.x1, height - box.y1),
+                     labels=[(a.yaxis.label.get_text(), a.yaxis.label.get_fontsize(), *labelled(a, fig)) for a in fig.axes],
                      plain=not any(t.get_parse_math() for t in (title, *(x for a in fig.axes for x in (a.title, a.xaxis.label, a.yaxis.label)))))
     with patch.object(workflow, "_save_result_png", side_effect=look):
         found["paths"] = workflow.export_result(result, folder, parameters=parameters)
@@ -83,6 +90,22 @@ class TitleTests(unittest.TestCase):
             # However long a name is, nothing is cut off.
             result["title"] = "YZ900" + "-long" * 60
             self.assertGreaterEqual(min(saved_texts(result, folder / "longest", parameters)["room"]), 0)
+
+    def test_long_names_of_a_color_scale_break(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            scan, reference = write_scan(folder)
+            data = workflow.load_dataset(scan, "Reflection")
+            parameters = dict(view="rc_p2p", energy_min=1.6, energy_max=1.68, background_role="n", auto_background_scale=False)
+            result = workflow.analyze(data, parameters, [reference])
+            for name, lines, factor in (("RC peak-to-peak", 1, 1), ("Tracked RC peak-to-peak (linear baseline)", 1, 1),
+                                        ("Tracked RC peak-to-peak (linear baseline)", 1, -1.2345e-3),
+                                        ("Tracked RC peak-to-peak with a longer name (linear baseline)", 2, 1), ("Long name of a quantity " * 6, 2, 1)):
+                with self.subTest(name=name, factor=factor):
+                    found = saved_texts(dict(result, signal_label=name.strip(), z=result["z"] * factor), folder / "out", parameters)["labels"][1]
+                    self.assertEqual((found[0].replace("\n", " "), len(found[0].splitlines())), (name.strip(), lines))
+                    self.assertGreaterEqual(min(found[2:]), 0, found)
+                    if len(name) < 60: self.assertGreaterEqual(found[1], 7)
 
     def test_a_dollar_in_a_column_is_no_formula(self):
         with TemporaryDirectory() as directory:

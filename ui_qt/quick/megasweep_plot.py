@@ -22,6 +22,8 @@ NO_VALUE = '#e5e7eb'
 
 def draw_map(ax, result, **colors):
     import numpy as np
+    from core.megasweep.figure_text import write_empty_note
+    write_empty_note(ax, result)
     from matplotlib import colormaps
     z = np.asarray(result['z'])
     if 'cmap' in colors:  # Points without a value are light grey, as in the saved picture.
@@ -225,6 +227,7 @@ class MegasweepPlotMixin:
     def _place_cut(self, event):
         figure = self._canvas.figure
         if figure._suptitle: self._fit_title(figure, self._title)
+        self._fit_labels(figure)
         if self._pair_axes:
             for ax, place in zip(self._pair_axes, _pair_places(figure)): ax.set_subplotspec(place)
             self._fit_pair_titles()
@@ -244,6 +247,11 @@ class MegasweepPlotMixin:
         from core.megasweep.figure_text import fit_title
         self._title = title
         if title: fit_title(fig._suptitle or fig.suptitle(''), title, .98 * fig.bbox.width, size=11, smallest=8, lines=3)
+
+    @staticmethod
+    def _fit_labels(figure):
+        from core.megasweep.figure_text import fit_axis_labels
+        fit_axis_labels(figure, smallest=8, lines=3)
 
     def _fit_pair_titles(self):
         """Each map has half of the page for its name and its color scale."""
@@ -310,6 +318,7 @@ class MegasweepPlotMixin:
             ax.xaxis.set_inverted(values['x_reverse'])
             ax.yaxis.set_inverted(values['y_reverse'])
             self._style_axes(fig)
+            self._fit_labels(fig)
             self._drawn = result, ax
             self._canvas.draw_idle()
             ax.callbacks.connect('xlim_changed', self._notify_map_axis_limits)
@@ -393,6 +402,7 @@ class MegasweepPlotMixin:
     def _mark_rc_measurement(self, ax, preview):
         import numpy as np
         from core.megasweep.megasweep_analysis import compute_rc_at_energy_map, compute_rc_peak_position
+        from core.megasweep.figure_text import empty_note
         from core.megasweep.peak_maps import follows_peak
         params = preview['parameters']
         view = params['view']
@@ -417,14 +427,15 @@ class MegasweepPlotMixin:
             ax.set_title('No valid RC in the selected window')
             return
         peak = self._followed(preview) if follows_peak(params) else None
+        missing = 'The peak was not found here' if peak is None or peak[4] else empty_note(dict(diagnostics=dict(tracked_points=0), parameters=params))
         if view != 'rc_peak' and params['p2p_mode'] == 'peak':
             if peak is not None and np.isfinite(peak[0]):
                 for place, marker, label in ((peak[3], 'v', 'Minimum'), (peak[2], '^', 'Maximum')):
                     ax.plot(place, np.interp(place, energy, rc) if energy[0] < energy[-1] else np.interp(place, energy[::-1], rc[::-1]),
                             marker, label=label)
-                ax.set_title(f'Peak-to-peak RC of the peak = {peak[1]:.5g}')
+                ax.set_title(f'Peak-to-peak RC of the peak = {peak[1]:.5g}' if np.isfinite(peak[1]) else 'The height of the peak is not known here')
                 ax.legend()
-            elif peak is not None: ax.set_title('The peak was not found here')
+            elif peak is not None: ax.set_title(missing)
         elif view != 'rc_peak':
             low = indices[np.argmin(rc[indices])]
             high = indices[np.argmax(rc[indices])]
@@ -437,7 +448,8 @@ class MegasweepPlotMixin:
                 order = slice(None, None, 1 if energy[0] < energy[-1] else -1)
                 ax.plot(peak[0], np.interp(peak[0], energy[order], rc[order]), 'o', label=f'Peak at {peak[0]:.5f} eV')
                 ax.legend()
-            elif peak is not None and view == 'rc_peak': ax.set_title('The peak was not found here')
+            elif peak is not None and missing not in ax.get_title():
+                ax.set_title(f'{ax.get_title()} · {missing}'.removeprefix(' · '))
         elif view != 'rc_p2p':
             position, value = compute_rc_peak_position(energy, rc, lo, hi, params['sg_window'],
                                                        params['sg_poly'], params['rc_feature'])

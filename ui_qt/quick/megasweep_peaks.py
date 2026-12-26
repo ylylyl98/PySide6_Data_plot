@@ -286,14 +286,17 @@ class MegasweepPeaksMixin:
         return work
 
     def _followed(self, preview):
-        """Energy, height, and high and low place of the followed peak in the shown spectrum. None while it is searched."""
+        """Energy, height, and high and low place of the followed peak in the shown spectrum. None while it is searched.
+
+        The last value says whether the peak is anywhere in the energy range.
+        """
         found = self._peaks
         if found is None or found['scan'] is None or found['data'] is not preview.get('dataset'): return None
         from core.megasweep.peak_maps import tracked_values
         scan, frame = found['scan'], preview['frame']
         energies, heights, peak = tracked_values(scan, preview['parameters'], preview.get('scale', 1.))
-        if peak is None: return (float('nan'),) * 4
-        return tuple(map(float, (energies[frame], heights[frame], scan.high[peak, frame], scan.low[peak, frame])))
+        if peak is None: return *(float('nan'),) * 4, False
+        return *map(float, (energies[frame], heights[frame], scan.high[peak, frame], scan.low[peak, frame])), True
 
     def _set_range(self, low, high):
         """Use this range for the maps. The spectra stay on the page while the maps are calculated behind them."""

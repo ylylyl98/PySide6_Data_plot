@@ -285,6 +285,24 @@ def main(temp):
     assert not page._marks and not page._canvas.figure.axes[1].texts and not page.snapshot["peakMarks"]
     page.setPeakMarks(True)
     assert page._marks
+    # A chosen peak that is not in the range is named as missing, on the spectra and on the map. No other one is shown.
+    weak, = weak_mark()
+    click(weak["energy"])
+    settle()
+    page.setParameter("view", "rc_both")
+    page.setParameter("p2p_mode", "peak")
+    page.setParameter("energy_min", 1.76)
+    page.setParameter("energy_max", 1.79)
+    settle()
+    note = "The chosen peak was not found in this range"
+    page.invoke("return-to-map")
+    settle()
+    assert page.snapshot["values"]["track_energy"] is not None and page.snapshot["status"] == note, page.snapshot["status"]
+    for ax in page._pair_axes:
+        assert [t.get_text().replace("\n", " ") for t in ax.texts] == [note]
+    page.invoke("reflection-preview")
+    settle()
+    assert note in page._canvas.figure.axes[1].get_title(), page._canvas.figure.axes[1].get_title()
     # Another scan or no usable spectra: nothing is left over.
     engine.deleteLater()
     bridge.close()

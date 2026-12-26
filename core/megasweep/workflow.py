@@ -60,8 +60,11 @@ def load_dataset(path, mode='PL', x_col=None, y_col=None, *, retain_tables=True)
     else:
         if x_col is None or y_col is None:
             import pandas as pd
-            columns=list(pd.read_csv(path,nrows=0).columns)
+            start=pd.read_csv(path,nrows=50); columns=list(start.columns)
             metadata,_=a._split_numeric_spectral_columns(columns)
+            # The acquisition also writes the columns of axes that it did not scan. They stay empty.
+            filled=[name for name in metadata if start[name].notna().any()]
+            if len(filled) >= 2: metadata=filled
             gx,gy=a.guess_sweep_axis_columns(metadata or columns[:2])
             x_col=x_col or gx; y_col=y_col or gy
         status=a.validate_axis_selection(x_col,y_col)
@@ -566,7 +569,7 @@ def _export_stem(directory, source_path, label):
 def _save_result_png(fig, ax, path, dpi):
     """Keep the data rectangle aligned when exported pictures have the same width."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from .figure_text import fit_title, plain_text
+    from .figure_text import fit_axis_labels, fit_title, keep_labels_inside, plain_text
 
     canvas_width, canvas_height = 4.5, 3.05
     left, bottom, plot_width, plot_height = 0.69, 0.49, 3.0, 2.25
@@ -593,9 +596,11 @@ def _save_result_png(fig, ax, path, dpi):
         colorbar.set_aspect('auto')
         colorbar.set_position(rectangle(left + plot_width + 0.05, 0.09))
     FigureCanvasAgg(fig)
+    fig.set_dpi(dpi)  # Glyphs are measured as they are saved.
+    fit_axis_labels(fig)
+    keep_labels_inside(fig)
     if title_text:
         # The title can be longer than the plot. It uses the whole width, and two lines if one is not enough.
-        fig.set_dpi(dpi)  # Glyphs are measured as they are saved.
         gap = 3 / 72
         title = fig.text(0.5, (bottom + plot_height + gap) / canvas_height, '', ha='center', va='bottom')
         fit_title(title, title_text, (canvas_width - 0.16) * dpi, (canvas_height - bottom - plot_height - gap - 1 / 72) * dpi)
@@ -638,6 +643,7 @@ def export_result(result,directory,*,parameters=None,unused=()):
     import pandas as pd
     from matplotlib.figure import Figure
     from core.typography import undisturbed_render
+    from .figure_text import write_empty_note
     p=_params(parameters if parameters is not None else result.get('parameters'))
     # Export can override display settings; record the transform actually used for this result.
     for key in ('transformed', 'tg_is_y', 'ratio', 'convention', 'auto_scale_windows', 'background_scale_windows'):
@@ -676,6 +682,7 @@ def export_result(result,directory,*,parameters=None,unused=()):
                 if 'samples' in raw: raw['samples'].to_csv(csv,index=False)
                 else: pd.DataFrame({raw.get('x_name',result['x_label']):raw['x_flat'],raw.get('y_name',result['y_label']):raw['y_flat'],result['signal_label']:raw['z_flat']}).to_csv(csv,index=False)
                 fig,ax=a.plot_map(result['x'],result['y'],result['z'],x_label=result['x_label'],y_label=result['y_label'],z_label=result['signal_label'],title=result['title'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None)
+                write_empty_note(ax,result)
             if fig is not None:
                 if xlim: ax.set_xlim(xlim)
                 if ylim: ax.set_ylim(ylim)

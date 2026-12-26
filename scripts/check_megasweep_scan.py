@@ -4,7 +4,9 @@
     python scripts/check_megasweep_scan.py SCAN.csv --mode PL --range 1.62 1.66 --output FOLDER
 
 Everything is written into a new folder inside FOLDER, also settings, caches and exports. The scan, its folder and
-the results that the application saved there are only read. The exit code is 1 if a step failed.
+the results that the application saved there are only read. The exit code is 0 if every step passed, 1 if one failed,
+and 3 if this file cannot be used in this way. The last line and report.json then say why, for example that the columns
+are pixel numbers without wavelengths, or that a reflection scan needs a background.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 import time
 import traceback
@@ -30,12 +33,16 @@ class Skipped(Exception):
     pass
 
 
+class NotUsable(Exception):
+    """The file lacks something. This is no fault of the application."""
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scan", type=Path, help="CSV of a Megasweep scan")
     parser.add_argument("--background", type=Path, action="append", default=[], help="reference spectrum, can be repeated")
     parser.add_argument("--role", choices=("n", "p", "bn", "custom"), default="custom", help="what the background is")
-    parser.add_argument("--mode", choices=("Reflection", "PL"), help="default: Reflection with a background, else PL")
+    parser.add_argument("--mode", choices=("Reflection", "PL"), help="default: PL if the file name has a laser power or --range is given, else Reflection")
     parser.add_argument("--output", type=Path, required=True, help="folder for the results of this check")
     parser.add_argument("--ratio", type=float, help="lever-arm ratio, if the scan has no record of it")
     parser.add_argument("--peak", type=float, action="append", default=[], help="click the mark nearest to this energy (eV), can be repeated")
@@ -47,10 +54,11 @@ def arguments():
     args = parser.parse_args()
     args.scan = args.scan.expanduser().resolve()
     args.background = [path.expanduser().resolve() for path in args.background]
-    args.mode = args.mode or ("Reflection" if args.background else "PL")
     for path in (args.scan, *args.background):
         if not path.is_file(): parser.error(f"No such file: {path}")
-    if args.mode == "Reflection" and not args.background: parser.error("Reflection needs --background")
+    if not args.mode:
+        power = re.search(r"\d(?:\.\d+)?\s*[nu\u00b5\u03bcm]W(?![A-Za-z])", args.scan.stem)
+        args.mode = "Reflection" if args.background else "PL" if args.range or power else "Reflection"
     return args
 
 
@@ -146,6 +154,8 @@ class Check:
             run()
         except Skipped as exc:
             status, error = "skipped", str(exc)
+        except NotUsable as exc:
+            status, error = "unusable", str(exc)
         except Exception as exc:
             status, error = "failed", str(exc) or type(exc).__name__
             if not isinstance(exc, StepFailed): error += "\n" + traceback.format_exc()
@@ -155,7 +165,7 @@ class Check:
         self.steps.append(dict(step=name, status=status, seconds=round(time.perf_counter() - start, 2), error=error,
                                pictures=self.pictures, messages=found, details=self.notes))
         self.report()
-        print(f"{status:8}{self.steps[-1]['seconds']:9.2f} s  {name}" + (f"  {error.splitlines()[0]}" if error else ""), flush=True)
+        print(f"{status:9}{self.steps[-1]['seconds']:9.2f} s  {name}" + (f"  {error.splitlines()[0]}" if error else ""), flush=True)
         return status == "ok"
 
     def report(self, **more):
@@ -163,7 +173,8 @@ class Check:
         steps, args = self.steps, self.args
         found = dict(scan=str(args.scan), backgrounds=[str(path) for path in args.background], mode=args.mode, python=platform.python_version(),
                      system=platform.platform(), seconds=round(sum(step["seconds"] for step in steps), 2),
-                     failed=[step["step"] for step in steps if step["status"] == "failed"], **more, steps=steps)
+                     failed=[step["step"] for step in steps if step["status"] == "failed"],
+                     not_usable=next((step["error"] for step in steps if step["status"] == "unusable"), ""), **more, steps=steps)
         (self.folder / "report.json").write_text(json.dumps(found, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
         return found
 
@@ -171,6 +182,22 @@ class Check:
         self.notes.update(values)
 
     # --- the page
+
+    def read(self):
+        """What the file holds, before the page opens it."""
+        import numpy as np
+        from core.megasweep import workflow
+        args = self.args
+        try: data = workflow.load_dataset(args.scan, args.mode)
+        except ValueError as exc: raise NotUsable(str(exc)) from exc
+        waves, x, y = (np.asarray(data[key], float) for key in ("wavelength", "x_data", "y_data"))
+        places = len({*zip(x.round(6), y.round(6))})
+        cells = np.unique(x.round(6)).size * np.unique(y.round(6)).size
+        self.note(points=len(x), channels=waves.size, axes=[data["x_name"], data["y_name"]], wavelength_nm=[float(waves.min()), float(waves.max())],
+                  wavelength_order="rising" if waves[0] < waves[-1] else "falling", x=[float(x.min()), float(x.max())], y=[float(y.min()), float(y.max())],
+                  places=places, places_of_a_full_grid=cells)
+        if args.mode == "Reflection" and not args.background:
+            raise NotUsable("This reflection scan has no background. Give its reference with --background. --mode PL shows the measured intensity.")
 
     def open(self):
         page, args = self.page, self.args
@@ -402,6 +429,7 @@ class Check:
 
     def run(self):
         reflection = self.args.mode == "Reflection"
+        if not self.step("Read the file", self.read): return
         if not self.step("Open the scan" + (" and its background" if reflection else ""), self.open): return
         self.step("Mark the peaks", self.marks)
         if reflection:
@@ -436,12 +464,14 @@ def main():
         check.run()
     finally:
         changed = sorted(path for path, state in listing(results).items() if before.get(path) != state)
-        failed = check.report(changed_in_the_usual_results=changed)["failed"]
+        found = check.report(changed_in_the_usual_results=changed)
+        failed, unusable = found["failed"], found["not_usable"]
         check.close()
     print(f"\n{len(failed)} of {len(check.steps)} steps failed. {folder}")
     if changed: print(f"Files of this scan in the usual results folder changed meanwhile: {len(changed)}. This check does not write there.")
+    if unusable: print(f"Not usable: {unusable}")
     sys.stdout.flush()
-    return 1 if failed else 0
+    return 1 if failed else 3 if unusable else 0
 
 
 if __name__ == "__main__":

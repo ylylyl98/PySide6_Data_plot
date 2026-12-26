@@ -1150,7 +1150,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 self._reopen_reference = False
                 self.invoke('reflection-preview')
             else:
-                self._message('Megasweep analysis complete.')
+                self._message(self._finished_note())
                 if not self._reflection_visible: self._render()
         else:
             self._result_sequence = sequence
@@ -1235,6 +1235,11 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         self._render_reflection_preview()
         self.snapshotChanged.emit()
 
+    def _finished_note(self):
+        """A map without the peak that it follows says so."""
+        from core.megasweep.figure_text import empty_note
+        return next(filter(None, map(empty_note, maps_of(self._result))), 'Megasweep analysis complete.')
+
     @Slot(str)
     def invoke(self, action):
         if self._closed: return
@@ -1254,7 +1259,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 self.setParameter('view', values['last_map_view'] if self._mode == 'Reflection' else self._state.get('map_view', 'intensity'))
                 return
             if self._current():
-                self._render(); self.snapshotChanged.emit()
+                self._render(); self._message(self._finished_note()); self.snapshotChanged.emit()
             else:
                 if self._canvas:
                     self._clear_figure(); self._canvas.draw_idle()

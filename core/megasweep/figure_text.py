@@ -44,3 +44,44 @@ def fit_title(text, title, width, height=float('inf'), size=9, smallest=7, lines
             points -= .5
     # Nothing is cut off, however long a name is.
     while points > 1 and not fits(value, points): points *= .95
+
+
+def fit_axis_labels(figure, size=None, smallest=7, lines=2):
+    """Break the name of a vertical axis or color scale that is longer than its axis. It can be called again after a resize."""
+    for ax in figure.axes:
+        label = ax.yaxis.label
+        whole, broken, usual = getattr(label, '_before_fit', (None, None, None))
+        if label.get_text() != broken:
+            whole, usual = label.get_text(), size or label.get_fontsize()
+        if not whole: continue
+        fit_title(label, whole, float('inf'), ax.bbox.height, size=usual, smallest=smallest, lines=lines)
+        label._before_fit = whole, label.get_text(), usual
+
+
+def keep_labels_inside(figure):
+    """Move vertical names that leave the picture beside long tick labels. If this is not enough, shrink first the numbers, then both."""
+    renderer = figure.canvas.get_renderer()
+    for ax in figure.axes:
+        axis = ax.yaxis
+        points = [tick.label1.get_fontsize() for tick in axis.get_major_ticks()[:1]] or [0]
+        for _ in range(30):
+            box = axis.get_tightbbox(renderer) if axis.label.get_text() else None
+            if box is None or box.x0 >= 1 and box.x1 <= figure.bbox.width - 1: break
+            if axis.labelpad > 1:
+                axis.labelpad = 1
+                continue
+            points[0] *= .95
+            axis.set_tick_params(labelsize=points[0])
+            if points[0] < 6: axis.label.set_fontsize(.95 * axis.label.get_fontsize())
+
+
+def empty_note(result):
+    """What to say about a map that follows a peak which is nowhere in the energy range, or nothing."""
+    if result.get('diagnostics', {}).get('tracked_points') != 0: return ''
+    chosen = result.get('parameters', {}).get('track_energy') is not None
+    return 'The chosen peak was not found in this range' if chosen else 'No peak was found in this range'
+
+
+def write_empty_note(ax, result):
+    if note := empty_note(result):
+        ax.text(.5, .5, in_lines(note, 2), transform=ax.transAxes, ha='center', va='center', color='#172b4d')
