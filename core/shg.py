@@ -124,6 +124,10 @@ class ShgSidebandUsage:
     def describe(self) -> str:
         left, right = self.left, self.right
         note = " (limited to the recorded range)" if self.clipped else ""
+        if not (left.points and right.points):
+            used, name = (left, "left") if left.points else (right, "right")
+            return (f"Only the {name} background sideband is used, as a constant: "
+                    f"{used.range_nm[0]:g}–{used.range_nm[1]:g} nm ({used.points} points).")
         return (
             f"Measured background sideband candidates{note}: "
             f"left {left.range_nm[0]:g}–{left.range_nm[1]:g} nm ({left.points} points), "
@@ -416,12 +420,14 @@ def resolve_shg_center(
     ), tuple(sources)
 
 
-def _has_sideband_points(keep: np.ndarray, left: np.ndarray) -> bool:
+def _has_sideband_points(keep: np.ndarray, left: np.ndarray | None) -> bool:
+    if left is None:  # Only one side is used.
+        return np.count_nonzero(keep) >= 4
     return np.count_nonzero(keep) >= 4 and bool(np.any(keep & left) and np.any(keep & ~left))
 
 
 def _robust_fit(
-    design: np.ndarray, values: np.ndarray, sigma_clip: float, left: np.ndarray
+    design: np.ndarray, values: np.ndarray, sigma_clip: float, left: np.ndarray | None
 ) -> tuple[np.ndarray, np.ndarray]:
     finite = np.all(np.isfinite(design), axis=1) & np.isfinite(values)
     if not _has_sideband_points(finite, left):
@@ -495,6 +501,49 @@ def _narrow_candidate_runs(candidates: np.ndarray, max_width: int) -> np.ndarray
     return accepted
 
 
+def _protect_peak(raw, cleaned, mask, wavelength, settings) -> None:
+    """Judge candidates inside the integration window against the shape of the peak.
+
+    A narrow peak that changes with the angle looks like a spike to its neighbours.
+    Only what exceeds the common line shape, scaled to this spectrum, is one. It is
+    replaced by that shape: a straight line would cut the top off the peak.
+    """
+    inside = (wavelength >= settings.gate_min_nm) & (wavelength <= settings.gate_max_nm)
+    region = (wavelength >= settings.left_min_nm) & (wavelength <= settings.right_max_nm)
+    rows = np.flatnonzero(np.any(mask & inside, axis=1))
+    if not rows.size or np.count_nonzero(inside) < 5 or raw.shape[0] < 5:
+        return
+    x = wavelength[region] - settings.peak_center_nm
+    signal = np.nanmedian(np.where(inside, raw, np.nan)[:, inside], axis=1) - np.nanmedian(raw[:, region], axis=1)
+    bright = np.argsort(np.nan_to_num(signal, nan=-np.inf))[-max(5, raw.shape[0] // 4):]
+    levels = raw[bright][:, region]
+    shape = np.nanmedian(levels - np.nanmedian(levels, axis=1, keepdims=True), axis=0)
+    design = np.column_stack((np.ones(x.size), x, shape))
+    for row in rows:
+        values = raw[row, region]
+        finite = np.isfinite(values) & np.isfinite(shape)
+        keep = finite & ~mask[row, region]
+        # Without its candidates a spectrum may keep only the flanks of its peak. They fix the height.
+        if np.count_nonzero(keep & inside[region]) < 3:
+            keep = finite
+        for _ in range(8):
+            coefficients, *_ = np.linalg.lstsq(design[keep], values[keep], rcond=None)
+            residual = values - design @ coefficients
+            noise = max(1.4826 * float(np.median(np.abs(residual[keep]))), 1e-12)
+            again = finite & (np.abs(residual) <= settings.cosmic_threshold_mad * noise)
+            if np.count_nonzero(again) < 5 or np.array_equal(again, keep):
+                break
+            keep = again
+        model = design @ coefficients
+        flagged = np.zeros_like(mask[row])
+        flagged[region] = finite & (residual > settings.cosmic_threshold_mad * noise)
+        mask[row, inside] &= flagged[inside]
+        filled = np.zeros(raw.shape[1])
+        filled[region] = model
+        hit = mask[row] & inside
+        cleaned[row, hit] = filled[hit]
+
+
 def _remove_cosmic_ray_spikes(
     spectra: np.ndarray,
     wavelength: np.ndarray,
@@ -534,8 +583,10 @@ def _remove_cosmic_ray_spikes(
         candidates &= np.isfinite(angle_excess) & (angle_excess > confirmation_limit)
 
     mask = _narrow_candidate_runs(candidates, settings.cosmic_max_width_points)
+    if settings.protect_peak:
+        _protect_peak(raw, cleaned, mask, wavelength, settings)
     for row_index in range(raw.shape[0]):
-        flagged = mask[row_index]
+        flagged = mask[row_index] & (cleaned[row_index] == raw[row_index])
         if not np.any(flagged):
             continue
         clean = ~flagged & np.isfinite(raw[row_index]) & np.isfinite(wavelength)
@@ -589,12 +640,18 @@ def _validate_settings(settings: ShgSettings, wavelength: np.ndarray) -> None:
         raise ValueError(
             "SHG regions must be ordered: left sideband <= peak gate <= right sideband, without overlap."
         )
+    if settings.background_sides not in {"both", "left", "right"}:
+        raise ValueError(f"Unknown SHG background sides: {settings.background_sides}")
     if settings.cosmic_threshold_mad <= 0:
         raise ValueError("SHG cosmic-ray threshold must be positive.")
     if settings.cosmic_window_points < 3 or settings.cosmic_window_points % 2 == 0:
         raise ValueError("SHG cosmic-ray detection window must be an odd number of at least 3 points.")
     if not (1 <= settings.cosmic_max_width_points < settings.cosmic_window_points):
         raise ValueError("SHG maximum cosmic-ray width must be at least 1 and smaller than the detection window.")
+
+
+def _coverage(wave: np.ndarray, low: float, high: float) -> ShgSidebandCoverage:
+    return ShgSidebandCoverage((float(wave[0]), float(wave[-1])) if wave.size else (low, high), int(wave.size))
 
 
 def process_shg_sweep(
@@ -669,11 +726,19 @@ def process_shg_sweep(
     usable = (wavelength >= usable_min) & (wavelength <= usable_max) & ~gate_mask
     left = usable & (wavelength >= settings.left_min_nm) & (wavelength <= settings.left_max_nm)
     right = usable & (wavelength >= settings.right_min_nm) & (wavelength <= settings.right_max_nm)
+    one_sided = settings.background_sides != "both"
+    if one_sided:
+        unused = right if settings.background_sides == "left" else left
+        unused[:] = False
     sideband = left | right
     sideband_usage = None
     if settings.background_method != "none":
         left_wave, right_wave = wavelength[left], wavelength[right]
-        if not _has_sideband_points(sideband, left):
+        if one_sided:
+            if np.count_nonzero(sideband) < 4:
+                raise ValueError(f"The {settings.background_sides} background segment holds only {np.count_nonzero(sideband)} "
+                                 "wavelength points. At least four are needed.")
+        elif not _has_sideband_points(sideband, left):
             range_label = "measurement/background overlap" if background_reference is not None else "measured wavelength range"
             raise ValueError(
                 f"SHG background fit needs at least four wavelength points across both sidebands, "
@@ -684,8 +749,8 @@ def process_shg_sweep(
                 "Adjust the sideband gap or width, or use a measurement with a wider wavelength range."
             )
         sideband_usage = ShgSidebandUsage(
-            left=ShgSidebandCoverage((float(left_wave[0]), float(left_wave[-1])), int(left_wave.size)),
-            right=ShgSidebandCoverage((float(right_wave[0]), float(right_wave[-1])), int(right_wave.size)),
+            left=_coverage(left_wave, settings.left_min_nm, settings.left_max_nm),
+            right=_coverage(right_wave, settings.right_min_nm, settings.right_max_nm),
             clipped=settings.left_min_nm < usable_min or settings.right_max_nm > usable_max,
         )
 
@@ -705,8 +770,9 @@ def process_shg_sweep(
     x_centered = wavelength - settings.peak_center_nm
     design = None
     if settings.background_method != "none":
-        columns = [np.ones(wavelength.size), x_centered]
-        if settings.background_method == "local_quadratic":
+        # One side alone cannot tell a slope across the peak.
+        columns = [np.ones(wavelength.size)] if one_sided else [np.ones(wavelength.size), x_centered]
+        if settings.background_method == "local_quadratic" and not one_sided:
             columns.append(x_centered**2)
         if background_reference is not None:
             columns.insert(0, background_reference)
@@ -735,7 +801,7 @@ def process_shg_sweep(
             else:
                 try:
                     coefficients, keep_local = _robust_fit(
-                        design[sideband], row[sideband], settings.sigma_clip, left[sideband]
+                        design[sideband], row[sideband], settings.sigma_clip, None if one_sided else left[sideband]
                     )
                 except ValueError:
                     flags.append("INSUFFICIENT_SIDEBAND_POINTS")
@@ -746,7 +812,7 @@ def process_shg_sweep(
             baseline[row_index] = row_baseline
             corrected[row_index] = row - row_baseline
             residual = corrected[row_index, keep]
-            if _has_sideband_points(keep, left):
+            if _has_sideband_points(keep, None if one_sided else left):
                 rms[row_index] = float(np.sqrt(np.nanmean(residual**2)))
             local_coefficients = np.polyfit(
                 x_centered[gate_mask], row_baseline[gate_mask], deg=1

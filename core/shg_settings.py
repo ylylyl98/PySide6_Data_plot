@@ -28,6 +28,8 @@ class ShgSettings:
     angle_wrap_deg: float | None = None
     include_failed_rows: bool = False
     automatic_center: bool = False
+    protect_peak: bool = False  # never take a narrow peak for a spike. Settings saved before did not.
+    background_sides: str = "both"  # "left" or "right": a constant from this side only
 
     def integration_controls(self) -> tuple[float, float, float, float]:
         """Return the center, half-range, gap and width for symmetric-window controls."""

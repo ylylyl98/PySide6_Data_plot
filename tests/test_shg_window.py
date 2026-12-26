@@ -1,0 +1,94 @@
+"""Automatic window, multiplier and spike removal of SHG sweeps on invented spectra."""
+import unittest
+from dataclasses import replace
+
+import numpy as np
+
+from core.shg import ShgSweepData, process_shg_sweep
+from core.shg_angle import plate_in_name, turn
+from core.shg_auto import analyze, standard_settings
+from core.shg_window import shared_window
+
+WAVES, ANGLES = np.linspace(309., 589., 1024), np.arange(0., 360., 2.)
+
+
+def line(center, height, sigma):
+    return lambda w: height * np.exp(-((w - center) / sigma) ** 2 / 2)
+
+
+def sweep(*, peak=450.9, height=300., sigma=1., noise=4., spikes=40, extra=None, waves=WAVES, factor=2, center=20.):
+    rng = np.random.default_rng(0)
+    signal = height * (.03 + .97 * np.cos(np.deg2rad(2 * factor * (ANGLES - center))) ** 2)
+    spectra = 600 + signal[:, None] * line(peak, 1., sigma)(waves) + rng.normal(0, noise, (ANGLES.size, waves.size))
+    if extra is not None:
+        spectra += extra(waves)
+    for _ in range(spikes):
+        spectra[rng.integers(ANGLES.size), rng.integers(waves.size)] += rng.uniform(300, 9000)
+    n = ANGLES.size
+    return ShgSweepData("invented.csv", waves, spectra, ("rot2",) * n, ANGLES, ANGLES, np.zeros(n), np.ones(n, bool),
+                        np.ones(n, bool), np.arange(n) + 2, {})
+
+
+class WindowTest(unittest.TestCase):
+    def test_finds_the_peak_and_its_background(self):
+        for name, options, sides in (
+                ("plain", {}, "both"), ("weak", dict(height=20.), "both"), ("wide", dict(sigma=2.), "both"),
+                ("strong neighbour", dict(height=60., extra=line(461., 400., 1.)), "both"),
+                ("laser light", dict(extra=line(441., 5000., .4)), "both"),
+                ("luminescence", dict(extra=line(520., 3000., 40.)), "both"),
+                ("short spectrum", dict(waves=np.linspace(448., 480., 120)), "right")):
+            with self.subTest(name):
+                window = analyze(sweep(**options), 450.).window
+                self.assertTrue(window.found, window.message)
+                self.assertAlmostEqual(window.peak_nm, 450.9, delta=.15)
+                self.assertGreaterEqual(window.gate[1] - window.gate[0], 4.)
+                self.assertEqual(window.sides, sides)
+
+    def test_background_keeps_clear_of_another_signal(self):
+        window = analyze(sweep(extra=line(457.5, 60., .6)), 450.).window
+        self.assertGreater(window.right[0], 458.)
+
+    def test_no_certain_peak_keeps_the_usual_window_and_gives_no_angle(self):
+        for name, options in (("none", dict(height=0.)), ("edge", dict(peak=456.3)), ("broad", dict(sigma=8.)),
+                              ("hot pixel", dict(height=0., extra=lambda w: np.where(np.arange(w.size) == 517, 400., 0.)))):
+            with self.subTest(name):
+                found = analyze(sweep(**options), 450.)
+                self.assertEqual((found.window.found, found.window.gate, found.fit), (False, (448., 452.), None))
+                self.assertIn("the default window is used", found.problem)
+
+    def test_one_window_for_reference_and_sample(self):
+        first, second = (analyze(sweep(peak=p), 450.).window for p in (450., 451.5))
+        both = shared_window((first, second), standard_settings(450.))
+        self.assertEqual(both.gate, (first.gate[0], second.gate[1]))
+
+
+class MultiplierTest(unittest.TestCase):
+    def test_lobes_decide_and_the_name_only_confirms(self):
+        for factor in (1, 2):
+            found = analyze(sweep(factor=factor), 450.)
+            self.assertEqual((found.multiplier.value, found.lobes), (factor, 4 * factor))
+            self.assertAlmostEqual(found.fit.x_center_deg, 20. * factor, delta=.2)
+        found = analyze(sweep(factor=1), 450., "a_hwpIN_b.csv")
+        self.assertIsNone(found.multiplier.value)
+        self.assertIsNone(found.fit)
+
+    def test_names_and_turns(self):
+        self.assertEqual([plate_in_name(x) for x in ("a_hwpIN_532nm", "a_hwpOUT", "hwpIN_hwpOUT", "a_hwpinner")], [2, 1, None, None])
+        self.assertTrue(turn(np.arange(360.)).full)
+        self.assertTrue(turn(np.arange(0., 361., 5.)).full)
+        self.assertFalse(turn(np.arange(0., 181.)).full)
+
+
+class SpikeTest(unittest.TestCase):
+    def test_a_narrow_peak_keeps_its_height_at_every_angle(self):
+        clean, dirty = sweep(sigma=.25, spikes=0, noise=1.), sweep(sigma=.25, spikes=0, noise=1.)
+        dirty.spectra[45, np.argmin(np.abs(WAVES - 451.6))] += 4000.
+        settings = standard_settings(450.9)
+        expected = process_shg_sweep(clean, replace(settings, remove_cosmic_rays=False)).integrated_area
+        for data in (clean, dirty):
+            np.testing.assert_allclose(process_shg_sweep(data, settings).integrated_area, expected, atol=6.)
+        self.assertEqual(int(process_shg_sweep(dirty, settings).cosmic_pixels_removed[45]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
