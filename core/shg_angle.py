@@ -14,6 +14,7 @@ import re
 import numpy as np
 
 GOOD_R2, MARGIN_R2 = .7, .4   # of the better multiplier, and how much worse the other one must be
+FULL_GAP_DEG = 5.   # a sweep with fine steps is still a full turn if a few of them are missing
 _PLATE = re.compile(r"(?<![a-z0-9])hwp[ _-]*(in|out)(?![a-z])", re.I)
 
 
@@ -25,14 +26,20 @@ def plate_in_name(name) -> int | None:
 
 @dataclass(frozen=True)
 class Turn:
-    full: bool
+    full: bool    # no gap of more than a few degrees
     step: float   # typical distance between neighbouring angles
     gap: float    # the largest one, also from the last angle to the first
     span: float
+    missing: int = 0   # angles left out between equal steps
+
+    @property
+    def covered(self):
+        """Degrees of one turn without its largest gap."""
+        return min(self.span, 360. - self.gap + self.step, 360.) if self.gap > self.step else min(self.span, 360.)
 
 
 def turn(angles) -> Turn:
-    """How much of a full turn was measured. 0–359° in steps of 1° is a full turn."""
+    """How much of a full turn was measured. 0–359° in steps of 1° is a full turn, also if a few angles are missing."""
     values = np.asarray(angles, float)
     values = values[np.isfinite(values)]
     if values.size < 3:
@@ -43,7 +50,8 @@ def turn(angles) -> Turn:
     # A repeated angle, such as 0° and 360°, is no step.
     gaps = np.append(steps, folded[0] + 360. - folded[-1])
     gap = float(gaps.max())
-    return Turn(bool(typical and gap <= 1.5 * typical), typical, gap, span)
+    missing = int(sum(max(0, round(x / typical) - 1) for x in gaps[gaps > 1.5 * typical])) if typical else 0
+    return Turn(bool(typical and gap <= max(1.5 * typical, FULL_GAP_DEG)), typical, gap, span, missing)
 
 
 @dataclass(frozen=True)

@@ -78,8 +78,9 @@ def describe_source(path, angles, *, records=None) -> SourceNote:
     image = []
     if state is not None and state.missing:
         notes.append(f"{state.missing} of {state.missing + kind.motion.rows} planned points are missing.")
+    if state is not None and state.ready and state.note:
         image.append(state.note)
-    elif state is not None and not state.ready and not state.full:
+    elif state is not None and not state.ready and not state.full and not state.missing:
         notes.append(state.text)
     if not shape.full and np.isfinite(shape.span):
         notes.append(_span(shape))

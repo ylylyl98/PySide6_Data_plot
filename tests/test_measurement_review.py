@@ -56,9 +56,9 @@ class MotionTest(ReviewTest):
         self.assertIn("1 point missing", text)
 
     def test_unfinished_sweeps(self):
-        half = np.arange(0., 180., 5.)
+        few = np.arange(0., 60., 5.)
         for name, options, expected in (
-                ("stopped", dict(angles=half, planned=72, status="stopped", acquired="partial"), "Not a full turn"),
+                ("stopped", dict(angles=few, planned=72, status="stopped", acquired="partial"), "Too short for an angular fit: ended after 55°"),
                 ("running", dict(status="running", acquired="running", hours_ago=.01), "Still being measured"),
                 ("cut", dict(cut=20), "not written to the end"),
                 ("never", dict(status="failed", acquired="not_started"), "not started")):
@@ -66,6 +66,28 @@ class MotionTest(ReviewTest):
                 found, text = self.review(motion_run(self.root, f"YZ900_900nm_450nmc_{name}", **options))
                 self.assertFalse(found.save)
                 self.assertIn(expected, text)
+
+    def test_an_ended_sweep_counts_by_the_turn_it_covers(self):
+        turn = np.arange(0., 360., 2.)
+        for name, options, expected in (
+                ("cancelled", dict(angles=turn[:160], planned=180, status="cancelled", acquired="partial"),
+                 "The image would say: 318° of a full turn, 20 points missing"),
+                ("gap", dict(angles=np.delete(turn, 90), planned=180, status="failed", acquired="partial"), "say: 1 point missing"),
+                ("no plan", dict(angles=np.delete(turn, 90), record=False, manifest=False), "say: 1 point missing"),
+                ("quiet", dict(angles=turn[:160], record=False, manifest=False), "say: 318° of a full turn"),
+                ("no final record", dict(status="running", acquired="running"), "unchanged for ten minutes")):
+            with self.subTest(name):
+                found, text = self.review(motion_run(self.root, f"YZ900_900nm_450nmc_{name}", **options))
+                self.assertTrue(found.save, text)
+                self.assertIn(expected, text)
+                self.assertRegex(text, r"Angle: xc \d")
+
+    def test_a_file_written_after_the_end_of_its_record_is_not_ended(self):
+        path = motion_run(self.root, "YZ900_900nm_450nmc_again")
+        os.utime(path)
+        found, text = self.review(path)
+        self.assertFalse(found.save)
+        self.assertIn("Still being measured", text)
 
     def test_a_short_turn_names_its_angle(self):
         found, text = self.review(motion_run(self.root, "YZ900_900nm_450nmc_short", angles=np.arange(0., 17.)))
