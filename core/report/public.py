@@ -97,6 +97,7 @@ def _projection(report, published=(), withheld=()) -> dict:
         for p in data["points"]
     ]
     result["zh"] = {k: v for k, v in data.get("zh", {}).items() if _text(k) and _text(v)}
+    newest_batches = gate_maps.newest_batches(model["figures"])
     for row, item in zip(model["figures"], data["figures"], strict=True):
         figure = {k: _text(item.get(k)) for k in (
             "id", "product", "workflow", "point", "position", "temperature", "field", "angle",
@@ -119,7 +120,9 @@ def _projection(report, published=(), withheld=()) -> dict:
             figure["drr_background"] = item["drr_background"]
         # Present only in automatic reports. An unknown value has no key.
         figure.update({k: v for k, v in (row.get("acquisition") or {}).items() if k in acquisition.published()})
-        figure.update({k: v for k, v in (row.get("gate_map") or {}).items() if k in gate_maps.FIELDS})
+        figure.update({k: v for k, v in (row.get("gate_map") or {}).items() if k in gate_maps.FIELDS + gate_maps.NEW_FIELDS})
+        if key := gate_maps.batch_key(row.get("gate_map") or {}):
+            figure["slice_batch_latest"] = newest_batches[key] == (row["gate_map"].get("slice_batch_utc", ""), row["id"])
         if "gate" in item:
             figure["gate"] = item["gate"]
         if backgrounds.enabled(report):

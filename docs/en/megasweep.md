@@ -57,7 +57,7 @@ the available columns are ambiguous.
   with available scan-direction and pass filters.
 - **Spectral slices:** choose the axis to hold fixed and a measured value,
   in numbers or on the map; step through the values and optionally calculate the
-  second derivative on the measured energy grid. Batch export supports one or
+  second derivative on the measured energy grid. One export writes
   every cut along both axes.
 
 Reflection peak-to-peak and peak-position maps start with **Auto Energy Window**

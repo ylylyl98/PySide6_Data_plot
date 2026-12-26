@@ -7,9 +7,10 @@ their own, ``data_file``. A binding is only added where none is known and never 
 from __future__ import annotations
 
 from core.provenance import sha256_file
+from . import gate_maps
 
 FORMATS = ("csv", "xlsx")
-CONTENTS = ("megasweep_map", "megasweep_slice", "megasweep_curve", "shg_workbook")
+CONTENTS = ("megasweep_map", "megasweep_slice", "megasweep_slices", "megasweep_curve", "shg_workbook")
 
 
 def pl_dat_agrees(payload, dat, digest):
@@ -21,7 +22,9 @@ def pl_dat_agrees(payload, dat, digest):
 
 def describe(root, png, metadata, workflow, payload):
     """The data file of one Megasweep or SHG image, or nothing if it cannot be told."""
-    if workflow == "megasweep":
+    if workflow == "megasweep" and payload.get("format") == gate_maps.SERIES:
+        path, content = metadata.with_name("index.csv"), "megasweep_slices"
+    elif workflow == "megasweep":
         path, content = png.with_suffix(".csv"), f"megasweep_{payload.get('kind')}"
     elif workflow == "shg" and "shg.xlsx" in (payload.get("outputs") or ()):
         path, content = metadata.with_name("shg.xlsx"), "shg_workbook"

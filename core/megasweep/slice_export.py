@@ -75,7 +75,8 @@ def _write_json(path, value):
     _write(path, json.dumps(value, default=w._json_default, indent=2, ensure_ascii=False).encode('utf-8'))
 
 
-def _settings(folder):
+def series_settings(folder):
+    """The settings of an exported series, or None for any other folder."""
     try:
         found = json.loads((folder / SETTINGS).read_text(encoding='utf-8'))
         return found if isinstance(found, dict) and found.get('format') == FORMAT else None
@@ -90,7 +91,7 @@ def _folder(parent, name, recipe):
     for entry in sorted(parent.iterdir()) if parent.is_dir() else ():
         match = pattern.fullmatch(entry.name)
         if not match: continue
-        if entry.is_dir() and (settings := _settings(entry)) and settings.get('recipe') == known: return entry
+        if entry.is_dir() and (settings := series_settings(entry)) and settings.get('recipe') == known: return entry
         numbers.append(int(match[1] or 1))
     number = max(numbers, default=0) + 1
     return parent / (name if number == 1 else f'{name}_{number:03d}')
@@ -105,7 +106,8 @@ def folder_name(dataset, axis, p, same_scale=True):
 
 
 def export_slices(dataset, parameters, background_paths, directory, *, same_scale=True, cancelled=None, progress=None):
-    """Export every cut along both axes. Returns the tables of contents, settings and movies, and what failed."""
+    """Export every cut along both axes. Returns the tables of contents, settings,
+    movies and one picture of each, and what failed."""
     from io import BytesIO
     from core.typography import undisturbed_render
     paths, notices = [], []
@@ -167,7 +169,7 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                         lever_arm_ratio=description['ratio'], lever_arm_convention=q['convention'] if gates else None,
                         same_scale=same_scale, view={key: view[key] for key in ('xlim', 'ylim', 'clim', 'color_mode')},
                         index=INDEX, movie=None, count=len(values), parameters=q, recipe=recipe)
-        before = _settings(folder) or {}
+        before = series_settings(folder) or {}
         settings['created_utc'] = before.get('created_utc', settings['created_utc'])
         if before.get('status') != 'complete': _write_json(folder / SETTINGS, settings)
         rows = []
@@ -208,15 +210,17 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
             check(folder)
         except Exception as exc:
             notices.append(f"The {axis['name']} movie could not be made: {str(exc) or type(exc).__name__}")
+        settings['movie_sha256'] = sha256_file(movie) if settings['movie'] else None
+        settings['cover'] = rows[len(rows) // 2]['png']  # The picture that stands for the series in a report.
         settings['status'] = 'complete'
         if before != json.loads(json.dumps(settings, default=w._json_default)): _write_json(folder / SETTINGS, settings)
-        paths += [folder / INDEX, folder / SETTINGS, *([movie] if settings['movie'] else [])]
+        paths += [folder / INDEX, folder / SETTINGS, *([movie] if settings['movie'] else []), folder / settings['cover']]
     return [str(path) for path in paths], notices
 
 
 def slice_records(folder):
     """The pictures of a series, by name, with their tables."""
-    if _settings(Path(folder)) is None: return {}
+    if series_settings(Path(folder)) is None: return {}
     try:
         with (Path(folder) / INDEX).open(encoding='utf-8', newline='') as stream:
             return {row['png']: row['csv'] for row in csv.DictReader(stream)}
@@ -227,7 +231,7 @@ def slice_records(folder):
 def slice_record(png):
     """The recipe of one picture of a series, as a single save would have written it beside the picture, or None."""
     png = Path(png)
-    settings = _settings(png.parent)
+    settings = series_settings(png.parent)
     if settings is None: return None
     try:
         with (png.parent / INDEX).open(encoding='utf-8', newline='') as stream:

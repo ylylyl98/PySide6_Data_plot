@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .render import render_html
 from . import unified
-from . import acquisition, data_files, fixed_gate
+from . import acquisition, data_files, fixed_gate, gate_maps
 from .acquisition import label
 
 
@@ -394,6 +394,7 @@ class Report:
         from .averages import merge_averages
         from . import backgrounds
         figures = {f["id"]: f for f in self.data["figures"]}
+        imported = {key: f["png_sha256"] for key, f in figures.items()}
         expected = self.data.get("sample_id", self.device).casefold()
         eligible = [dict(f) for f in entries if not f.get("mixed_device")
                     and (not f["device"] or f["device"].casefold() == expected)]
@@ -490,6 +491,11 @@ class Report:
                         # A fixed gate stays known after its original CSV was moved away.
                         known = {k: v for k, v in (row.get(name) or {}).items() if k in fixed_gate.FIELDS} \
                             if name == "acquisition" and not any(k in entry[name] for k in fixed_gate.FIELDS) else {}
+                        if name == "gate_map" and imported.get(entry["id"]) == entry["png_sha256"]:
+                            # A figure from before states no more than it did then.
+                            if "slice_quantity" in entry[name] or set(row.get(name) or {}) & set(gate_maps.NEW_FIELDS):
+                                continue
+                            entry[name] = {k: v for k, v in entry[name].items() if k in gate_maps.FIELDS}
                         row[name] = {**known, **entry[name]} if known else entry[name]
             if results := entry.get("shg"):
                 # An analysis belongs to its own version. A later one can find another angle.

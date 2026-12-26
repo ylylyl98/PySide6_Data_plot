@@ -97,7 +97,8 @@ class GateMapPageTests(unittest.TestCase):
                 self.assertEqual(fields(png, payload)["map_coordinates"], coordinates)
             png.with_suffix(".csv").write_text("x_set,y_set,RC\n")
             self.assertEqual(fields(png, dict(payload, parameters=dict(view="ibias"))), dict(map_quantity="ibias"))
-            for other in ({}, dict(payload, kind="slice"), dict(payload, parameters=None), dict(payload, parameters=dict(view=[]))):
+            self.assertEqual(fields(png, dict(payload, kind="slice")), dict(slice_quantity="PL"))
+            for other in ({}, dict(payload, parameters=None), dict(payload, parameters=dict(view=[]))):
                 self.assertEqual(fields(png, other), {})
 
 

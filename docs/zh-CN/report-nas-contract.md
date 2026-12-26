@@ -112,13 +112,15 @@ Megasweep 图的数据是 CSV，SHG 分析的数据是 Excel 工作簿，都不�
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
 | `format` | 字符串 | `csv` 或 `xlsx`，与实际文件格式一致 |
-| `content` | 字符串 | `megasweep_map`、`megasweep_slice`、`megasweep_curve` 或 `shg_workbook`，按开放字符串处理 |
+| `content` | 字符串 | `megasweep_map`、`megasweep_slice`、`megasweep_slices`（一批切片的目录表）、`megasweep_curve` 或 `shg_workbook`，按开放字符串处理 |
 | `name` | 字符串 | 文件名，不含目录，用作下载名。不同的 SHG 分析都叫 `shg.xlsx`，不能用它查找文件 |
 | `sha256` | 字符串 | 文件内容的 SHA-256，64 位小写十六进制，用它匹配 NAS 上的文件 |
 | `size_bytes` | 整数 | 文件大小，大于 0 |
 
 - 文件在 NAS 实验目录的 `Processed Data/Megasweep/` 和 `Processed Data/SHG/` 下，与 DR/R 的 DAT 由同一途径送达。`report.json` 不含目录。
 - CSV 为 UTF-8，第一行是列名。`megasweep_map` 的前两列是坐标，其余列是数值。
+- `megasweep_slice` 每行一条光谱。第一列是变化轴，列名带单位，如 `TG (V)`。随后每个能量一列，列名为能量（eV）。最后是说明列，每行相同：`fixed_axis`、`fixed_value`、`definition` 和 `ratio`（仅掺杂、电场切片）、`background_files`、`signal`、`derivative_window`（仅二阶导数）。光谱是能还原同一单精度值的最短数字。较早的切片 CSV 列名不同，没有 `fixed_axis` 列。
+- `megasweep_slices` 每行一条切片：`fixed_axis`、`fixed_value`、`unit`、`points`、`csv`、`png`、`csv_sha256`、`title`。`csv` 和 `png` 是同一文件夹里的文件名，用 `csv_sha256` 匹配文件。
 - SHG 的 `Angular` 和 `Polar` 是同一次分析的两种画法，`data_file` 相同。
 - `data_file` 以后可能增加键，读取端忽略不认识的键。
 
@@ -267,16 +269,71 @@ DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目
 | `energy_range_ev` | Megasweep 二维图，可省略 | 能量范围 `[低, 高]`，单位 eV |
 | `lever_arm_ratio` | `D-E` 图，可省略 | 换算掺杂和电场所用的比值 r |
 | `lever_arm_convention` | `D-E` 图，可省略 | `TG+rBG`：D = TG + r·BG，E = TG − r·BG。`rTG+BG`：D = r·TG + BG，E = r·TG − BG |
-| `map_background` | 反射二维图，可省略 | 参考谱：`N`、`P`、`BN` 或 `Custom` |
+| `map_background` | 反射二维图和切片，可省略 | 参考谱：`N`、`P`、`BN` 或 `Custom` |
+| `acquisition_id` | Megasweep 二维图和切片，可省略 | 同一次扫描的各张二维图、单条切片和切片批次相同，不透明字符串。两个探测器同时测的数据表也相同，用 `detector` 区分 |
+| `cmap`、`vmin`、`vmax` | 同上，可省略 | 手动选择的配色和上下限。批次使用同一套色阶时，`vmin`、`vmax` 为共用上下限。省略表示自动 |
+| `slice_fixed_axis`、`slice_fixed_unit` | 切片和批次 | 固定轴 `BG`、`TG`、`doping`、`efield` 或扫描列的原名，及其单位 |
+| `slice_fixed_value` | 单条切片 | 固定值 |
+| `slice_varying_axis`、`slice_varying_unit` | 切片和批次 | 变化轴及其单位，取值同上 |
+| `slice_quantity` | 切片和批次 | `DRR`、`D2E`、`PL` 或 `PL_D2E` |
+| `slice_count` | 批次 | 切片条数 |
+| `slice_color_scale` | 批次 | `shared`（全部切片同一套）、`own`（每条各自）或 `manual`（手动） |
+| `slice_batch_id`、`slice_batch_utc` | 批次 | 批次标识和导出时间（UTC） |
+| `slice_batch_latest` | 批次 | 同一扫描、固定轴、数据种类和背景中，最新一批为 `true`，其余为 `false`，会随新导出改变 |
+| `slice_movie`、`slice_movie_sha256` | 批次，可省略 | 同一文件夹里的 MP4 文件名及内容 SHA-256。视频生成失败时省略 |
 
 - 探测器和采集条件只取自来源文件名，且全部来源一致时才写。`map_` 和能量字段取自随图保存的设置。缺少的键表示未登记，不能推断。
 - 一次保存的 `BG-TG` 和 `D-E` 是两张独立的图，`energy_ev`（或 `energy_range_ev`）和 `map_background` 相同。
+- 一次「Export all slices」每个轴登记成一条，`product` 为 `Slices`。`versions[].src` 是中间那条切片的图，`versions[].data_file` 指向目录表 `index.csv`，其中列出全部切片。单张切片图不逐条登记，未完成的批次也不登记。
+- 切片的 `energy_range_ev` 是图上的能量范围，`lever_arm_ratio` 和 `lever_arm_convention` 只在固定轴为 `doping` 或 `efield` 时出现。
+- 升级前登记的条目不补这些字段。
 - 同一次扫描的两个探测器是两份 DAT，各有独立的图 ID、`card` 和 `drr_group`，不要合并。
 - 没有实测背景时，Self First 和 Self Last 是同一 `drr_group` 里的两张图，`drr_background` 分别为 `First` 和 `Last`。
 - 首次登记前，DPTK 按样品编号检查总目录：`YZ900`、`YZD900` 和 `D900` 视为同一样品。已有报告、无法读取的
   `report.json` 或来历不明的文件都会使 DPTK 停止发布，不改动该目录。
 - 写入顺序是 `images/`，然后 `report.json`，最后可选的 `index.html`。`report.json` 原子替换，它出现或 `revision`
   增大才表示一次发布完成。以 `.` 开头的文件是临时文件或锁。
+
+### 切片批次示例
+
+以下为虚构数据，只列出批次特有的字段。
+
+```json
+{
+  "product": "Slices",
+  "title": "fixed_doping_DRR_P",
+  "acquisition_id": "3f0c5a1e9b7d4c2688aa01d2",
+  "slice_fixed_axis": "doping",
+  "slice_fixed_unit": "V",
+  "slice_varying_axis": "efield",
+  "slice_varying_unit": "V",
+  "slice_quantity": "DRR",
+  "slice_count": 61,
+  "slice_color_scale": "shared",
+  "vmin": -0.12,
+  "vmax": 0.12,
+  "map_background": "P",
+  "energy_range_ev": [1.55, 1.95],
+  "lever_arm_ratio": 0.93,
+  "lever_arm_convention": "TG+rBG",
+  "slice_batch_id": "9d2b6f40c1e85a7733be90f4",
+  "slice_batch_utc": "2026-01-05T12:30:00+00:00",
+  "slice_batch_latest": true,
+  "slice_movie": "fixed_doping_DRR.mp4",
+  "slice_movie_sha256": "89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567",
+  "versions": [{
+    "src": "images/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png",
+    "when": "2026-01-05T12:31:00+00:00",
+    "data_file": {
+      "format": "csv",
+      "content": "megasweep_slices",
+      "name": "index.csv",
+      "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "size_bytes": 9120
+    }
+  }]
+}
+```
 
 ### 最小示例
 
