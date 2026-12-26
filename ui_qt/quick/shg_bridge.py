@@ -31,7 +31,12 @@ _CHOICES = {
     "comparisonView": ("raw", "normalized"),
     "spectrumPanel": ("raw", "corrected"),
     "angleView": ("cartesian", "polar"),
+    "windowMode": ("automatic", "manual"),
+    "scaleMode": ("automatic", "1", "2", "custom"),
 }
+_WINDOW = "peakCenter", "halfRange", "sidebandGap", "sidebandWidth"
+_EDGES = "left_min_nm", "left_max_nm", "gate_min_nm", "gate_max_nm", "right_min_nm", "right_max_nm"
+_GRAB_PIXELS = 7
 _DISPLAY = {"angleCursor", "spectrumView", "comparisonView", "showTable", "spectrumPanel", "angleView"}
 _EXPORT_OPTIONS = {"exportCsv", "exportCleaned"}
 _SOURCE_LABELS = {"single": "SHG measurement", "reference": "Reference A", "sample": "Sample B",
@@ -62,9 +67,11 @@ class ShgBridge(QObject):
             cosmicEnabled=True, cosmicThreshold=8., cosmicWindow=7, cosmicMaxWidth=3,
             spectrumView="raw_cleaned", comparisonView="raw", angleScale=1., angleOffset=0.,
             angleWrap="none", includeFailed=False, angleCursor=0., fitEnabled=True,
-            fitMin=0., fitMax=180., fitWeights=True, fitIncludeExcluded=False, phaseBranch=0,
+            fitAll=True, fitMin=0., fitMax=360., windowMode="automatic", scaleMode="automatic", protectPeak=True, fitWeights=True, fitIncludeExcluded=False, phaseBranch=0,
             showTable=False, spectrumPanel="raw", angleView="cartesian", exportCsv=False, exportCleaned=False)
         self._sources, self._catalog, self._result_paths = {}, [], []
+        # A window whose sides differ: its six edges and the background sides in use. None: the four numbers say it all.
+        self._edges = self._drag = None
         self._source_picker = None
         self._products = self._requested = None
         self._summary_products = None
@@ -154,7 +161,7 @@ class ShgBridge(QObject):
             resultsFolder=str(results_folder) if results_folder is not None else "", resultsFolderLabel=results_label,
             compactInspection=self._compact_inspection(), spectrumPanel=self._values["spectrumPanel"],
             angleView=self._values["angleView"],
-            angleCursor=self._values["angleCursor"], fitMessage=products.fit_message if products else "",
+            angleCursor=self._values["angleCursor"], fitMessage=self._fit_problem(products),
             summary=self._summaries[0], fitSummary=self._summaries[1],
             rows=self._rows(products) if include_hidden_rows or (self._values["showTable"] and inspection_visible) else [],
             workspaceMessage=self._error or ("Processing SHG spectra…" if self._busy else
@@ -190,6 +197,8 @@ class ShgBridge(QObject):
         if self._closed or not str(value).strip() or self._export_locked():
             return
         folder = _path(value)
+        if folder.name.casefold() == "motion_sweep":
+            folder = folder.parent  # Results belong to the sample, not beside its raw data.
         if not folder.is_dir():
             self._message("SHG experiment folder does not exist.", error=True)
             return
@@ -259,6 +268,10 @@ class ShgBridge(QObject):
             self._products = payload
             self._requested = payload.request
             self._values["peakCenter"] = payload.request.settings.peak_center_nm
+            if payload.request.settings.automatic_window:
+                self._take_window(payload.request.settings)
+            if payload.request.settings.automatic_multiplier:
+                self._values["angleScale"] = payload.request.settings.angle_scale
             self._result_paths = []
             self._message(f"Processed {sum(len(item.integrated_area) for item in payload.results)} SHG acquisitions in {elapsed / 1000:.3f} s."
                           + (" " + payload.fit_message if payload.fit_message else ""))
@@ -295,19 +308,28 @@ class ShgBridge(QObject):
             roles += ("backgroundA", "backgroundB") if len(roles) == 2 else ("background",)
             if any(not self._sources.get(role) for role in roles):
                 raise ValueError("Choose an external background for each SHG measurement, or select a local background method.")
-        center, half, gap, width = (value[key] for key in ("peakCenter", "halfRange", "sidebandGap", "sidebandWidth"))
-        settings = ShgSettings(peak_center_nm=center, gate_min_nm=center - half, gate_max_nm=center + half,
+        automatic = value["windowMode"] == "automatic"
+        if automatic:  # The worker finds it. Nothing of an earlier window may matter.
+            center, half, gap, width = ShgSettings().integration_controls()
+        else:
+            center, half, gap, width = (value[key] for key in _WINDOW)
+        edges = dict(gate_min_nm=center - half, gate_max_nm=center + half,
             left_min_nm=center - half - gap - width, left_max_nm=center - half - gap,
-            right_min_nm=center + half + gap, right_max_nm=center + half + gap + width,
+            right_min_nm=center + half + gap, right_max_nm=center + half + gap + width)
+        if self._edges is not None and not automatic:
+            edges = dict(self._edges)
+        settings = ShgSettings(peak_center_nm=center, **edges,
             background_method=value["backgroundMethod"], sigma_clip=value["sigmaClip"],
             remove_cosmic_rays=value["cosmicEnabled"], cosmic_threshold_mad=value["cosmicThreshold"],
             cosmic_window_points=value["cosmicWindow"], cosmic_max_width_points=value["cosmicMaxWidth"],
-            angle_scale=value["angleScale"], angle_offset_deg=value["angleOffset"],
+            protect_peak=value["protectPeak"], automatic_window=automatic, automatic_multiplier=value["scaleMode"] == "automatic",
+            angle_scale=1. if value["scaleMode"] == "automatic" else value["angleScale"], angle_offset_deg=value["angleOffset"],
             angle_wrap_deg=None if value["angleWrap"] == "none" else float(value["angleWrap"]),
-            include_failed_rows=value["includeFailed"], automatic_center=value["autoCenter"])
-        if value["fitMin"] > value["fitMax"]:
+            include_failed_rows=value["includeFailed"], automatic_center=value["autoCenter"] and not automatic)
+        if not value["fitAll"] and value["fitMin"] > value["fitMax"]:
             raise ValueError("The SHG fit minimum angle must not exceed its maximum.")
-        fit = ShgFitSettings(enabled=value["fitEnabled"], angle_min_deg=value["fitMin"], angle_max_deg=value["fitMax"],
+        fit = ShgFitSettings(enabled=value["fitEnabled"], angle_min_deg=None if value["fitAll"] else value["fitMin"],
+            angle_max_deg=None if value["fitAll"] else value["fitMax"],
             use_uncertainty_weights=value["fitWeights"], include_excluded_rows=value["fitIncludeExcluded"], phase_branch=value["phaseBranch"])
         return ShgRequest(self._folder, value["mode"], tuple((role, self._sources[role]) for role in roles),
                           settings, fit)
@@ -358,7 +380,8 @@ class ShgBridge(QObject):
             self._message("Select an existing wide SHG CSV file.", error=True)
             return
         if not self._folder:
-            self._folder = str(Path(paths[0]).parent)
+            parent = Path(paths[0]).parent
+            self._folder = str(parent.parent if parent.name.casefold() == "motion_sweep" else parent)
         self._sources[kind] = paths[0]
         if kind == "reference" and len(paths) > 1:
             self._sources["sample"] = paths[1]
@@ -389,8 +412,21 @@ class ShgBridge(QObject):
         manual_center = key == "peakCenter" and self._values["autoCenter"]
         if self._values[key] == normalized and not manual_center:
             return
-        if manual_center:
+        if key in _WINDOW:  # What a person sets stays. The four numbers describe an even window.
+            self._values["windowMode"] = "manual"
+            if manual_center or key != "peakCenter":
+                self._values["autoCenter"] = self._values["autoCenter"] and key != "peakCenter" and self._edges is None
+            self._edges = None
+        elif key == "windowMode":
             self._values["autoCenter"] = False
+        elif key == "autoCenter":
+            self._values["windowMode"], self._edges = "manual", None
+        elif key == "angleScale":
+            self._values["scaleMode"] = {1.: "1", 2.: "2"}.get(normalized, "custom")
+        elif key == "scaleMode" and normalized in ("1", "2"):
+            self._values["angleScale"] = float(normalized)
+        elif key in ("fitMin", "fitMax"):
+            self._values["fitAll"] = False
         self._values[key] = normalized
         if key == "cosmicWindow":
             self._values["cosmicMaxWidth"] = min(self._values["cosmicMaxWidth"], normalized - 1)
@@ -448,6 +484,11 @@ class ShgBridge(QObject):
                 else:
                     self._sources.pop(role, None)
                 self._queue_load()
+        elif action == "swap-sources" and not self._export_locked():
+            for first, second in (("reference", "sample"), ("backgroundA", "backgroundB")):
+                pair = self._sources.pop(first, None), self._sources.pop(second, None)
+                self._sources.update({role: path for role, path in zip((second, first), pair) if path})
+            self._queue_load(immediately=True)
         elif action in {"refresh", "refresh-catalog"}:
             self._refresh_catalog(force=True)
         elif action in {"reload", "update"} and not self._export_locked():
@@ -507,8 +548,13 @@ class ShgBridge(QObject):
         }
         mapping = dict(background_method="backgroundMethod", sigma_clip="sigmaClip", remove_cosmic_rays="cosmicEnabled",
             cosmic_threshold_mad="cosmicThreshold", cosmic_window_points="cosmicWindow", cosmic_max_width_points="cosmicMaxWidth",
-            angle_scale="angleScale", angle_offset_deg="angleOffset", include_failed_rows="includeFailed")
+            protect_peak="protectPeak", angle_scale="angleScale", angle_offset_deg="angleOffset", include_failed_rows="includeFailed")
         translated.update({target: settings[source] for source, target in mapping.items() if source in settings})
+        # Files saved before these choices existed keep their window, multiplier and spike removal.
+        translated.setdefault("protectPeak", False)
+        translated["windowMode"] = "automatic" if settings.get("automatic_window") else "manual"
+        scale = float(settings.get("angle_scale", 1.))
+        translated["scaleMode"] = ("automatic" if settings.get("automatic_multiplier") else {1.: "1", 2.: "2"}.get(scale, "custom"))
         translated["angleWrap"] = str(int(settings["angle_wrap_deg"])) if settings.get("angle_wrap_deg") else "none"
         twist = payload.get("twist_fit") or {}
         fits = payload.get("angular_fits") or {}
@@ -525,6 +571,7 @@ class ShgBridge(QObject):
             use_uncertainty_weights="fitWeights", include_excluded_rows="fitIncludeExcluded", phase_branch="phaseBranch")
         translated["fitEnabled"] = bool(fit)
         translated.update({target: fit_settings[source] for source, target in fit_map.items() if fit_settings.get(source) is not None})
+        translated["fitAll"] = "angle_min_deg" in fit_settings and fit_settings["angle_min_deg"] is None and fit_settings.get("angle_max_deg") is None
         if "phase_branch" in twist:
             translated["phaseBranch"] = twist["phase_branch"]
         context = dict(self._values, **translated)
@@ -534,11 +581,33 @@ class ShgBridge(QObject):
             raise ValueError("The saved SHG fit angle range is invalid.")
         return translated
 
+    def _take_window(self, settings):
+        """Show a window with the four numbers. Keep its edges if those cannot describe it."""
+        center, half, gap, width = settings.integration_controls()
+        self._values.update(peakCenter=center, halfRange=half, sidebandGap=gap, sidebandWidth=width)
+        even = (abs(settings.right_min_nm - settings.gate_max_nm - gap) < 1e-6
+                and abs(settings.right_max_nm - settings.right_min_nm - width) < 1e-6
+                and abs((settings.gate_min_nm + settings.gate_max_nm) / 2 - center) < 1e-6)
+        self._edges = None if even and settings.background_sides == "both" else dict(
+            {name: getattr(settings, name) for name in _EDGES}, background_sides=settings.background_sides)
+
+    def _saved_edges(self, payload):
+        """The edges of a saved window that is not even. Older files hold none."""
+        from core.shg_settings import ShgSettings
+        settings = payload.get("processing_settings", payload.get("settings"))
+        if settings.get("automatic_window") or "background_sides" not in settings:
+            return
+        edges = {name: float(settings[name]) for name in _EDGES}
+        self._take_window(ShgSettings(peak_center_nm=float(settings["peak_center_nm"]), background_sides=str(settings["background_sides"]), **edges))
+
     def _import_settings(self, name):
         import json
         try:
             payload = json.loads(Path(name).read_text(encoding="utf-8"))
-            self._values.update(self._saved_settings(payload))
+            values = self._saved_settings(payload)
+            self._edges = None
+            self._values.update(values)
+            self._saved_edges(payload)
             self._values["cosmicMaxWidth"] = min(self._values["cosmicMaxWidth"], self._values["cosmicWindow"] - 1)
             self._queue_load(immediately=True)
             self.logMessage.emit("Loaded SHG processing and fitting settings from " + str(name))
@@ -556,7 +625,9 @@ class ShgBridge(QObject):
         if self._source_picker is not None:
             self._source_picker.invoke("cancel")
         self._folder, self._sources, self._catalog = str(root), dict(sources), []
+        self._edges = None
         self._values.update(values)
+        self._saved_edges(payload)
         self._values["cosmicMaxWidth"] = min(self._values["cosmicMaxWidth"], self._values["cosmicWindow"] - 1)
         self._refresh_catalog()
         self._queue_load(immediately=True)
@@ -592,7 +663,7 @@ class ShgBridge(QObject):
                 self._publish()
                 return
             import numpy as np
-            from core.shg_plot import format_angular_axes, plot_shg_curve, plot_shg_polar
+            from core.shg_plot import angle_axis_label, format_angular_axes, plot_shg_curve, plot_shg_polar
             from matplotlib.figure import Figure
             from matplotlib.backend_bases import NavigationToolbar2
             from ui_qt.quick.plot_surface import QuickFigureCanvas
@@ -602,6 +673,8 @@ class ShgBridge(QObject):
                 self._canvas = QuickFigureCanvas(figure)
                 self._navigation = NavigationToolbar2(self._canvas)
                 self._canvas.mpl_connect("button_press_event", self._plot_clicked)
+                self._canvas.mpl_connect("motion_notify_event", self._plot_moved)
+                self._canvas.mpl_connect("button_release_event", self._plot_released)
                 self._canvas.mpl_connect("resize_event", self._resized)
                 self._canvas.mpl_connect("draw_event", self._cursor_drawn)
                 self.plotBackendChanged.emit()
@@ -609,7 +682,7 @@ class ShgBridge(QObject):
             self._cursor_background = None
             self._fit_background = None
             self._cursor_artists = {}
-            self._single_curve = None
+            self._single_curve = self._drag = None
             figure.clear()
             figure.set_facecolor(self._palette["inset"])
             normalized = len(self._products.results) == 2 and self._values["comparisonView"] == "normalized"
@@ -652,10 +725,13 @@ class ShgBridge(QObject):
                 for axis in (raw, corrected):
                     if axis is None:
                         continue
+                    spans = self._cursor_artists.setdefault("spans", [])
                     if result.sideband_usage is not None:
-                        for side in (result.sideband_usage.left, result.sideband_usage.right):
-                            axis.axvspan(*side.range_nm, color="#2878b5", alpha=.10)
-                    axis.axvspan(settings.gate_min_nm, settings.gate_max_nm, color="#d95f02", alpha=.12)
+                        for name in ("left", "right") if settings.background_sides == "both" else (settings.background_sides,):
+                            edges = name + "_min_nm", name + "_max_nm"
+                            spans.append((axis, edges, axis.axvspan(*(getattr(settings, x) for x in edges), color="#2878b5", alpha=.10)))
+                    edges = "gate_min_nm", "gate_max_nm"
+                    spans.append((axis, edges, axis.axvspan(*(getattr(settings, x) for x in edges), color="#d95f02", alpha=.12)))
                     margin = max(.5, (settings.right_max_nm - settings.left_min_nm) * .03)
                     axis.set_xlim(settings.left_min_nm - margin, settings.right_max_nm + margin)
                     axis.set_xlabel("Wavelength (nm)")
@@ -675,7 +751,7 @@ class ShgBridge(QObject):
             if not polar:
                 self._angle_axis = angle
                 format_angular_axes(angle, residual, self._angular_title(), normalized=normalized,
-                                    guide_color=self._palette["muted"])
+                                    guide_color=self._palette["muted"], angle_label=angle_axis_label(self._products.results[0].settings))
             for axis in figure.axes:
                 axis.set_facecolor(self._palette["inset"])
                 axis.tick_params(colors=self._palette["text"], labelsize=8)
@@ -783,6 +859,9 @@ class ShgBridge(QObject):
             corrected.relim()
             corrected.autoscale_view(scalex=False)
         artists["marker"].set_offsets([[result.measured_angle_deg[index], result.integrated_area[index]]])
+        self._blit_cursor()
+
+    def _blit_cursor(self):
         if (self._cursor_background is not None and self._cursor_background_bounds == self._canvas.figure.bbox.bounds
                 and not self._canvas.backend._timer.isActive()):
             from core.typography import try_render_lock
@@ -801,7 +880,7 @@ class ShgBridge(QObject):
         from core.shg_plot import angular_title
         products = self._products
         return angular_title(products.fits, products.twist, enabled=products.request.fit_settings.enabled,
-                             message=products.fit_message)
+                             message=products.fit_message, scale=products.scale, note=products.image_note)
 
     def _update_single_fit(self):
         """Replace a fit over the same processed spectra without replacing axes."""
@@ -821,7 +900,7 @@ class ShgBridge(QObject):
         line = curve["fit_line"]
         line.set_data(dense, prediction)
         line.set_visible(fit is not None)
-        line.set_label(curve["label"] + " fourfold fit" if fit is not None else "_nolegend_")
+        line.set_label(curve["label"] + " fit" if fit is not None else "_nolegend_")
         curve["residual"].set_offsets(offsets)
         if (curve["fit"] is None) != (fit is None):
             legend = curve["axis"].legend(fontsize=8, loc="best")
@@ -867,41 +946,119 @@ class ShgBridge(QObject):
             self._cursor_background = self._canvas.copy_from_bbox(self._canvas.figure.bbox)
             self._cursor_background_bounds = self._canvas.figure.bbox.bounds
 
+    def _edge_at(self, event):
+        """(edge, axis) of the window under the pointer in a spectrum, or None."""
+        if event.inaxes is None or self._navigation.mode or not self._current():
+            return None
+        best = None
+        for axis, edges, span in self._cursor_artists.get("spans", ()):
+            if axis is event.inaxes:
+                for edge, x in zip(edges, (span.get_x(), span.get_x() + span.get_width())):
+                    distance = abs(axis.transData.transform((x, 0.))[0] - event.x)
+                    if distance <= _GRAB_PIXELS and (best is None or distance < best[0]):
+                        best = distance, edge, axis
+        return best and best[1:]
+
+    def _plot_moved(self, event):
+        from matplotlib.backend_tools import Cursors
+        if self._drag is None:
+            near = self._edge_at(event) is not None
+            if near or self._canvas is not None and getattr(self, "_near_edge", False):
+                self._canvas.set_cursor(Cursors.RESIZE_HORIZONTAL if near else Cursors.POINTER)
+            self._near_edge = near
+            return
+        edge, axis, edges = self._drag
+        if event.x is None:
+            return
+        x = float(axis.transData.inverted().transform((event.x, 0.))[0])
+        used = [name for name in _EDGES if name.startswith("gate") or edges["background_sides"] in ("both", name.split("_")[0])]
+        place, wave = used.index(edge), self._products.results[0].data.wavelength_nm
+        low = edges[used[place - 1]] if place else float(min(wave))
+        high = edges[used[place + 1]] if place + 1 < len(used) else float(max(wave))
+        margin = .5 if edge.startswith("gate") else .05
+        if high - low <= 2 * margin:
+            return
+        edges[edge] = round(min(max(x, low + margin * (place > 0)), high - margin * (place + 1 < len(used))), 2)
+        for _, names, span in self._cursor_artists.get("spans", ()):
+            first, last = (edges[name] for name in names)
+            span.set_x(first)
+            span.set_width(last - first)
+        self._blit_cursor()
+
+    def _plot_released(self, event):
+        if self._drag is None:
+            return
+        edges, self._drag = self._drag[2], None
+        settings = self._products.request.settings if self._current() else None
+        if settings is None or all(edges[name] == getattr(settings, name) for name in _EDGES) or self._export_locked():
+            return
+        from dataclasses import replace
+        self._values.update(windowMode="manual", autoCenter=False)
+        self._take_window(replace(settings, peak_center_nm=(edges["gate_min_nm"] + edges["gate_max_nm"]) / 2, **edges))
+        self._queue_load(immediately=True)
+
     def _plot_clicked(self, event):
+        grabbed = self._edge_at(event) if event.button == 1 and not self._busy else None
+        if grabbed is not None:
+            settings = self._products.results[0].settings
+            self._drag = (*grabbed, {name: getattr(settings, name) for name in (*_EDGES, "background_sides")})
+            return
         if self._angle_axis is not None and event.inaxes is self._angle_axis and event.xdata is not None and not self._navigation.mode and self._values["mode"] == "single":
             self.setParameter("angleCursor", float(event.xdata))
+
+    @staticmethod
+    def _fit_problem(products):
+        """Why there is no angle, or why it is not to be trusted."""
+        if products is None:
+            return ""
+        roles = ("Reference: ", "Sample: ") if len(products.analyses) == 2 else ("",)
+        return products.fit_message or " ".join(role + x.warning for role, x in zip(roles, products.analyses) if x.warning)
 
     @staticmethod
     def _summary(products):
         if products is None:
             return ""
         output = []
-        for result in products.results:
+        for found, note in zip(products.analyses, products.notes):
+            result = found.result
             settings = result.settings
             output.append(f"{Path(result.data.source_file).name}: {len(result.integrated_area)} rows, "
                 f"{sum(bool(item) for item in result.included)} included; "
                 f"{len(result.data.wavelength_nm)} wavelengths; "
-                f"{settings.peak_center_nm:g} ± {(settings.gate_max_nm - settings.gate_min_nm) / 2:g} nm; "
-                f"{int(result.cosmic_pixels_removed.sum())} cosmic pixels removed.")
-            output.append(result.center_description())
+                f"integrated {settings.gate_min_nm:g}–{settings.gate_max_nm:g} nm; "
+                f"{int(result.cosmic_pixels_removed.sum())} spike points replaced.")
+            output.append(found.window.message if found.window is not None else result.center_description())
             if result.sideband_usage is not None:
                 output.append(result.sideband_usage.describe())
+            if found.multiplier is not None and found.multiplier.value is not None:
+                output.append("Angle multiplier: " + found.multiplier.message)
+            if note.excitation_nm:
+                output.append(f"Excitation {note.excitation_nm:g} nm ({note.excitation_from}).")
+            output.extend(note.notes)
         return "\n".join(output)
 
     @staticmethod
     def _fit_summary(products):
-        if products is None:
+        if products is None or not products.analyses:
             return ""
-        if products.twist is not None:
+        def one(found):
+            fit, (high, low) = found.fit, found.intensity
+            parts = [f"{found.lobes} lobes in one turn" if found.lobes else ""]
+            if fit is not None:
+                parts += [f"xc {fit.x_center_deg:.6g} ± {fit.x_center_uncertainty_deg:.3g}°"
+                          + (f" (motor {found.motor_angle_deg:.5g}°)" if found.scale != 1. else ""), f"R² {fit.r_squared:.4f}"]
+            else:
+                parts.append("no angle")
+            return " · ".join(filter(None, (*parts, f"area {low:.4g} to {high:.4g} counts·nm")))
+        if len(products.analyses) == 2:
             from core.shg_plot import twist_angle_label
-            fit = products.twist
-            return (f"{twist_angle_label(fit)} (|twist| {fit.absolute_twist_angle_deg:.5g}°) · "
-                    f"xc A {fit.reference_fit.x_center_deg:.5g}° · xc B {fit.sample_fit.x_center_deg:.5g}°")
-        fit = products.fits[0]
-        if fit is None:
-            return products.fit_message or "Angular fit unavailable."
-        return (f"xc {fit.x_center_deg:.6g} ± {fit.x_center_uncertainty_deg:.3g}° · "
-            f"I0 {fit.i0:.6g} · A {fit.amplitude:.6g} · R² {fit.r_squared:.6g} · RMSE {fit.rmse:.5g} · n {fit.point_count}")
+            heading = twist_angle_label(products.twist)
+            if products.twist is not None:
+                heading += ". The SHG pattern alone cannot tell which of the two is right."
+            return "\n".join((heading, *(role + ": " + one(x) for role, x in zip(("Reference", "Sample"), products.analyses))))
+        found = products.analyses[0]
+        return one(found) + (f" · I0 {found.fit.i0:.6g} · A {found.fit.amplitude:.6g} · RMSE {found.fit.rmse:.5g} · n {found.fit.point_count}"
+                             if found.fit is not None else "")
 
     @staticmethod
     def _describe_acquisitions(products):
@@ -963,6 +1120,9 @@ class ShgBridge(QObject):
         for role in ("reference", "sample") if compare else ("single",):
             label = _SOURCE_LABELS[role]
             data.extend([source(role, label), action("choose-" + role, "Choose " + label + "…")])
+        if compare:
+            data.append(action("swap-sources", "Swap reference and sample",
+                               description="The twist angle is that of the sample relative to the reference."))
         data.append(action("clear-files", "Clear"))
         backgrounds = [choice("backgroundMethod", "Background", [("local_linear", "Local linear"),
             ("local_quadratic", "Local quadratic"), ("external", "External + linear residual"), ("none", "None")])]
@@ -972,26 +1132,36 @@ class ShgBridge(QObject):
                 backgrounds.extend([source(role, label), action("choose-" + role, "Choose " + label + "…"), action("clear-" + role, "Clear background")])
         groups = [dict(key="data", title="Data", pinned=True, fields=data),
             dict(key="integration", title="Peak integration", fields=[
-                flag("autoCenter", "Use acquisition wavelength center"),
-                number("peakCenter", "Center (nm)", description="Editing the center selects manual mode."),
+                dict(key="windowMode", label="Window", type="tabs", value=value["windowMode"], enabled=editable, options=[
+                    dict(value="automatic", label="Automatic", description="Find the peak and its background in every file"),
+                    dict(value="manual", label="Manual", description="Keep this window for every file")]),
+                *([dict(key="window-note", type="summary", value="Drag the edges in a spectrum, or edit a number. Both select Manual, "
+                        "and the window then stays as it is.")] if value["windowMode"] == "automatic" else [
+                    flag("autoCenter", "Use acquisition wavelength center")]),
+                number("peakCenter", "Center (nm)", description="Editing the window selects manual mode."),
                 number("halfRange", "± half-range (nm)"),
                 number("sidebandGap", "Gap (nm)", pair="sidebands", pairLabel="Symmetric sidebands", shortLabel="Gap"),
                 number("sidebandWidth", "Width (nm)", pair="sidebands", pairLabel="Symmetric sidebands", shortLabel="Width"), *backgrounds, number("sigmaClip", "Background sigma clip")]),
             dict(key="inspection", title="Display and angle cursor", fields=[
                 choice("comparisonView", "Compare intensity", [("raw", "Raw area"), ("normalized", "Normalized")])] if compare else [
                 choice("spectrumView", "Spectrum", [("raw_cleaned", "Raw + cleaned"), ("raw", "Raw"), ("cleaned", "Cosmic-cleaned")]),
-                number("angleCursor", "Measured angle (°)"), action("previous-angle", "Previous"), action("next-angle", "Next")]),
+                number("angleCursor", "Angle (°)"), action("previous-angle", "Previous"), action("next-angle", "Next")]),
             dict(key="cosmic", title="Cosmic-ray removal", advanced=True, fields=[flag("cosmicEnabled", "Remove narrow positive spikes"),
                 number("cosmicThreshold", "MAD threshold"), number("cosmicWindow", "Window (points)"),
+                flag("protectPeak", "Never cut the SHG peak", description="Compare spikes inside the window with the peak shape of all angles."),
                 {**number("cosmicMaxWidth", "Maximum width (points)"), "max": min(15, value["cosmicWindow"] - 1)}]),
-            dict(key="angles", title="Angle calibration and failed rows", advanced=True, fields=[number("angleScale", "Measured-angle scale"),
+            dict(key="angles", title="Angle calibration and failed rows", advanced=True, fields=[number("angleScale", "Motor-angle multiplier"),
                 number("angleOffset", "Offset (°)"), choice("angleWrap", "Wrap", [("none", "None"), ("180", "0–180°"), ("360", "0–360°")]),
                 flag("includeFailed", "Include failed motion / acquisition rows")]),
             dict(key="fit", title="Angular fit / twist", fields=[flag("fitEnabled", "Fit I0 + A cos²[2(θ−xc)]"),
-                number("fitMin", "Minimum (°)", pair="fit", pairLabel="Fit angle range", shortLabel="Minimum"),
-                number("fitMax", "Maximum (°)", pair="fit", pairLabel="Fit angle range", shortLabel="Maximum"),
+                choice("scaleMode", "Half-wave plate", [("automatic", "Automatic"), ("1", "×1: behind the sample, 4 lobes"),
+                    ("2", "×2: before the sample, 8 lobes"), ("custom", "Other multiplier")]),
+                flag("fitAll", "Use all angles"),
+                *([] if value["fitAll"] else [
+                    number("fitMin", "Minimum (°)", pair="fit", pairLabel="Fit angle range", shortLabel="Minimum"),
+                    number("fitMax", "Maximum (°)", pair="fit", pairLabel="Fit angle range", shortLabel="Maximum")]),
                 flag("fitWeights", "Use area-uncertainty weights"), flag("fitIncludeExcluded", "Include excluded rows in fit"),
-                {**number("phaseBranch", "90° phase branch"), "enabled": editable and compare}]),
+                *([{**number("phaseBranch", "90° phase branch"), "enabled": editable}] if compare else [])]),
             dict(key="export", title="Export", fields=[
                 dict(key="export-note", type="summary", value="Save Cartesian and polar PNGs, the XLSX workbook and analysis settings."),
                 flag("exportCsv", "CSV copies", description="Also save each workbook sheet as a CSV file for plain-text analysis."),

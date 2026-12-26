@@ -259,7 +259,7 @@ Rectangle {
             Text {
                 objectName: "shg_status"
                 Layout.fillWidth: true
-                text: page.state.fitMessage || page.state.summary || page.state.status || ""
+                text: [page.state.fitMessage, page.state.summary || page.state.status].filter(line => !!line).join("\n")
                 color: page.state.error ? page.colors.error : page.colors.muted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap

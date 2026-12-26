@@ -52,7 +52,7 @@ class ShgSourcePicker(SourceCatalogBridge):
                 stamp = datetime.fromtimestamp(item["modified"]).strftime("%Y-%m-%d %H:%M")
                 roles = ", ".join(item["roles"])
                 rows.append(dict(id=path, source=path, name=item["name"], saved=False,
-                                 kind=roles or "CSV", status=item["status"], processedAt=item["processedAt"],
+                                 kind=" · ".join(filter(None, (item.get("measured", ""), roles))) or "CSV", status=item["status"], processedAt=item["processedAt"],
                                  detail=f"{path}\nModified {stamp}" + (f" · {roles}" if roles else "")))
             self._catalog = dict(files=rows, groups=[], sources=())
             self._inventory = records

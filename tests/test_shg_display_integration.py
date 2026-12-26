@@ -15,7 +15,7 @@ def _result(source, angles):
     data = SimpleNamespace(source_file=source, wavelength_nm=np.arange(m, dtype=float),
                            spectra=np.ones((n, m)), source_rows=np.arange(n), detected_columns={})
     settings = SimpleNamespace(peak_center_nm=1.5, gate_min_nm=1., gate_max_nm=2., left_min_nm=0., left_max_nm=.5,
-                               right_min_nm=2.5, right_max_nm=3.)
+                               right_min_nm=2.5, right_max_nm=3., angle_scale=1., angle_offset_deg=0.)
     return SimpleNamespace(data=data, settings=settings, measured_angle_deg=np.asarray(angles, float),
                            cleaned_spectra=np.ones((n, m)), cosmic_ray_mask=np.zeros((n, m), bool),
                            baseline=np.zeros((n, m)), corrected=np.ones((n, m)),
@@ -54,7 +54,7 @@ class ShgDisplayIntegrationTests(unittest.TestCase):
         owner.shg_angle_cursor_spin = QDoubleSpinBox(); owner.shg_angle_cursor_spin.setValue(29.)
         owner.shg_spectrum_view_combo = QComboBox(); owner.shg_spectrum_view_combo.addItem("Raw + cleaned")
         fit = SimpleNamespace(fit_mask=np.array([True, True, True]), residual=np.zeros(3),
-                              i0=1., amplitude=2., x_center_deg=15., x_center_uncertainty_deg=.1)
+                              i0=1., amplitude=2., x_center_deg=15., x_center_uncertainty_deg=.1, r_squared=.99)
         owner.loaded = SimpleNamespace(shg_fit=fit)
         result = _result("fit.csv", [0., 15., 30.])
         MainWindow._plot_shg_result(owner, result)

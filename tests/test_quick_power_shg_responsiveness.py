@@ -172,17 +172,19 @@ class ResponsivenessTests(unittest.TestCase):
         self.assertIsNone(bridge._rows_products)
 
     def test_shg_closed_results_table_skips_rows_and_reuses_summary(self):
+        from core.shg_auto import Analysis
+        from core.shg_source import SourceNote
         bridge = ShgBridge(settings=self.settings)
         self.addCleanup(bridge.close)
         values = np.array([1., 2.])
         result = SimpleNamespace(integrated_area=values, measured_angle_deg=values, area_uncertainty=values,
             included=np.ones(2, dtype=bool), cosmic_pixels_removed=np.zeros(2), quality_flags=["ok", "ok"],
             data=SimpleNamespace(source_file="source.csv", source_rows=values, wavelength_nm=values, detected_columns={}),
-            settings=SimpleNamespace(peak_center_nm=1.5, gate_min_nm=1., gate_max_nm=2.),
+            settings=SimpleNamespace(peak_center_nm=1.5, gate_min_nm=1., gate_max_nm=2., angle_scale=1.),
             center_description=lambda: "Center description", sideband_usage=None)
         bridge._requested = object()
         bridge._products = SimpleNamespace(request=bridge._requested, results=(result,), fits=(None,),
-                                           twist=None, fit_message="")
+                                           twist=None, fit_message="", analyses=(Analysis(result),), notes=(SourceNote(),))
         with patch.object(bridge, "_rows", wraps=bridge._rows) as rows, \
                 patch.object(bridge, "_summary", wraps=bridge._summary) as summary:
             for angle in (10., 20., 30.):
@@ -197,7 +199,7 @@ class ResponsivenessTests(unittest.TestCase):
             bridge.setParameter("showTable", True)
             self.assertEqual(len(bridge.viewState["rows"]), 2)
             bridge._products = SimpleNamespace(request=bridge._requested, results=(), fits=(None,),
-                                               twist=None, fit_message="")
+                                               twist=None, fit_message="", analyses=(), notes=())
             self.assertEqual(bridge.viewState["summary"], "")
             self.assertEqual(bridge.viewState["rows"], [])
             self.assertEqual(summary.call_count, 2)

@@ -84,7 +84,7 @@ def _column(header, role, units, dataset=None):
                 **({"dataset": dataset} if dataset else {}))
 
 
-def _overview_table(folder, results, roles, inputs, created_utc, tables):
+def _overview_table(folder, results, roles, inputs, created_utc, tables, analyses=()):
     """Keep source identities readable even when the workbook travels alone."""
     compare = len(results) == 2
     sources = {item["role"]: item for item in inputs}
@@ -109,6 +109,13 @@ def _overview_table(folder, results, roles, inputs, created_utc, tables):
         rows.append(["Processing", labels[role] + " peak (nm)", result.settings.peak_center_nm,
                      f"{result.center_description()} Integration window: "
                      f"{result.settings.gate_min_nm:g} to {result.settings.gate_max_nm:g} nm."])
+    for role, found in zip(roles, analyses):
+        rows.append(["Processing", labels[role] + " angle", f"{found['angle_multiplier']:g} × motor angle"
+                     + (f", {found['lobes']} lobes in one turn" if found["lobes"] else ""),
+                     " ".join(filter(None, (found["multiplier_message"], found["warning"], found["problem"])))
+                     or "The multiplier was set by a person."])
+        if found.get("source", {}).get("notes"):
+            rows.append(["Source files", labels[role] + " notes", None, " ".join(found["source"]["notes"])])
     rows.extend([
         ["Analysis", "Experiment folder", str(Path(folder).resolve()), "Location at the time of export."],
         ["Analysis", "Exported (UTC)", created_utc, "Same export timestamp as analysis_settings.json."],
@@ -207,6 +214,9 @@ def _summary_table(results, roles, fits, twist, fit_settings, fit_message):
             rows.append(["comparison", name, getattr(twist, name) if twist is not None else None,
                          getattr(twist, error_name) if twist is not None and error_name else None,
                          units, "success" if twist is not None else "unavailable"])
+        if twist is not None:
+            rows.append(["comparison", "other_possible_twist_angle_deg", twist.possible_twist_angles_deg[1], twist.twist_uncertainty_deg,
+                         "deg", "The SHG pattern alone cannot tell which of the two angles is right."])
     rows.append(["workbook", "Origin_import", "Use the first row as column names; set Plot columns to repeating X/Y/Y Error.",
                  None, "", "Fit uses independent X/Y pairs. Spectra use first column X, all remaining columns Y."])
     return _Table("Summary", ["dataset", "parameter", "value", "uncertainty", "units", "status_or_note"],
@@ -282,7 +292,7 @@ def _validate(results, fits):
 
 def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=None,
                         fit_message="", processed_name="Processed Data", include_csv=False,
-                        include_cleaned=False, normalized=False):
+                        include_cleaned=False, normalized=False, note="", analyses=()):
     """Write the workbook, angular plots and settings without overwriting.
 
     Callers reserve a unique analysis directory (and may stage it atomically).
@@ -329,7 +339,9 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
             cosmic_pixels_removed=int(np.sum(result.cosmic_pixels_removed)),
             cosmic_affected_rows=int(np.count_nonzero(result.cosmic_pixels_removed)),
             angular_fit=fit.to_dict() if fit is not None else None))
-    tables.insert(0, _overview_table(folder, results, roles, inputs, created_utc, tables))
+    for dataset, found in zip(datasets, analyses):
+        dataset["analysis"] = dict(found)
+    tables.insert(0, _overview_table(folder, results, roles, inputs, created_utc, tables, analyses))
     for table in tables:
         if len(table.headers) > _MAX_COLUMNS or table.row_count + 1 > _MAX_ROWS:
             raise ValueError(f"SHG sheet {table.name} exceeds the XLSX limit of {_MAX_COLUMNS} columns or {_MAX_ROWS} rows. "
@@ -424,7 +436,8 @@ def export_shg_workbook(folder, *, results, fits=(), twist=None, fit_settings=No
             created.append(paths["workbook"])
             book.save(stream)
         saved = True
-        title = angular_title(fits, twist, enabled=fit_settings.get("enabled", True), message=fit_message)
+        title = angular_title(fits, twist, enabled=fit_settings.get("enabled", True), message=fit_message,
+                              scale=results[0].settings.angle_scale, note=note)
         for key in ("angular_plot", "polar_plot"):
             check_load_cancelled()
             with paths[key].open("xb") as stream:

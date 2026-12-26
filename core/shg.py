@@ -172,6 +172,8 @@ class ShgProcessResult:
             "filename": "filename",
             "wavelength_midpoint": "estimated from the measured wavelength midpoint",
             "manual": "manual",
+            "peak": "middle of the window around the peak that was found",
+            "expected": "where the peak is expected, none was found",
         }
         return f"Peak center {self.settings.peak_center_nm:g} nm ({labels[self.center_source]})."
 

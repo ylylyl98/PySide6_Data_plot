@@ -290,14 +290,14 @@ def _run_isolated():
             self.assertIsNone(self.bridge._products.fits[0])
             self.assertFalse(line.get_visible())
             self.assertEqual(len(residual.get_offsets()), 0)
-            self.assertNotIn("SHG fourfold fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
+            self.assertNotIn("SHG fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
             self.bridge.setParameter("fitMax", 170.)
             self.settled()
             self.plotted()
             fit = self.bridge._products.fits[0]
             self.assertIsNotNone(fit)
             self.assertTrue(line.get_visible())
-            self.assertIn("SHG fourfold fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
+            self.assertIn("SHG fit", [label.get_text() for label in curve["axis"].get_legend().get_texts()])
             self.assertTrue(all("Arial" in text.get_fontproperties().get_family()
                                 for text in curve["axis"].get_legend().get_texts()))
             self.assertEqual(tuple(self.bridge._canvas.figure.axes), axes)
@@ -373,7 +373,8 @@ def _run_isolated():
             branched = self.bridge._products.twist
             self.assertAlmostEqual(branched.signed_twist_angle_deg, twist.signed_twist_angle_deg - 60., places=8)
             self.plotted()
-            expected_title = f"Twist angle = {branched.signed_twist_angle_deg:+.5g}° ± {branched.twist_uncertainty_deg:.2g}°"
+            expected_title = (f"Twist angle = {branched.signed_twist_angle_deg:+.5g}° or {branched.signed_twist_angle_deg + 60.:+.5g}° "
+                              f"± {branched.twist_uncertainty_deg:.2g}°")
             self.assertTrue(self.bridge.snapshot["fitSummary"].startswith(expected_title))
             for view in ("polar", "cartesian"):
                 self.bridge.setParameter("angleView", view)
@@ -392,6 +393,108 @@ def _run_isolated():
             self.plotted()
             self.assertIn("Twist angle unavailable", self.bridge._angle_axis.get_title())
             self.assertTrue(self.bridge.snapshot["canExport"])
+
+        def test_automatic_window_and_lobes_then_dragged_and_typed_windows_stay(self):
+            from types import SimpleNamespace
+            import numpy as np
+            from tests.measurement_record_helpers import motion_run
+            path = motion_run(self.root, "YZ900_900nm_hwpIN_450nmc_0.2sx1_x", pattern=8, planned=73, status="failed", acquired="partial")
+            self.bridge.setExperimentFolder(str(path.parent))
+            self.assertEqual(self.bridge.snapshot["sourcePath"], str(self.root))  # Results belong to the sample.
+            self.loaded(path)
+            products = self.bridge._products
+            found = products.analyses[0]
+            self.assertEqual((found.lobes, found.scale), (8, 2.))
+            self.assertAlmostEqual(found.window.peak_nm, 450.6, delta=.1)
+            self.assertAlmostEqual(found.motor_angle_deg, 20., delta=.1)
+            state = self.bridge.snapshot
+            self.assertIn("8 lobes in one turn", state["fitSummary"])
+            self.assertIn("R² ", state["fitSummary"])
+            self.assertIn("Excitation 900 nm", state["summary"])
+            self.assertIn("1 of 73 planned points are missing", state["summary"])
+            title = self.bridge._angle_axis.get_title()
+            self.assertIn("R² = ", title)
+            self.assertIn("1 point missing", title)
+            self.assertEqual(self.bridge._canvas.figure.axes[-1].get_xlabel(), "Polarization angle = 2 × motor angle (°)")
+            self.assertEqual(self.fields()["windowMode"]["value"], "automatic")
+            self.assertEqual(self.bridge.snapshot["catalog"][0]["measured"], "Angle sweep")
+
+            def pointer(edge, target):
+                axis, names, span = next(x for x in self.bridge._cursor_artists["spans"] if edge in x[1])
+                x = span.get_x() + (span.get_width() if edge.endswith("max_nm") else 0.)
+                at = lambda value: SimpleNamespace(button=1, inaxes=axis, xdata=value, x=axis.transData.transform((value, 0.))[0])
+                self.bridge._plot_clicked(at(x))
+                self.bridge._plot_moved(at(target))
+                self.bridge._plot_released(at(target))
+                self.settled()
+            pointer("right_max_nm", 461.)
+            settings = self.bridge._products.request.settings
+            self.assertAlmostEqual(settings.right_max_nm, 461., delta=.01)
+            self.assertEqual(settings.gate_min_nm, products.request.settings.gate_min_nm)
+            self.assertFalse(settings.automatic_window)
+            self.assertEqual(self.fields()["windowMode"]["value"], "manual")
+            self.bridge.invoke("export")
+            self.settled()
+            saved = next(Path(x) for x in self.bridge.snapshot["resultPaths"] if x.endswith(".json"))
+            analysis = json.loads(saved.read_text(encoding="utf-8"))["datasets"][0]["analysis"]
+            self.assertEqual((analysis["window_method"], analysis["lobes"], analysis["source"]["missing_points"]), ("manual", 8, 1))
+            self.assertAlmostEqual(analysis["background_nm"][1][1], 461., delta=.01)
+            # Another file keeps the window. A typed number makes it even again.
+            other = motion_run(self.root, "YZ900_900nm_450nmc_0.2sx1_y", peak=452.)
+            self.loaded(other)
+            self.assertEqual(self.bridge._products.request.settings.gate_min_nm, settings.gate_min_nm)
+            self.bridge.setParameter("halfRange", 3.)
+            self.settled()
+            changed = self.bridge._products.request.settings
+            self.assertAlmostEqual(changed.gate_max_nm - changed.gate_min_nm, 6.)
+            self.bridge.openFiles("settings", [QUrl.fromLocalFile(str(saved))])
+            self.settled()
+            self.assertEqual({name: getattr(self.bridge._products.request.settings, name) for name in ("right_max_nm", "gate_min_nm", "gate_max_nm")},
+                             {name: getattr(settings, name) for name in ("right_max_nm", "gate_min_nm", "gate_max_nm")})
+            self.bridge.setParameter("windowMode", "automatic")
+            self.settled()
+            self.assertAlmostEqual(self.bridge._products.analyses[0].window.peak_nm, 452., delta=.1)
+            np.testing.assert_allclose(self.bridge._products.analyses[0].motor_angle_deg, 20., atol=.1)
+
+        def test_comparison_shares_one_window_and_refuses_different_multipliers(self):
+            from tests.measurement_record_helpers import motion_run
+            first = motion_run(self.root, "YZ900_ref_900nm_450nmc_a", peak=450.2)
+            second = motion_run(self.root, "YZ900_900nm_450nmc_b", peak=451.4)
+            self.compare(first, second)
+            products = self.bridge._products
+            self.assertEqual(products.results[0].settings, products.results[1].settings)
+            self.assertIsNotNone(products.twist)
+            self.assertIn("Both sweeps use", self.bridge.snapshot["summary"])
+            self.assertIn(" or ", self.bridge.snapshot["fitSummary"])
+            self.bridge.invoke("swap-sources")
+            self.settled()
+            self.assertEqual(self.bridge.snapshot["sources"], dict(reference=str(second), sample=str(first)))
+            third = motion_run(self.root, "YZ900_900nm_450nmc_c", pattern=8)
+            self.compare(first, third)
+            self.assertIsNone(self.bridge._products.twist)
+            self.assertIn("multiplier is ×1 for the reference and ×2 for the sample", self.bridge.snapshot["fitMessage"])
+
+        def test_settings_saved_before_automatic_choices_give_the_same_result(self):
+            from dataclasses import replace
+            import numpy as np
+            from core.shg import load_shg_sweep_csv, process_shg_sweep
+            from core.shg_fit import fit_shg_angular_result
+            from core.shg_settings import ShgFitSettings, ShgSettings
+            path = self.source(spike=True)
+            old = ShgSettings(automatic_center=True, gate_min_nm=512.5, gate_max_nm=517.5, left_min_nm=507.5, left_max_nm=511.5,
+                              right_min_nm=518.5, right_max_nm=522.5)
+            fit = ShgFitSettings(angle_min_deg=0., angle_max_deg=90.)
+            expected = process_shg_sweep(replace(load_shg_sweep_csv(str(path.parent), path.name), source_file=str(path)), old)
+            new = "protect_peak", "background_sides", "automatic_window", "automatic_multiplier"
+            stored = {key: value for key, value in old.to_dict().items() if key not in new}
+            file = self.root / "old_settings.json"
+            file.write_text(json.dumps(dict(workflow="SHG", processing_settings=stored, fit_settings=fit.to_dict(),
+                                            angular_fit=dict(settings=fit.to_dict()))), encoding="utf-8")
+            self.loaded(path)
+            self.bridge.openFiles("settings", [QUrl.fromLocalFile(str(file))])
+            self.settled()
+            np.testing.assert_array_equal(self.bridge._products.results[0].integrated_area, expected.integrated_area)
+            self.assertEqual(self.bridge._products.fits[0].to_dict(), fit_shg_angular_result(expected, fit).to_dict())
 
         def test_external_background_each_role_and_inactive_background_is_not_required(self):
             import numpy as np

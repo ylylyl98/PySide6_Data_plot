@@ -26,6 +26,20 @@ class ShgProducts:
     twist: object
     fit_message: str
     signatures: tuple
+    analyses: tuple = ()      # one Analysis for each result
+    notes: tuple = ()         # one SourceNote for each result
+    asked: ShgRequest | None = None  # the request before the automatic choices were filled in
+
+    @property
+    def scale(self):
+        scales = {float(x.settings.angle_scale) for x in self.results}
+        return scales.pop() if len(scales) == 1 else 1.
+
+    @property
+    def image_note(self):
+        """What the images say about incomplete sweeps."""
+        roles = ("Reference: ", "Sample: ") if len(self.notes) == 2 else ("",)
+        return "; ".join(role + note.image_note for role, note in zip(roles, self.notes) if note.image_note)
 
 
 def fingerprints(paths):
@@ -48,6 +62,25 @@ def fingerprints(paths):
             raise ValueError("An SHG source changed while reading. Reload the measurement.")
         output.append((str(path.resolve()), *identity(after), digest.hexdigest()))
     return tuple(output)
+
+
+def sweep_kinds(files):
+    """What the experiment records say about these files, for the list to choose from. No CSV is opened."""
+    from core.measurement_kind import PL
+    from core.pl_sources import classify_pl_source
+    from core.shg_source import records_near
+    found, folders = {}, {Path(name).parent: name for name in files}
+    records = {folder: records_near(name, largest=2_000_000) for folder, name in folders.items()}
+    for name in files:
+        path = Path(name)
+        record = next((r for r in records[path.parent] if r.lists(path)), None)
+        sweeps = record.sweeps if record is not None else None
+        named = classify_pl_source(path.name)
+        if sweeps:
+            found[name] = "Power sweep" if sweeps == ("stage",) else "Angle sweep" if "stage" not in sweeps else "Motion sweep"
+        elif named in ("PL", "REF"):
+            found[name] = PL if named == "PL" else "Reflection"
+    return found
 
 
 def catalog_shg(folder, extra_sources=(), cancellation=None):
@@ -89,7 +122,7 @@ def catalog_shg(folder, extra_sources=(), cancellation=None):
                             roles[source] = tuple(sorted(set(roles.get(source, ())) | {str(item.get("role", "source"))}))
                 except (OSError, ValueError, TypeError, AttributeError):
                     continue
-        output = []
+        output, kinds = [], sweep_kinds(files)
         for name in files:
             check_load_cancelled()
             try:
@@ -98,22 +131,25 @@ def catalog_shg(folder, extra_sources=(), cancellation=None):
                 continue
             output.append(dict(path=name, name=Path(name).name, modified=stamp,
                 status="processed" if identities[name] in status else "unknown" if identities[name] in ambiguous else "new",
-                processedAt=status.get(identities[name], ""), roles=list(roles.get(identities[name], ()))))
+                processedAt=status.get(identities[name], ""), roles=list(roles.get(identities[name], ())),
+                measured=kinds.get(name, "")))
         return sorted(output, key=lambda item: (-item["modified"], item["path"].casefold()))
 
 
 def load_shg(request: ShgRequest, cancellation=None, previous: ShgProducts | None = None):
     from core.load_cancellation import load_scope, check_load_cancelled
     from core import shg
-    from core.shg_fit import fit_shg_angular_result, fit_shg_twist_comparison
+    from core import shg_auto
+    from core.shg_source import describe_source, expected_peak
     with load_scope(cancellation):
         selected = dict(request.sources)
         paths = tuple(selected.values())
         before = fingerprints(paths)
-        reusable = (previous is not None and previous.request.mode == request.mode
-                    and previous.request.sources == request.sources and previous.request.settings == request.settings
-                    and previous.signatures == before)
-        if reusable and previous.request == request:
+        asked, known = request, (previous.asked or previous.request) if previous is not None else None
+        # A page can ask again with the values that were filled in for it, or with the first ones.
+        reusable = (previous is not None and previous.request.mode == request.mode and previous.request.sources == request.sources
+                    and request.settings in (known.settings, previous.request.settings) and previous.signatures == before)
+        if reusable and request.fit_settings == previous.request.fit_settings:
             # An explicit Update still validates the complete source contents.
             # Unchanged settings and source versions need neither another fit
             # nor a replacement figure that would discard navigation state.
@@ -121,7 +157,10 @@ def load_shg(request: ShgRequest, cancellation=None, previous: ShgProducts | Non
                 raise ValueError("An SHG source changed during processing. Reload the measurement.")
             return previous
         if reusable:
-            results = previous.results
+            request = replace(request, settings=previous.request.settings)
+            asked = replace(request, settings=known.settings)
+            notes = previous.notes
+            analyses = tuple(shg_auto.fit_analysis(x, request.fit_settings) for x in previous.analyses)
         else:
             # The domain's legacy LRU uses mtime/size. Clear it for this explicit
             # transaction so same-size, restored-mtime edits cannot load old data.
@@ -132,40 +171,37 @@ def load_shg(request: ShgRequest, cancellation=None, previous: ShgProducts | Non
                 path = Path(name)
                 loaded[role] = replace(shg.load_shg_sweep_csv(str(path.parent), path.name), source_file=str(path))
             roles = ("reference", "sample") if request.mode == "compare" else ("single",)
-            settings, center_sources = shg.resolve_shg_center(
-                request.settings, [loaded[role] for role in roles], automatic=request.settings.automatic_center)
-            request = replace(request, settings=settings)
-            results = []
-            for role, center_source in zip(roles, center_sources):
-                check_load_cancelled()
-                background_role = {"single": "background", "reference": "backgroundA", "sample": "backgroundB"}[role]
-                results.append(shg.process_shg_sweep(loaded[role], settings,
-                    background=loaded.get(background_role), center_source=center_source))
-            results = tuple(results)
+            measured = tuple(loaded[role] for role in roles)
+            notes = tuple(describe_source(x.source_file, x.measured_angle_deg) for x in measured)
+            settings, expected = request.settings, (None,) * len(roles)
+            center_sources = ("manual",) * len(roles)
+            if settings.automatic_window:
+                expected = tuple(expected_peak(note, x, settings)[0] for note, x in zip(notes, measured))
+            else:
+                settings, center_sources = shg.resolve_shg_center(settings, measured, automatic=settings.automatic_center)
+            check_load_cancelled()
+            names = tuple(Path(x.source_file).name for x in measured)
+            backgrounds = tuple(loaded.get({"single": "background", "reference": "backgroundA", "sample": "backgroundB"}[role])
+                                for role in roles)
+            if len(roles) == 2:
+                analyses = shg_auto.process_pair(measured, settings, expected_nm=expected, names=names,
+                    fit_settings=request.fit_settings, backgrounds=backgrounds, center_sources=center_sources)
+            else:
+                analyses = (shg_auto.process_sweep(measured[0], settings, expected_nm=expected[0], name=names[0],
+                    fit_settings=request.fit_settings, background=backgrounds[0], center_source=center_sources[0]),)
+            # What was found, as the settings of this result. The multiplier can differ between two sweeps.
+            request = replace(request, settings=analyses[0].result.settings)
+        results = previous.results if reusable else tuple(x.result for x in analyses)
         check_load_cancelled()
-        fits, twist, fit_message = [None] * len(results), None, ""
-        if request.fit_settings.enabled:
-            # Preserve a valid individual fit if the other comparison curve
-            # cannot be fitted. Processing and workbook export remain available.
-            errors = []
-            if len(results) == 2:
-                try:
-                    twist = fit_shg_twist_comparison(results[0], results[1], request.fit_settings)
-                    fits = [twist.reference_fit, twist.sample_fit]
-                except ValueError:
-                    pass
-            if twist is None:
-                for index, result in enumerate(results):
-                    try:
-                        fits[index] = fit_shg_angular_result(result, request.fit_settings)
-                    except ValueError as error:
-                        errors.append(("Reference: " if index == 0 and len(results) > 1 else "Sample: " if index else "") + str(error))
-            fit_message = " ".join(errors)
+        fits, twist = tuple(x.fit for x in analyses), None
+        if len(analyses) == 2:
+            compared = shg_auto.compare(*analyses, request.fit_settings)
+            twist, fit_message = compared.twist, compared.problem
         else:
-            fit_message = "Angular fitting is disabled. Integrated data can still be exported."
+            fit_message = analyses[0].problem
         if before != fingerprints(paths):
             raise ValueError("An SHG source changed during processing. Reload the measurement.")
-        return ShgProducts(request, tuple(results), tuple(fits), twist, fit_message, before)
+        return ShgProducts(request, results, fits, twist, fit_message, before, analyses, notes, asked)
 
 
 def export_shg(products: ShgProducts, cancellation=None, *, include_csv=False, include_cleaned=False,
@@ -193,7 +229,8 @@ def export_shg(products: ShgProducts, cancellation=None, *, include_csv=False, i
                 paths = export_shg_workbook(str(root), results=products.results, fits=products.fits,
                     twist=products.twist, fit_settings=request.fit_settings, fit_message=products.fit_message,
                     processed_name=str(staged), include_csv=bool(include_csv), include_cleaned=bool(include_cleaned),
-                    normalized=normalized)
+                    normalized=normalized, note=products.image_note, analyses=[
+                        dict(found.to_dict(), source=note.to_dict()) for found, note in zip(products.analyses, products.notes)])
                 check_load_cancelled()
                 if products.signatures != fingerprints(dict(request.sources).values()):
                     raise ValueError("An SHG source changed while exporting. Reload before exporting.")

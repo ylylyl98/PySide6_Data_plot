@@ -916,7 +916,7 @@ def _run_isolated():
             self.assertEqual(child.snapshot["error"], "", child.snapshot["status"])
             settings = child._products.results[0].settings
             self.assertEqual((settings.gate_min_nm, settings.gate_max_nm), (448., 452.))
-            self.assertEqual(child._products.results[0].center_source, "filename")
+            self.assertEqual(child._products.results[0].center_source, "peak")
             self.assertEqual(child._values["peakCenter"], center)
             np.testing.assert_allclose(child._products.results[0].integrated_area, area, rtol=.001)
             self.bridge.setParameter("peakCenter", 515.)

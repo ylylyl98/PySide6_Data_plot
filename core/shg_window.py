@@ -105,8 +105,13 @@ def _above(values, peak, level):
 def _flat(spectrum, wavelength, expected, level):
     """One spectrum without its local linear background, and its noise. ``level`` is the quantile read as background."""
     distance = wavelength - expected
-    sides = [(np.abs(distance) >= _BANDS_NM[0]) & (np.abs(distance) <= _BANDS_NM[1]) & (np.sign(distance) == sign)
-             & np.isfinite(spectrum) for sign in (-1, 1)]
+    sides = []
+    for sign in (-1, 1):
+        near, far = _BANDS_NM
+        room = float(np.max(sign * distance))
+        if room < near + 2:  # A short spectrum: its last 3 nm.
+            near = max(4., room - 3)
+        sides.append((sign * distance >= near) & (sign * distance <= far) & np.isfinite(spectrum))
     sides = [side for side in sides if side.sum() >= 4]
     if not sides:
         raise _NoPeak("the spectrum ends too close to the expected position")
@@ -180,7 +185,7 @@ def find_window(data, expected_nm, settings) -> Window:
         ranked = np.sort(cleaned, axis=0)
         average = ranked[:max(1, len(ranked) - max(1, round(.02 * len(ranked))))].mean(axis=0)
         inside = np.abs(wavelength - expected_nm) <= SEARCH_NM
-        beside = ~inside & (np.abs(wavelength - expected_nm) <= _BANDS_NM[1])
+        beside = (np.abs(wavelength - expected_nm) >= 4.) & (np.abs(wavelength - expected_nm) <= _BANDS_NM[1])
         if inside.sum() < 5 or not beside.any():
             raise _NoPeak("the spectrum ends too close to the expected position")
         # Rank by a high quantile over neighbours, not the maximum, so that one pixel cannot select a spectrum.

@@ -56,6 +56,12 @@ class ShgTwistFitResult:
     absolute_twist_angle_deg: float
     twist_uncertainty_deg: float
 
+    @property
+    def possible_twist_angles_deg(self) -> tuple[float, float]:
+        """The angle and the other one that fits the same data. The pattern alone cannot tell which is right."""
+        twist = self.signed_twist_angle_deg
+        return twist, twist - 60. if twist > 0 else twist + 60.
+
     def to_dict(self) -> dict[str, object]:
         return {
             "phase_period_deg": 90.0,
@@ -67,6 +73,7 @@ class ShgTwistFitResult:
             "signed_twist_angle_deg": self.signed_twist_angle_deg,
             "absolute_twist_angle_deg": self.absolute_twist_angle_deg,
             "twist_uncertainty_deg": self.twist_uncertainty_deg,
+            "possible_twist_angles_deg": list(self.possible_twist_angles_deg),
             "reference_fit": self.reference_fit.to_dict(),
             "sample_fit": self.sample_fit.to_dict(),
         }

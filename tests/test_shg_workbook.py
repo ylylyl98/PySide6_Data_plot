@@ -181,7 +181,8 @@ class ShgWorkbookTests(unittest.TestCase):
             for key in ("angular_plot", "polar_plot"):
                 with Image.open(paths[key]) as image:
                     self.assertEqual(image.format, "PNG")
-                    expected = f"Twist angle = {twist.signed_twist_angle_deg:+.5g}° ± {twist.twist_uncertainty_deg:.2g}°"
+                    expected = (f"Twist angle = {twist.signed_twist_angle_deg:+.5g}° or {twist.signed_twist_angle_deg - 60.:+.5g}° "
+                                f"± {twist.twist_uncertainty_deg:.2g}°")
                     self.assertEqual(image.info["Title"].splitlines()[0], expected)
                     self.assertNotIn("Δxc", image.info["Title"])
                     self.assertIn("xc A", image.info["Title"])

@@ -30,6 +30,9 @@ class ShgSettings:
     automatic_center: bool = False
     protect_peak: bool = False  # never take a narrow peak for a spike. Settings saved before did not.
     background_sides: str = "both"  # "left" or "right": a constant from this side only
+    # Both are false in settings saved before, so that those give the same result again.
+    automatic_window: bool = False      # find the peak and its background in every sweep
+    automatic_multiplier: bool = False  # choose angle_scale 1 or 2 from the number of lobes
 
     def integration_controls(self) -> tuple[float, float, float, float]:
         """Return the center, half-range, gap and width for symmetric-window controls."""
