@@ -187,6 +187,31 @@ class FigureIndex:
                 self._size_cache[key] = image.size
         return self._size_cache[key]
 
+    def _slice_series_candidates(self, directory, allowed, target, metadata_path, matching_files):
+        """Pictures of an exported series share the settings of their folder."""
+        from core.megasweep.slice_export import SETTINGS, slice_record, slice_records
+        if target is not None:
+            if metadata_path is not None and Path(metadata_path).resolve() != target.with_name(SETTINGS):
+                return
+            folders = {target.parent: {target.name}}
+        elif matching_files is not None:
+            folders = matching_files
+        else:
+            folders = dict.fromkeys(path.parent for path in (directory / 'Megasweep').rglob(SETTINGS))
+        for folder, names in folders.items():
+            if not (folder / SETTINGS).is_file():
+                continue
+            wanted = None if names is None else {os.path.normcase(name) for name in names}
+            for name, table in slice_records(folder).items():
+                png, csv, metadata = folder / name, folder / table, folder / SETTINGS
+                if wanted is not None and os.path.normcase(name) not in wanted:
+                    continue
+                if not all(path.is_file() and path.resolve().is_relative_to(allowed) for path in (png, csv, metadata)):
+                    continue
+                payload = slice_record(png)
+                if payload is not None:
+                    yield (png, csv, 'megasweep', 'slice', payload['parameters'], payload, metadata)
+
     def _megasweep_candidates(self, directory, allowed, target, metadata_path, matching_files):
         """Read only complete, same-stem Megasweep export trios."""
         if target is not None:
@@ -227,6 +252,7 @@ class FigureIndex:
         if target is not None and not target.is_relative_to(allowed):
             return
         yield from self._megasweep_candidates(directory, allowed, target, metadata_path, matching_files)
+        yield from self._slice_series_candidates(directory, allowed, target, metadata_path, matching_files)
         if metadata_path is not None:
             metadata = Path(metadata_path).resolve()
             # A completed export knows its exact sidecar. Keep the same

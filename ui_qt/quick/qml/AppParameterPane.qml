@@ -94,6 +94,22 @@ Basic.Control {
         next[key + ":fold"] = !isUnfolded(key)
         expandedGroups = next
     }
+    function focusField(key) {
+        function find(item) {
+            if (item.objectName === "app_parameter_" + key && item.visible) return item
+            for (let child of item.children || []) {
+                let found = find(child)
+                if (found) return found
+            }
+            return null
+        }
+        let field = find(pane)
+        if (!field) return
+        let area = scroll.contentItem, place = field.mapToItem(area.contentItem, 0, 0).y
+        if (place < area.contentY || place + field.height > area.contentY + area.height)
+            area.contentY = Math.max(0, Math.min(place - area.height / 3, area.contentHeight - area.height))
+        field.forceActiveFocus()
+    }
     onGroupsChanged: synchronizeSchema()
     Component.onCompleted: synchronizeSchema()
 

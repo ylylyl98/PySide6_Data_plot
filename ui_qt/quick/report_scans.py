@@ -87,13 +87,18 @@ def prepare(root: Path, path: Path, metadata: Path | None, workflow: str) -> Cal
     if workflow not in ("shg", "megasweep") or metadata is None:
         raise ValueError("The original scan export settings are unavailable.")
     metadata = Path(metadata)
-    expected = path.with_name("analysis_settings.json") if workflow == "shg" else path.with_suffix(".json")
+    from core.megasweep.slice_export import SETTINGS, slice_record
+    series = workflow == "megasweep" and metadata.name == SETTINGS
+    expected = (path.with_name("analysis_settings.json") if workflow == "shg"
+                else path.with_name(SETTINGS) if series else path.with_suffix(".json"))
     try:
         if (path.suffix.casefold() != ".png" or path.resolve() != path or not path.is_file()
                 or metadata != expected or metadata.resolve() != metadata or not metadata.is_file()):
             raise ValueError("The figure and its original settings must be in the same local export folder.")
         root = Path(root).resolve()
-        payload = json.loads(metadata.read_bytes())
+        payload = slice_record(path) if series else json.loads(metadata.read_bytes())
+        if payload is None:
+            raise ValueError("The settings of the exported slices do not describe this plot.")
         if workflow == "shg":
             return _shg(root, path, payload)
         return _megasweep(root, payload)

@@ -188,17 +188,26 @@ class MegasweepPlotMixin:
             self._cut_map.show(self._state['values']['cut_value'])
             self._canvas.draw_idle()
 
+    def _choose_cut(self, event):
+        value = self._cut_map.value(event)
+        self.setParameter('cut_value', value)
+        beside, data = self._result.get('_map_of_cut'), self._cached_dataset(self._state['source'], self._mode)
+        if beside is not None and data is not None and self._mode != 'Transport' and event.inaxes in self._cut_map.axes:
+            # The other coordinates go on from this very place.
+            from core.megasweep.workflow import scan_point
+            self._state['cut_point'] = scan_point(data, beside['parameters'], event.xdata, event.ydata, bool(beside['parameters']['transformed']))
+
     def _press_cut(self, event):
         if event.button == 1 and self._cut_map is not None and event.inaxes in self._cut_map.axes and self._can_step():
             self._cut_drag = True
-            self.setParameter('cut_value', self._cut_map.value(event))
+            self._choose_cut(event)
 
     def _drag_cut(self, event):
         from matplotlib.backend_tools import Cursors
         if self._cut_drag and 1 not in (getattr(event, 'buttons', None) or ()):
             self._cut_drag = False  # Released outside the window.
         if self._cut_drag and self._cut_map is not None and self._can_step():
-            self.setParameter('cut_value', self._cut_map.value(event))
+            self._choose_cut(event)
         hand = self._cut_drag or self._cut_map is not None and event.inaxes in self._cut_map.axes
         if hand != self._cut_hand:
             self._cut_hand = hand
@@ -222,6 +231,12 @@ class MegasweepPlotMixin:
             return auto_map_limits(self._result['second'] if prefix else self._result)
         return values[prefix + 'vmin'], values[prefix + 'vmax']
 
+    @staticmethod
+    def _fit_title(fig, title):
+        """The conditions stay on one line, also in a narrow window."""
+        room = fig.get_figwidth() * 72 / max(1, .55 * len(title))
+        fig.suptitle(title, fontsize=max(6, min(11, room)))
+
     def _draw_second(self, fig, ax, place):
         """The other quantity beside the map. Both share their axes, so zoom and limits are the same."""
         values, second = self._state['values'], self._result['second']
@@ -230,8 +245,9 @@ class MegasweepPlotMixin:
         image = draw_map(other, second, cmap=values['second_cmap'], vmin=low, vmax=high)
         fig.colorbar(image, ax=other, label=second.get('signal_label', ''))
         other.set(xlabel=second.get('x_label', ''), ylabel=second.get('y_label', ''))
-        other.set_title(second['title'], fontsize=11)
-        ax.title.set_fontsize(11)
+        other.set_title(second['quantity'], fontsize=11)
+        ax.set_title(self._result['quantity'], fontsize=11)
+        self._fit_title(fig, self._result['conditions'])
         self._pair_axes = ax, other
         self._pointer = _LinkedPointer(self._canvas, (ax, other))
 
@@ -269,15 +285,12 @@ class MegasweepPlotMixin:
                 fig.colorbar(image, ax=ax, label=result.get('signal_label', ''))
             ax.set(xlabel=result.get('x_label', ''), ylabel=result.get('y_label', ''))
             title = result.get('title', '')
-            # The conditions of a cut stay on one line, also in a narrow window.
-            room = fig.get_figwidth() * 72 / max(1, .55 * len(title))
-            size = max(6, min(11, room)) if result.get('kind') == 'slice' else None
             if beside:
-                fig.suptitle(title, fontsize=size or 11)
+                self._fit_title(fig, title)
                 if '_curves' in result: self._draw_curves(fig, ax, cut_places[1:])
                 self._add_cut_map(places)
-            else:
-                ax.set_title(title, fontsize=size)
+            elif not pair:
+                self._fit_title(fig, title)
             if pair: self._draw_second(fig, ax, places[1])
             if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
             if not values['y_auto']: ax.set_ylim(values['ymin'], values['ymax'])

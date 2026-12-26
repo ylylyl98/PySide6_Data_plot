@@ -97,12 +97,35 @@ ColumnLayout {
                         readonly property var number: group.descriptors[row.modelData.second] || ({})
                         spacing: 6
                         AppParameterField {
+                            visible: equation.choice.buttons !== true
                             Layout.fillWidth: true
                             Layout.minimumWidth: 76
-                            descriptor: equation.choice
+                            descriptor: equation.choice.buttons === true ? ({}) : equation.choice
                             bridge: group.bridge
                             colors: group.colors
                             showLabel: false
+                        }
+                        RowLayout {
+                            objectName: equation.choice.buttons === true ? "app_parameter_" + equation.choice.key : ""
+                            visible: equation.choice.buttons === true
+                            Layout.fillWidth: true
+                            spacing: 3
+                            Repeater {
+                                model: equation.choice.buttons === true ? equation.choice.options : []
+                                delegate: AppButton {
+                                    id: option
+                                    required property var modelData
+                                    objectName: "app_parameter_" + equation.choice.key + "_" + modelData.value
+                                    colors: group.colors
+                                    compact: true
+                                    text: modelData.label
+                                    checked: modelData.value === equation.choice.value
+                                    enabled: equation.choice.enabled !== false
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 40
+                                    onClicked: if (!checked) group.bridge.setParameter(equation.choice.key, modelData.value)
+                                }
+                            }
                         }
                         Basic.Label { text: "="; color: group.colors.text }
                         AppParameterField {

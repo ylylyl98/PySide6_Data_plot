@@ -1,0 +1,244 @@
+"""All cuts of a scan along both axes of its map: one folder for each axis, with one scale, one table of contents
+and one settings file.
+
+A folder holds a PNG and a CSV for each fixed value, a movie, ``index.csv`` and ``settings.json``. The settings hold
+what decides the content. The same settings use their folder again and only add what is missing. Others get a new one.
+"""
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timezone
+import io
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+import numpy as np
+
+from core.provenance import sha256_file
+from . import workflow as w
+from .axis_names import file_token
+from .spectral_movie import MovieCancelled, MovieOptions, export_movie, frame_limits, resolve_sequence_view
+
+FORMAT, INDEX, SETTINGS = 'dptk-megasweep-slices', 'index.csv', 'settings.json'
+VERSION = 1
+_BACKGROUNDS = {'bn': 'BN', 'n': 'N', 'p': 'P'}
+# What changes the numbers or the pictures of a series.
+_RECIPE = ('derivative', 'derivative_window', 'epsilon', 'min_points', 'exact_coordinates', 'background_role',
+           'background_average', 'background_scale', 'auto_background_scale', 'background_scale_frame', 'background_scale_x',
+           'background_scale_y', 'auto_scale_windows', 'background_scale_windows', 'cmap', 'x_reverse', 'y_reverse', 'export_dpi')
+
+
+class SeriesCancelled(InterruptedError):
+    pass
+
+
+def _axes(dataset, parameters):
+    """Both axes of the map, each with the parameters of its cuts and their fixed values."""
+    p = w._params(parameters, dataset)
+    found = []
+    for axis in w.cut_axes(dataset, p):
+        q = dict(p, view='slice', cut_type=axis['key'])
+        if axis['key'] != p['cut_type']:  # Limits of the other axis say nothing about this one.
+            q.update(y_auto=True, y_reverse=False)
+        found.append((axis, q, w.slice_choices(dataset, q)))
+    return found
+
+
+def plan(dataset, parameters):
+    """How many cuts there are along each axis, and about how many bytes they take."""
+    counts, size = [], 0
+    channels = len(dataset['energy'])
+    for axis, q, values in _axes(dataset, parameters):
+        counts.append((axis['name'], len(values)))
+        points = int(np.sum(w.slice_point_counts(dataset, q, values))) if values else 0
+        size += int(points * channels * 12.7) + len(values) * 50_000
+    return dict(counts=counts, bytes=size)
+
+
+def _write(path, content):
+    """Put a whole file in its place, or none."""
+    descriptor, name = tempfile.mkstemp(prefix='.series-', suffix='.tmp', dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            if callable(content): content(stream)
+            else: stream.write(content)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_json(path, value):
+    _write(path, json.dumps(value, default=w._json_default, indent=2, ensure_ascii=False).encode('utf-8'))
+
+
+def _settings(folder):
+    try:
+        found = json.loads((folder / SETTINGS).read_text(encoding='utf-8'))
+        return found if isinstance(found, dict) and found.get('format') == FORMAT else None
+    except (OSError, ValueError):
+        return None
+
+
+def _folder(parent, name, recipe):
+    """The folder of exactly these settings, or the next free one."""
+    known = json.loads(json.dumps(recipe, default=w._json_default))
+    pattern, numbers = re.compile(re.escape(name) + r'(?:_(\d{3,}))?', re.I), []
+    for entry in sorted(parent.iterdir()) if parent.is_dir() else ():
+        match = pattern.fullmatch(entry.name)
+        if not match: continue
+        if entry.is_dir() and (settings := _settings(entry)) and settings.get('recipe') == known: return entry
+        numbers.append(int(match[1] or 1))
+    number = max(numbers, default=0) + 1
+    return parent / (name if number == 1 else f'{name}_{number:03d}')
+
+
+def folder_name(dataset, axis, p, same_scale=True):
+    parts = ['fixed', file_token(axis['name']), w.cut_kind(dataset, p)]
+    if dataset['mode'] == 'Reflection':
+        average = {'first_frame': 'first', 'last_frame': 'last'}.get(p['background_average'], 'bg')
+        parts.append(_BACKGROUNDS.get(p['background_role'], average))
+    return '_'.join(parts + ([] if same_scale else ['own']))
+
+
+def export_slices(dataset, parameters, background_paths, directory, *, same_scale=True, cancelled=None, progress=None):
+    """Export every cut along both axes. Returns the tables of contents, settings and movies, and what failed."""
+    from io import BytesIO
+    from core.typography import undisturbed_render
+    paths, notices = [], []
+    p = w._params(parameters, dataset)
+    manual = not p['color_auto']
+    same_scale = same_scale or manual
+    series = [entry for entry in _axes(dataset, p) if entry[2]]
+    if not series: raise ValueError('No measured slices are available for export.')
+    reference, base = None, dict(source_path=dataset['source_path'], mode=dataset['mode'], diagnostics={},
+                                 background_paths=[str(Path(v).resolve()) for v in background_paths])
+    if dataset['mode'] == 'Reflection':
+        found = w.reflection_preview(dataset, p, background_paths, cancelled)
+        reference = found['background'], found['scale']
+        if found['scale_info']: p['background_scale_windows'] = found['scale_info']['windows']
+        base.update(background_role=found['background_role'], background_sources=found['background_sources'],
+                    diagnostics=dict(background_scale=found['scale'], background_scale_info=found['scale_info']))
+    else:
+        base['background_paths'] = []
+    digests = dict(source=sha256_file(dataset['source_path']), backgrounds=[sha256_file(v) for v in base['background_paths']])
+    total = sum(len(values) for _, _, values in series)
+    done = 0
+
+    class Cancel:
+        def is_set(self): return bool(cancelled and cancelled())
+    cancel = Cancel()
+
+    def check(folder):
+        if cancel.is_set(): raise SeriesCancelled(f'Export cancelled. The finished files stay in {folder.parent.name}/{folder.name}.')
+
+    for axis, q, values in series:
+        q['background_scale_windows'] = p['background_scale_windows']
+        ranges = {name: dict(auto=False, min=q[name + 'min'], max=q[name + 'max']) for name in 'xy' if not q[name + '_auto']}
+        colors = dict(min=q['vmin'], max=q['vmax']) if manual else {}
+        mode = 'manual' if manual else 'global' if same_scale else 'frame'
+        movie_options = {key: value for key, value in q['movie_options'].items() if key not in ('color_mode', 'cmap', 'x_reverse', 'y_reverse')}
+        options = MovieOptions(**movie_options, color_mode=mode, cmap=q['cmap'], x_reverse=q['x_reverse'], y_reverse=q['y_reverse'])
+        options.validate()
+        gates = w.uses_ratio(dataset, q)
+        recipe = dict(version=VERSION, digests=digests, axes=[dataset['x_name'], dataset['y_name']], cut_type=q['cut_type'],
+                      ratio=[q['ratio'], q['convention'], q['tg_is_y']] if gates else None, same_scale=same_scale, ranges=ranges, colors=colors,
+                      movie=movie_options, **{key: q[key] for key in _RECIPE})
+        parent = Path(directory)
+        folder = _folder(parent, folder_name(dataset, axis, q, same_scale), recipe)
+        folder.mkdir(parents=True, exist_ok=True)
+        make = lambda value, q=q: w.finished_cut(dataset, dict(q, cut_value=value), reference)
+        tell = lambda text: progress and progress(done, total, f"{axis['name']}: {text}")
+        tell('finding the shared scale')
+        try:
+            view = resolve_sequence_view(make, values, ranges, mode, colors, cancel=cancel)
+        except MovieCancelled:
+            check(folder)
+        shown = set(view['values'])
+        decimals, kind = w.cut_decimals(values), w.cut_kind(dataset, q)
+        description = w.cut_description(dataset, q, base['background_paths'])
+        conditions = w.measured_under(dataset)
+        settings = dict(format=FORMAT, version=VERSION, status='incomplete', created_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                        kind='slice', **base, sample=conditions.get('sample', ''), point=conditions.get('point', ''), source_sha256=digests['source'],
+                        fixed=description['fixed'], varying=description['varying'], definition=description['definition'],
+                        lever_arm_ratio=description['ratio'], lever_arm_convention=q['convention'] if gates else None,
+                        same_scale=same_scale, view={key: view[key] for key in ('xlim', 'ylim', 'clim', 'color_mode')},
+                        index=INDEX, movie=None, count=len(values), parameters=q, recipe=recipe)
+        before = _settings(folder) or {}
+        settings['created_utc'] = before.get('created_utc', settings['created_utc'])
+        if before.get('status') != 'complete': _write_json(folder / SETTINGS, settings)
+        rows = []
+
+        def write_index():
+            table = io.StringIO()
+            writer = csv.DictWriter(table, ('fixed_axis', 'fixed_value', 'unit', 'points', 'csv', 'png', 'csv_sha256', 'title'), lineterminator='\n')
+            writer.writeheader(); writer.writerows(rows)
+            content = table.getvalue().encode('utf-8')
+            if not (folder / INDEX).is_file() or (folder / INDEX).read_bytes() != content: _write(folder / INDEX, content)
+        try:
+            for number, value in enumerate(values, 1):
+                check(folder)
+                stem = w.cut_name(axis, value, decimals, kind)
+                table, png = folder / (stem + '.csv'), folder / (stem + '.png')
+                cut = make(value)
+                result = w.slice_result(dataset, dict(q, cut_value=value), base, cut)
+                if not table.is_file(): _write(table, w.slice_table(cut, description).encode('utf-8'))
+                if not png.is_file():
+                    clim = frame_limits(cut, view) if value in shown else view['clim']
+                    picture = BytesIO()
+                    with undisturbed_render():
+                        w.save_slice_png(result, picture, q, clim, view['xlim'], view['ylim'])
+                    _write(png, picture.getvalue())
+                rows.append(dict(fixed_axis=axis['name'], fixed_value=repr(float(value)), unit=axis['unit'], points=len(cut['axis_values']),
+                                 csv=table.name, png=png.name, csv_sha256=sha256_file(table), title=result['title']))
+                done += 1
+                tell(f'{number} of {len(values)} slices')
+        finally:
+            write_index()
+        movie = folder / f"fixed_{file_token(axis['name'])}_{kind}.mp4"
+        try:
+            if not movie.is_file():
+                tell('making the movie')
+                export_movie(make, view['values'], movie, options=options, cancel=cancel, view=view)
+            settings['movie'] = movie.name
+        except MovieCancelled:
+            check(folder)
+        except Exception as exc:
+            notices.append(f"The {axis['name']} movie could not be made: {str(exc) or type(exc).__name__}")
+        settings['status'] = 'complete'
+        if before != json.loads(json.dumps(settings, default=w._json_default)): _write_json(folder / SETTINGS, settings)
+        paths += [folder / INDEX, folder / SETTINGS, *([movie] if settings['movie'] else [])]
+    return [str(path) for path in paths], notices
+
+
+def slice_records(folder):
+    """The pictures of a series, by name, with their tables."""
+    if _settings(Path(folder)) is None: return {}
+    try:
+        with (Path(folder) / INDEX).open(encoding='utf-8', newline='') as stream:
+            return {row['png']: row['csv'] for row in csv.DictReader(stream)}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def slice_record(png):
+    """The recipe of one picture of a series, as a single save would have written it beside the picture, or None."""
+    png = Path(png)
+    settings = _settings(png.parent)
+    if settings is None: return None
+    try:
+        with (png.parent / INDEX).open(encoding='utf-8', newline='') as stream:
+            row = next((row for row in csv.DictReader(stream) if row['png'] == png.name), None)
+        if row is None: return None
+        view = settings['view']
+        shown = dict(cut_value=float(row['fixed_value']))
+        for name, low, high, auto in (('xlim', 'xmin', 'xmax', 'x_auto'), ('ylim', 'ymin', 'ymax', 'y_auto'), ('clim', 'vmin', 'vmax', 'color_auto')):
+            if view[name] is not None: shown.update({low: view[name][0], high: view[name][1], auto: False})
+        return dict({key: settings.get(key) for key in ('source_path', 'mode', 'kind', 'background_paths', 'background_role',
+                                                        'background_sources', 'diagnostics')},
+                    title=row['title'], units={}, parameters=dict(settings['parameters'], **shown))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None

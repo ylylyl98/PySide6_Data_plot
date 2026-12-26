@@ -1,5 +1,13 @@
 """Axis columns of a scan and how their coordinates are written, without the analysis libraries."""
 import math
+import re
+
+from core.megasweep import display_axis_name
+
+# A magnetic field is not the electric field of two gates.
+_MAGNETIC = re.compile(r"(?i:magnet|(?:^|_)b_?field)|\((?:m?T)\)|_m?T(?=_|\s|$)")
+_UNITS = {"V", "mV", "T", "mT", "K", "mK", "A", "mA", "uA", "µA", "nA", "pA", "deg", "W", "mW", "uW", "µW", "nW", "nm", "um", "µm", "Hz", "kHz"}
+_ROLE_NAMES = {"tg": "TG", "bg": "BG", "doping": "Doping", "efield": "E-field", "vbias": "Vbias"}
 
 
 def normalize_axis_name(name):
@@ -13,6 +21,8 @@ def classify_axis_role(name):
 
     Returns one of: 'tg', 'bg', 'doping', 'efield', 'vbias', or 'unknown'.
     """
+    if _MAGNETIC.search(str(name)):
+        return 'unknown'
     text = normalize_axis_name(name)
     role_tokens = [
         ('doping', ('dopingset', 'doping', 'carrierdensity', 'carrier', 'density')),
@@ -71,16 +81,19 @@ def guess_sweep_axis_columns(columns):
                 return y_marked, x_marked
         return x_marked, y_marked
 
+    # A readback of the gates beside the set values of other axes does not make them the scan axes.
+    asked = [column for column in candidates if not normalize_axis_name(column).endswith("meas")]
+
     def first_with_role(role, exclude=""):
-        for column in candidates:
+        for column in pool:
             if column != exclude and classify_axis_role(column) == role:
                 return column
         return ""
 
-    for x_role, y_role in (
-        ("doping", "efield"),
-        ("doping", "vbias"),
-        ("bg", "tg"),
+    for pool, x_role, y_role in (
+        *((asked, *pair) for pair in (("doping", "efield"), ("doping", "vbias"), ("bg", "tg"),
+                                      ("efield", "vbias"), ("bg", "vbias"), ("tg", "vbias"))),
+        *((candidates, *pair) for pair in (("doping", "efield"), ("doping", "vbias"), ("bg", "tg"))),
     ):
         x_guess = first_with_role(x_role)
         y_guess = first_with_role(y_role, exclude=x_guess)
@@ -90,6 +103,27 @@ def guess_sweep_axis_columns(columns):
     x_guess = candidates[0]
     y_guess = next((column for column in candidates if column != x_guess), "")
     return x_guess, y_guess
+
+
+def axis_quantity(column):
+    """The name and unit of a scan axis. A name that is not known stays as it is written, and no unit is guessed."""
+    text = display_axis_name(str(column).strip())
+    unit = ""
+    if match := re.fullmatch(r"(.*?)\s*\(([^()]*)\)", text):
+        text, unit = match[1], match[2].strip()
+    else:
+        head, _, tail = text.rpartition("_")
+        if head and tail in _UNITS:
+            text, unit = head, tail
+    if name := _ROLE_NAMES.get(classify_axis_role(column)):
+        return name, unit or "V"
+    return text, unit
+
+
+def file_token(name):
+    """A quantity as it is written in folder and file names."""
+    known = {"Doping": "doping", "E-field": "Efield"}
+    return known.get(name) or re.sub(r"[^\w.-]+", "-", name).strip("-.")[:24] or "axis"
 
 
 def axis_decimals(values):

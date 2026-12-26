@@ -164,10 +164,10 @@ def main(temp):
         bridge.setParameter("view", "rc_energy")
         bridge.setParameter("energy_target", energy)
         ready(bridge)
-        assert fields(bridge) == dict(transformed=False, save_both_maps=True, convention="TG+rBG", ratio=RATIO), fields(bridge)
+        assert bridge.snapshot["coordinateButtons"] and fields(bridge) == dict(save_both_maps=True, convention="TG+rBG", ratio=RATIO), fields(bridge)
         # One map alone is saved as before: its name, and settings without the choices of the page.
         bridge.setParameter("save_both_maps", False)
-        assert bridge._current() and set(fields(bridge)) == {"transformed", "save_both_maps"}
+        assert bridge._current() and set(fields(bridge)) == {"save_both_maps"}
         single = save(bridge)
         assert [p.name for p in single] == [f"rc_at_{energy}eV" + x for x in (".csv", ".png", ".json")], single
         recipe = json.loads(single[2].read_text(encoding="utf-8"))["parameters"]
@@ -203,6 +203,7 @@ def main(temp):
         ready(bridge)
     # A measured doping and a measured TG as spectral cuts.
     for cut, fixed in (("doping", float(TG[0] + RATIO * BG[0])), ("y", float(TG[1]))):
+        bridge.setParameter("transformed", cut == "doping")
         bridge.setParameter("cut_type", cut)
         bridge.setParameter("cut_value", fixed)
         bridge.setParameter("view", "slice")
@@ -210,6 +211,7 @@ def main(temp):
         assert "save_both_maps" not in fields(bridge)
         if cut == "y":
             assert np.array_equal(np.sort(bridge._result["data"]["axis_values"]), BG)
+        bridge.setParameter("transformed", False)
         bridge.setParameter("view", "rc_energy")
         ready(bridge)
     # A typed ratio stays, also after a restart. An untouched one follows the record again.

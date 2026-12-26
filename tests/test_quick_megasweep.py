@@ -123,7 +123,7 @@ with TemporaryDirectory() as directory:
         def gate_fields():
             return {f['key']: f for group in bridge.snapshot['parameterGroups']
                     if group['key'] == 'coordinates' for f in group['fields']}
-        assert set(gate_fields()) == {'transformed'}
+        assert not gate_fields() and not bridge.snapshot['coordinateButtons']
         bridge.setParameter('transformed', True)
         assert [o['label'] for o in gate_fields()['tg_is_y']['options']] == ['Y (y)', 'X (x)']
         bridge.setParameter('convention', 'rTG+BG')
@@ -131,12 +131,12 @@ with TemporaryDirectory() as directory:
         assert definitions['value'] == 'rTG+BG' and len(definitions['options']) == 2
         assert [item['label'].splitlines() for item in definitions['options']] == [
             ['D = TG + r × BG', 'E = TG − r × BG'], ['D = r × TG + BG', 'E = r × TG − BG']]
-        assert set(gate_fields()) == {'transformed', 'tg_is_y', 'convention', 'ratio'}
+        assert set(gate_fields()) == {'tg_is_y', 'convention', 'ratio'}
         bridge.setParameter('transformed', False)
         bridge.setParameter('convention', 'TG+rBG')
         assert groups['processing']['title'] == 'Energy window'
         assert {f['key'] for f in groups['processing']['fields']} == {'auto_energy_window', 'energy_min', 'energy_max'}
-        assert list(groups) == ['data', 'coordinates', 'processing']
+        assert list(groups) == ['data', 'processing']
         reference_groups = {g['key']: g for g in bridge.snapshot['referenceParameterGroups']}
         assert {f['key'] for f in reference_groups['background_normalization']['fields']} == {'auto_background_scale', 'background_average', 'background_scale'}
         for view, expected in [('rc_energy', {'auto_energy_target', 'energy_target'}), ('rc_peak', {'auto_energy_window', 'energy_min', 'energy_max'}), ('ibias', set())]:

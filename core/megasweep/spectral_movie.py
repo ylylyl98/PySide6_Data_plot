@@ -437,21 +437,23 @@ def _publish_pair(partial, destination, info, cancel=None, progress=None):
 
 
 def export_movie(cut_factory, values, destination, options=None, ranges=None, colors=None,
-                 metadata=None, progress=None, cancel=None):
+                 metadata=None, progress=None, cancel=None, *, view=None):
+    """Write one movie. With a ``view`` it belongs to a series: it has that scale and name, and no settings file."""
     cache = SpectralSliceCache(cut_factory)
     try:
-        return _export_movie(cache, values, destination, options, ranges, colors, metadata, progress, cancel)
+        return _export_movie(cache, values, destination, options, ranges, colors, metadata, progress, cancel, view)
     finally:
         cache.close()
 
 
-def _export_movie(cache, values, destination, options, ranges, colors, metadata, progress, cancel):
+def _export_movie(cache, values, destination, options, ranges, colors, metadata, progress, cancel, view=None):
     options = options or MovieOptions()
     options.validate()
     _check_cancel(cancel)
     ffmpeg = find_ffmpeg()
-    view = resolve_sequence_view(cache.get_cut, values, ranges, options.color_mode, colors,
-                                 progress, cancel, cache.statistics)
+    series = view is not None
+    view = view or resolve_sequence_view(cache.get_cut, values, ranges, options.color_mode, colors,
+                                         progress, cancel, cache.statistics)
     segments = timeline(len(view['values']), options)
     reuse_images = len(segments) > len({index for index, _ in segments})
     total = sum(count for _, count in segments)
@@ -516,6 +518,9 @@ def _export_movie(cache, values, destination, options, ranges, colors, metadata,
                     requested_values=[float(value) for value in values], skipped=view['skipped'],
                     view=view, frame_count=total, duration_s=total / options.fps,
                     segments=segments, metadata=metadata or {}, validation='FFmpeg full decode passed')
+        if series:
+            os.replace(partial, destination)
+            return dict(path=str(destination), info=info)
         target, sidecar = _publish_pair(partial, destination, info, cancel, progress)
         return dict(path=str(target), sidecar=str(sidecar), info=info)
     finally:

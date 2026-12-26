@@ -93,7 +93,7 @@ class MegasweepExportTests(unittest.TestCase):
             self.assertEqual(plot_labels, [('Doping', 'Vbias'), ('Energy (eV)', 'Vbias')])
             self.assertEqual(pd.read_csv(map_csv).columns.tolist(), [x_column, y_column, 'PL intensity'])
             cut_columns = pd.read_csv(cut_csv).columns.tolist()
-            self.assertEqual((cut_columns[0], cut_columns[-1]), (y_column, f'fixed_{x_column}'))
+            self.assertEqual((cut_columns[0], cut_columns[3]), ('Vbias (V)', 'fixed_axis'))
 
     def test_png_canvas_and_data_rectangle_match_across_maps_and_cuts(self):
         import matplotlib as mpl
@@ -168,9 +168,9 @@ class MegasweepExportTests(unittest.TestCase):
             reference.write_text('700,710,720,730,740\n1,1,1,1,1\n')
             data = load_dataset(source, 'Reflection')
             for view, feature, title, stem in (
-                ('rc_energy', 'auto', 'RC at 1.75 eV', 'rc_at_1.75eV'),
-                ('rc_p2p', 'auto', 'RC peak-to-peak (1.67–1.78 eV)', 'rc_p2p_1.67-1.78eV'),
-                ('rc_peak', 'dip', 'RC dip position, 1.67–1.78 eV', 'rc_position_dip_1.67-1.78eV'),
+                ('rc_energy', 'auto', 'RC at 1.75 eV · custom background', 'rc_at_1.75eV'),
+                ('rc_p2p', 'auto', 'RC peak-to-peak 1.67–1.78 eV · custom background', 'rc_p2p_1.67-1.78eV'),
+                ('rc_peak', 'dip', 'RC dip position 1.67–1.78 eV · custom background', 'rc_position_dip_1.67-1.78eV'),
             ):
                 with self.subTest(view=view):
                     params = dict(view=view, rc_feature=feature, energy_target=1.75, energy_min=1.67,

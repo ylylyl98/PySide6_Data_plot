@@ -21,6 +21,7 @@ Basic.Control {
     Connections {
         target: panel.bridge
         ignoreUnknownSignals: true
+        function onRatioNeeded() { Qt.callLater(() => scanParameters.focusField("ratio")) }
         function onOperationCompleted(kind, elapsed) {
             if (kind === "background-preview" && panel.state.reflectionPreviewVisible)
                 panel.backgroundOpen = false
@@ -165,6 +166,7 @@ Basic.Control {
             font.pixelSize: 11
         }
         AppParameterPane {
+            id: scanParameters
             objectName: "megasweep_scan_parameters"
             Layout.fillWidth: true
             Layout.fillHeight: true

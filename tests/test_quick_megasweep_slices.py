@@ -120,6 +120,7 @@ def main(temp):
     workflow.analyze = analyze
     assert drawn == [6.5], drawn
     # Doping and E-field offer only values that several points share, within the tolerance of a cut.
+    change("transformed", True)
     change("cut_type", "doping")
     assert bridge.snapshot["values"]["ratio"] == RATIO and bridge._current()
     change("ratio", 1.)
@@ -138,7 +139,7 @@ def main(temp):
     # The figure states its conditions in one line, and its file is named by them.
     bridge.selectFiles([str(tables["PIXIS"])])
     settle()
-    change("view", "slice"); change("cut_type", "y"); change("cut_value", -2)
+    change("transformed", False); change("view", "slice"); change("cut_type", "y"); change("cut_value", -2)
     title = bridge._result["title"]
     assert "\n" not in title and title.startswith("YZ900 · pa · ") and "PIXIS 760 nm" in title, title
     assert "TG = -2 V" in title.replace("−", "-") and "None" not in title and " K" not in title, title
@@ -153,7 +154,8 @@ def main(temp):
         png = next(p for p in saved if p.suffix == ".png")
         assert json.loads(png.with_suffix(".json").read_text(encoding="utf-8"))["title"] == bridge._result["title"]
         names.add(png.name)
-    assert names == {"slice_y_-2.png", "slice_y_1.png"}, names
+    assert names == {"fixed_TG_-2.000V_PL.png", "fixed_TG_+1.000V_PL.png"}, names
+    change("transformed", True)
     change("cut_type", "efield")
     title = bridge._result["title"]
     assert "E = " in title and "r = 1 " in title, title

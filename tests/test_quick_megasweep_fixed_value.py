@@ -127,7 +127,7 @@ def main(temp):
     assert keys[0] == "slice" and "slice_points" not in keys, keys
     names = [f["key"] for g in bridge.snapshot["parameterGroups"] for f in g["fields"]]
     assert "cut_coordinates" not in names and "cut_axis" not in names, names
-    assert set(options(bridge)) == {"BG", "TG", "Doping (D)", "E-field (E)"}, options(bridge)
+    assert options(bridge) == {"BG": "x", "TG": "y"} and group(bridge)["fields"][0]["buttons"], options(bridge)
     change(bridge, "cut_type", options(bridge)["BG"])
     fields = {f["key"]: f for f in group(bridge)["fields"]}
     assert fields["cut_value"]["unit"] == "V" and "exact_coordinates" not in fields, fields
@@ -240,7 +240,7 @@ def main(temp):
                                     *(",".join(map(str, [x, y, *(10 + x + y + np.arange(20))])) for x in range(4) for y in range(5))]), encoding="utf-8")
         bridge = opened(first, plain)
         change(bridge, "x_column", first); change(bridge, "y_column", second); change(bridge, "view", "slice")
-        assert set(options(bridge).values()) == {"x", "y"} | (set() if known else {"doping", "efield"}), options(bridge)
+        assert set(options(bridge).values()) == {"x", "y"} and not bridge.snapshot["coordinateButtons"], options(bridge)
         bridge.close()
 
     transport = root / "megasweep" / "transport.csv"

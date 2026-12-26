@@ -39,7 +39,27 @@ Rectangle {
             ToolbarButton { objectName: "megasweep_spectral_cut"; text: "Spectral cut"; visible: page.state.mode === "Reflection"; checked: !page.state.reflectionPreviewVisible && page.state.values?.view === "slice"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: if (!checked) page.bridge.invoke("show-spectral-cut") }
             ToolbarButton { objectName: "megasweep_slice_previous"; text: "‹ Previous"; description: "Previous value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-previous") }
             ToolbarButton { objectName: "megasweep_slice_next"; text: "Next ›"; description: "Next value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-next") }
-            ToolbarButton { objectName: "megasweep_export_batch"; text: "Batch export"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: page.bridge.invoke("export-batch") }
+            RowLayout {
+                id: series
+                readonly property var plan: page.state.sliceExport || ({})
+                visible: page.state.values?.view === "slice" && !page.state.reflectionPreviewVisible
+                spacing: 6
+                ToolbarButton { objectName: "megasweep_export_batch"; text: "Export all slices"; primary: true; enabled: !page.state.busy && page.state.canExport === true; onClicked: page.bridge.invoke("export-batch") }
+                Basic.CheckBox {
+                    id: sameScale
+                    objectName: "megasweep_same_scale"
+                    visible: page.state.mode !== "Transport"
+                    text: "Same color scale"
+                    checked: series.plan.sameScale === true
+                    enabled: !page.state.busy && series.plan.canChoose === true
+                    spacing: 4
+                    padding: 0
+                    implicitHeight: 26
+                    contentItem: Text { leftPadding: sameScale.indicator.width + sameScale.spacing; text: sameScale.text; color: sameScale.enabled ? page.colors.text : page.colors.muted; verticalAlignment: Text.AlignVCenter }
+                    onToggled: page.bridge.setSameScale(checked)
+                }
+                Basic.Label { objectName: "megasweep_series_plan"; visible: text.length > 0; text: series.plan.plan || ""; color: page.colors.muted; font.pixelSize: 11 }
+            }
             ToolbarButton { objectName: "megasweep_export_video"; text: "Export video…"; visible: page.state.mode !== "Transport"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: movieDialog.open() }
             RowLayout {
                 spacing: 3
@@ -120,6 +140,15 @@ Rectangle {
                     onValueModified: page.bridge.setReferencePoint(referencePicker.point.x, referencePicker.point.y, value)
                 }
             }
+        }
+        RowLayout {
+            objectName: "megasweep_coordinates"
+            visible: page.state.coordinateButtons === true && !page.state.reflectionPreviewVisible
+            Layout.leftMargin: 8
+            Layout.topMargin: 4
+            spacing: 3
+            ToolbarButton { objectName: "megasweep_coordinates_gates"; text: "BG–TG"; checked: page.state.values?.transformed !== true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(false) }
+            ToolbarButton { objectName: "megasweep_coordinates_doping"; text: "Doping–E-field"; checked: page.state.values?.transformed === true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(true) }
         }
         Basic.SplitView {
             Layout.fillWidth: true
