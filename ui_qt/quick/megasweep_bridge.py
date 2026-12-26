@@ -352,7 +352,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             backgroundRoleOptions=[dict(value=role, label=label) for role, label in _BACKGROUND_OPTIONS], summary=summary, plotTool=self._plot_tool,
             movieOptions=self._movie_options(), moviePreviewUrl=self._movie_preview, moviePreviewStatus=self._status, movieError=self._movie_error, moviePreviewFrameIndex=self._preview_frame, moviePreviewFrameCount=self._preview_count, movieDuration=self._preview_duration, moviePreviewBusy=self._busy and self._operation == 'preview',
             movieExportBusy=self._busy and self._operation == 'export' and self._movie_export,
-            movieExportProgress=self._movie_progress,
+            movieExportProgress=self._movie_progress, exportProgress=self._movie_progress if self._busy and self._operation == 'export' else -1.,
             resultPaths=list(self._result_paths), inspectionVisible=bool(result) or former, canStepSlice=self._can_step(), workspaceMessage=self._error or self._status)
 
     def _can_step(self):

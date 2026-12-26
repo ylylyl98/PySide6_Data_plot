@@ -121,7 +121,7 @@ class SliceExportTests(unittest.TestCase):
         data, background = self.scan()
         out, seen = self.root / "out", []
         with self.assertRaises(SeriesCancelled):
-            export_slices(data, settings(), background, out, cancelled=lambda: any("2 of 4" in text for text in seen),
+            export_slices(data, settings(), background, out, cancelled=lambda: any("BG: 2 of 4" in text for text in seen),
                           progress=lambda current, total, text: seen.append(text))
         folder = out / "fixed_BG_DRR_N"
         self.assertEqual(len(list(folder.glob("*.png"))), 2)
@@ -133,6 +133,89 @@ class SliceExportTests(unittest.TestCase):
         self.assertEqual({path: path.stat().st_mtime_ns for path in kept}, kept)
         self.assertEqual((len(table(folder / "index.csv")), sorted(p.name for p in out.iterdir())),
                          (4, ["fixed_BG_DRR_N", "fixed_TG_DRR_N"]))
+
+    def test_every_movie_has_the_slices_of_the_series(self):
+        from core.megasweep.workflow import MoviePreviewSession, export_video, preview_video, slice_choices, slice_values
+        gates = tuple(np.linspace(-2, 2, 13).round(4))
+        data, background = self.scan(first=gates, second=gates)
+        p = settings(transformed=True, ratio=1.)
+        p.update(cut_type="doping", movie_options=dict(width=320, height=240, fps=10, hold=.1))
+        choices, every = slice_choices(data, p), slice_values(data, p)
+        self.assertLess(len(choices), len(every), "The corners have no short cuts")
+        out = self.root / "out"
+        export_slices(data, p, background, out)
+        folder = out / "fixed_doping_DRR_N"
+        record = json.loads((folder / "settings.json").read_text())
+        np.testing.assert_allclose([float(row["fixed_value"]) for row in table(folder / "index.csv")], choices)
+
+        def video(name, **more):
+            return json.loads(Path(export_video(data, dict(p, **more), background, self.root / name)[1]).read_text())
+        def frames(path):
+            from imageio_ffmpeg import count_frames_and_secs
+            return count_frames_and_secs(str(path))[0]
+        alone = video("alone")
+        np.testing.assert_allclose(alone["values"], choices)
+        self.assertEqual(alone["skipped"], [])
+        for key in ("xlim", "ylim", "clim"): self.assertEqual(alone["view"][key], record["view"][key], key)
+        self.assertEqual((frames(folder / record["movie"]), frames(next((self.root / "alone").glob("*.mp4")))), (len(choices),) * 2)
+        session = MoviePreviewSession(data, p, background)
+        self.addCleanup(session.close)
+        self.assertEqual(session.frame_count, len(choices))
+        self.assertEqual(preview_video(data, p, background)["values"], choices)
+        # Typed ends count as they are, with the short cuts in the corners. One is enough.
+        for more, expected in ((dict(movie_first=every[0] - 1), every), (dict(movie_first=every[1], movie_last=0.), [v for v in every if every[1] <= v <= 0]),
+                               (dict(movie_stride=2), choices[::2])):
+            session = MoviePreviewSession(data, dict(p, **more), background)
+            self.addCleanup(session.close)
+            np.testing.assert_allclose(session._view["values"],
+                                       [v for v in expected if v not in {s["value"] for s in session._view["skipped"]}])
+            self.assertLessEqual({s["value"] for s in session._view["skipped"]}, {every[0], every[-1]}, "Only single points cannot be drawn")
+
+    def test_a_cancel_before_the_first_file_leaves_no_folder(self):
+        data, background = self.scan()
+        out, seen = self.root / "out", []
+        with self.assertRaisesRegex(SeriesCancelled, "Nothing was saved"):
+            export_slices(data, settings(), background, out, cancelled=lambda: any("scale, 2 of 4" in text for text in seen),
+                          progress=lambda current, total, text: seen.append(text))
+        self.assertFalse(out.exists() and list(out.iterdir()))
+        with self.assertRaisesRegex(SeriesCancelled, "Nothing was saved"):
+            export_slices(data, settings(), background, out, cancelled=lambda: True)
+        self.assertFalse(out.exists() and list(out.iterdir()))
+        export_slices(data, settings(), background, out)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["fixed_BG_DRR_N", "fixed_TG_DRR_N"])
+
+    def test_a_cancel_says_what_is_complete(self):
+        data, background = self.scan()
+        out = self.root / "out"
+
+        def stop_at(text):
+            seen = []
+            with self.assertRaises(SeriesCancelled) as caught:
+                export_slices(data, settings(), background, out, cancelled=lambda: any(text in line for line in seen),
+                              progress=lambda current, total, line: seen.append(line))
+            return str(caught.exception)
+        status = lambda name: json.loads((out / name / "settings.json").read_text())["status"]
+        self.assertEqual(stop_at("BG: video frame 3 "), "Export cancelled. fixed_BG_DRR_N is incomplete. Export again to add the rest.")
+        self.assertEqual((status("fixed_BG_DRR_N"), list((out / "fixed_BG_DRR_N").glob("*.mp4")), list((out / "fixed_BG_DRR_N").glob(".movie*"))),
+                         ("incomplete", [], []))
+        self.assertEqual(stop_at("TG: finding"), "Export cancelled. fixed_BG_DRR_N is complete.")
+        self.assertEqual((status("fixed_BG_DRR_N"), (out / "fixed_TG_DRR_N").exists()), ("complete", False))
+        # A complete folder stays complete, unless a file is missing.
+        before = {path: path.read_bytes() for path in out.rglob("*.*")}
+        self.assertEqual(stop_at("BG: 2 of 4"), "Export cancelled. fixed_BG_DRR_N is unchanged.")
+        self.assertEqual({path: path.read_bytes() for path in out.rglob("*.*")}, before)
+        sorted((out / "fixed_BG_DRR_N").glob("*.png"))[-1].unlink()
+        self.assertIn("incomplete", stop_at("BG: 2 of 4"))
+        self.assertEqual(status("fixed_BG_DRR_N"), "incomplete")
+
+    def test_progress_rises_to_the_end(self):
+        data, background = self.scan()
+        steps = []
+        export_slices(data, settings(), background, self.root / "out", progress=lambda current, total, text: steps.append((current / total, text)))
+        shares = [share for share, _ in steps]
+        self.assertEqual(shares, sorted(shares))
+        self.assertAlmostEqual(shares[-1], 1)
+        self.assertTrue({"BG: 1 of 4 slices", "TG: 3 of 3 slices"} <= {text for _, text in steps})
 
     def test_a_failed_movie_keeps_the_pictures(self):
         data, background = self.scan()

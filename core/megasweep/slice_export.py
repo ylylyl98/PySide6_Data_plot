@@ -84,6 +84,17 @@ def series_settings(folder):
         return None
 
 
+def _has_all_files(folder, settings):
+    """Whether every file that a finished series names is still there."""
+    try:
+        with (folder / INDEX).open(encoding='utf-8', newline='') as stream:
+            rows = list(csv.DictReader(stream))
+        names = [settings['movie'], *(row[key] for row in rows for key in ('csv', 'png'))]
+        return len(rows) == settings['count'] and all((folder / name).is_file() for name in names if name)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _folder(parent, name, recipe):
     """The folder of exactly these settings, or the next free one."""
     known = json.loads(json.dumps(recipe, default=w._json_default))
@@ -119,7 +130,10 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
     reference, base = None, dict(source_path=dataset['source_path'], mode=dataset['mode'], diagnostics={},
                                  background_paths=[str(Path(v).resolve()) for v in background_paths])
     if dataset['mode'] == 'Reflection':
-        found = w.reflection_preview(dataset, p, background_paths, cancelled)
+        try:
+            found = w.reflection_preview(dataset, p, background_paths, cancelled)
+        except InterruptedError as exc:
+            raise SeriesCancelled('Export cancelled. Nothing was saved.') from exc
         reference = found['background'], found['scale']
         if found['scale_info']: p['background_scale_windows'] = found['scale_info']['windows']
         base.update(background_role=found['background_role'], background_sources=found['background_sources'],
@@ -127,15 +141,21 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
     else:
         base['background_paths'] = []
     digests = dict(source=sha256_file(dataset['source_path']), backgrounds=[sha256_file(v) for v in base['background_paths']])
-    total = sum(len(values) for _, _, values in series)
-    done = 0
+    total = 2 * sum(len(values) for _, _, values in series)  # Each cut is drawn as a picture and for the movie.
+    done, finished = 0, []
 
     class Cancel:
         def is_set(self): return bool(cancelled and cancelled())
     cancel = Cancel()
 
     def check(folder):
-        if cancel.is_set(): raise SeriesCancelled(f'Export cancelled. The finished files stay in {folder.parent.name}/{folder.name}.')
+        if not cancel.is_set(): return
+        parts = ['Export cancelled.', *(f'{name} is complete.' for name in finished)]
+        if (series_settings(folder) or {}).get('status') == 'incomplete':
+            parts.append(f'{folder.name} is incomplete. Export again to add the rest.')
+        elif folder.is_dir(): parts.append(f'{folder.name} is unchanged.')
+        elif not finished: parts.append('Nothing was saved.')
+        raise SeriesCancelled(' '.join(parts))
 
     for axis, q, values in series:
         q['background_scale_windows'] = p['background_scale_windows']
@@ -151,12 +171,11 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                       movie=movie_options, **{key: q[key] for key in _RECIPE})
         parent = Path(directory)
         folder = _folder(parent, folder_name(dataset, axis, q, same_scale), recipe)
-        folder.mkdir(parents=True, exist_ok=True)
         make = lambda value, q=q: w.finished_cut(dataset, dict(q, cut_value=value), reference)
         tell = lambda text: progress and progress(done, total, f"{axis['name']}: {text}")
-        tell('finding the shared scale')
         try:
-            view = resolve_sequence_view(make, values, ranges, mode, colors, cancel=cancel)
+            view = resolve_sequence_view(make, values, ranges, mode, colors, cancel=cancel, progress=lambda current, count, _:
+                                         tell(f'finding the shared scale, {current} of {count} slices'))
         except MovieCancelled:
             check(folder)
         shown = set(view['values'])
@@ -171,7 +190,10 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                         index=INDEX, movie=None, count=len(values), parameters={k: v for k, v in q.items() if k not in (*w.TRACK_KEYS, 'peak_method')}, recipe=recipe)
         before = series_settings(folder) or {}
         settings['created_utc'] = before.get('created_utc', settings['created_utc'])
-        if before.get('status') != 'complete': _write_json(folder / SETTINGS, settings)
+        whole = before.get('status') == 'complete' and _has_all_files(folder, before)
+        check(folder)
+        folder.mkdir(parents=True, exist_ok=True)  # Not before its scale is known, so that a cancel leaves no empty folder.
+        if not whole: _write_json(folder / SETTINGS, settings)
         rows = []
 
         def write_index():
@@ -199,21 +221,26 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                 done += 1
                 tell(f'{number} of {len(values)} slices')
         finally:
-            write_index()
+            if not whole or len(rows) == len(values): write_index()  # A cancel does not shorten a complete table.
         movie = folder / f"fixed_{file_token(axis['name'])}_{kind}.mp4"
         try:
             if not movie.is_file():
-                tell('making the movie')
-                export_movie(make, view['values'], movie, options=options, cancel=cancel, view=view)
+                def encoded(current, count, _, done=done, slices=len(values)):
+                    if progress:
+                        text = f'video frame {current} of {count}' if count else 'checking the video'
+                        progress(done + slices * (current / count if count else 1), total, f"{axis['name']}: {text}")
+                export_movie(make, view['values'], movie, options=options, cancel=cancel, view=view, progress=encoded)
             settings['movie'] = movie.name
         except MovieCancelled:
             check(folder)
         except Exception as exc:
             notices.append(f"The {axis['name']} movie could not be made: {str(exc) or type(exc).__name__}")
+        done += len(values)
         settings['movie_sha256'] = sha256_file(movie) if settings['movie'] else None
         settings['cover'] = rows[len(rows) // 2]['png']  # The picture that stands for the series in a report.
         settings['status'] = 'complete'
         if before != json.loads(json.dumps(settings, default=w._json_default)): _write_json(folder / SETTINGS, settings)
+        finished.append(folder.name)
         paths += [folder / INDEX, folder / SETTINGS, *([movie] if settings['movie'] else []), folder / settings['cover']]
     return [str(path) for path in paths], notices
 

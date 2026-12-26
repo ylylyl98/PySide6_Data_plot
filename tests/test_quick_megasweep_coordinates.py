@@ -123,6 +123,28 @@ def main(temp):
     names = {path.parent.name for path in export(bridge)}
     assert names == {"fixed_doping_DRR_bg", "fixed_Efield_DRR_bg"}, names
     bridge.setCoordinates(False); settle(bridge)
+    # The page stays usable while a series is made: it counts the slices, leaves the settings alone and can stop.
+    shown, longest, until_all = [], 0., time.monotonic() + 40
+    bridge.snapshotChanged.connect(count := lambda: shown.append((bridge.snapshot["exportProgress"], bridge.snapshot["status"])))
+    bridge.invoke("export-batch")
+    assert bridge.snapshot["busy"] and not bridge.snapshot["canExport"], "The export did not go to the background"
+    last = time.monotonic()
+    while bridge.snapshot["busy"]:
+        app.processEvents()
+        longest, last = max(longest, time.monotonic() - last), time.monotonic()
+        if any("video frame" in text for _, text in shown) and not bridge._cancel.is_set():
+            bridge.setParameter("cut_value", -2.)
+            assert bridge.snapshot["values"]["cut_value"] != -2.
+            bridge.invoke("cancel")
+        time.sleep(.002)
+        assert last < until_all, bridge.snapshot["status"]
+    bridge.snapshotChanged.disconnect(count)
+    assert longest < .5, longest
+    assert any(0 < share < 1 for share, _ in shown) and any(" of 5 slices" in text for _, text in shown), shown
+    assert "is incomplete. Export again" in bridge.snapshot["status"] and not bridge.snapshot["error"], bridge.snapshot["status"]
+    folder, = [p.parent for p in temp.rglob("settings.json") if json.loads(p.read_text(encoding="utf-8")).get("status") == "incomplete"]
+    names = {path.parent.name for path in export(bridge)}
+    assert folder.name in names and json.loads((folder / "settings.json").read_text(encoding="utf-8"))["status"] == "complete"
     bridge.setSameScale(False)
     names = {path.parent.name for path in export(bridge)}
     assert len(names) == 2 and all(name.endswith("_own") and ("BG" in name or "TG" in name) for name in names), names

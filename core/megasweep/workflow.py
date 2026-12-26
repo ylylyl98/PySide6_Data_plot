@@ -248,6 +248,15 @@ def slice_choices(dataset,parameters):
     return [v for v,n in zip(values,counts) if n >= .2*counts.max()]
 
 
+def movie_values(dataset,p):
+    """The fixed values of a movie: those of an exported series, or all measured ones between typed ends."""
+    from .spectral_movie import select_values
+    first,last=p.get('movie_first'),p.get('movie_last')
+    typed=first is not None or last is not None
+    values=slice_values(dataset,p) if typed else slice_choices(dataset,p) or slice_values(dataset,p)
+    return select_values(values,first,last,p.get('movie_stride',1))
+
+
 def _fixed_axis(dataset,p,cut):
     """Short name and unit of the fixed axis."""
     names={'tg':'TG','bg':'BG','doping':'D','efield':'E','vbias':'Vbias'}
@@ -816,13 +825,13 @@ def export_batch(dataset,parameters,background_paths,directory,cancelled=None):
 
 
 def export_video(dataset,parameters,background_paths,directory,cancelled=None,*,progress=None):
-    from .spectral_movie import MovieOptions, export_movie, select_values
+    from .spectral_movie import MovieOptions, export_movie
     p=_params(parameters, dataset)
     if dataset['mode']=='Transport': raise ValueError('Spectral movies require PL or Reflection data.')
     _check(cancelled)
     if progress:
         progress(0, 0, 'Finding measured slice coordinates')
-    values=select_values(slice_values(dataset,p),p.get('movie_first'),p.get('movie_last'),p.get('movie_stride',1))
+    values=movie_values(dataset,p)
     _check(cancelled)
     options=MovieOptions(**p['movie_options'])
     class CancelAdapter:
@@ -850,12 +859,12 @@ def preview_video(dataset,parameters,background_paths=(),cancelled=None,frame_in
     """Return first selected movie frame as PNG bytes; never writes a movie."""
     from io import BytesIO
     from PIL import Image
-    from .spectral_movie import MovieOptions,select_values,resolve_sequence_view,render_frame,timeline
+    from .spectral_movie import MovieOptions,resolve_sequence_view,render_frame,timeline
     from .spectral_preview import preview_dimensions
     from dataclasses import replace
     p=_params(parameters, dataset)
     if dataset['mode']=='Transport': raise ValueError('Spectral movies require PL or Reflection data.')
-    values=select_values(slice_values(dataset,p),p.get('movie_first'),p.get('movie_last'),p.get('movie_stride',1))
+    values=movie_values(dataset,p)
     options=MovieOptions(**p['movie_options']); options.validate()
     class CancelAdapter:
         def is_set(self): return bool(cancelled and cancelled())
@@ -920,13 +929,13 @@ class MoviePreviewSession:
     """A generation-scoped, bounded movie cache; close when inputs change."""
     def __init__(self,dataset,parameters,background_paths=(),cancelled=None):
         import threading
-        from .spectral_movie import MovieOptions,select_values,timeline
+        from .spectral_movie import MovieOptions,timeline
         from .spectral_preview import SpectralPreviewSession
         self._lock=threading.RLock(); self._cancelled=cancelled; self._closed=False
         self._dataset=dataset; self._params=_params(parameters, dataset); self._background_paths=tuple(background_paths)
         p=self._params
         if dataset['mode']=='Transport': raise ValueError('Spectral movies require PL or Reflection data.')
-        self._values=select_values(slice_values(dataset,p),p.get('movie_first'),p.get('movie_last'),p.get('movie_stride',1))
+        self._values=movie_values(dataset,p)
         self._options=MovieOptions(**p['movie_options']); self._options.validate()
         class CancelAdapter:
             def is_set(inner): return bool(self._cancelled and self._cancelled())
