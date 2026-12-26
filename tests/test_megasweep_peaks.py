@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
+import pandas as pd
 
 from core.megasweep import peaks
 from core.megasweep.megasweep_analysis import compute_rc_at_energy_map, compute_rc_peak_to_peak_map
@@ -48,6 +49,105 @@ def dense_scan(noise=.0006):
     resonance = lambda center, width, phase: (np.exp(1j * phase) * 1j / ((energy - center[:, None]) / width + 1j)).real
     spectra = .012 * resonance(weak, .0016, np.pi / 2) + .25 * (1 + .03 * (x + y))[:, None] * resonance(strong, .004, .7)
     return energy, spectra + np.random.default_rng(5).normal(0, noise, spectra.shape), x, y, weak, strong
+
+
+def top_and_dip(top, dip, dense):
+    """A top at 1.85 eV with a dip 11 meV above it, beside a strong peak. The strengths can depend on the doping, -1 to 1."""
+    x, y, energy = (*(axis.ravel() for axis in np.meshgrid(np.linspace(-6, 6, 60), np.linspace(-6, 6, 50), indexing="ij")),
+                    np.linspace(1.70, 1.95, 625)) if dense else (BG, TG, ENERGY)
+    doping, center = (x + y) / 12, 1.85 + .0004 * (y - x)
+    bump = lambda strength, place, width: np.reshape(strength, (-1, 1)) * np.exp(-.5 * ((energy - place[:, None]) / width) ** 2)
+    spectra = bump(.3 + .1 * doping, 1.76 + .002 * doping, .004) + bump(top(doping), center, .0035) - bump(dip(doping), center + .011, .0035)
+    spectra += np.random.default_rng(3).normal(0, .0006, spectra.shape)
+    found = peaks.track_peaks(energy, spectra, x, y, grouping=peaks.gate_grouping(x, y, (1, 1), (-1, 1)), background=np.full(energy.size, 1000.))
+    return found, center, (energy, spectra)
+
+
+class SideTests(unittest.TestCase):
+    """A top and the dip beside it are one peak. It is marked where the spectrum leaves its background more."""
+
+    def test_what_stands_out_more_is_marked_in_the_whole_scan(self):
+        same = lambda value: lambda doping: np.full(doping.shape, value)
+        cases = {"small top, deep dip": (same(.01), same(.03), True), "large top, shallow dip": (same(.03), same(.01), False),
+                 "from top to dip": (lambda d: .022 - .012 * d, lambda d: .03 + .02 * d, True),
+                 "from dip to top": (lambda d: .03 + .02 * d, lambda d: .022 - .012 * d, False)}
+        for dense in (False, True):
+            for name, (top, dip, expected) in cases.items():
+                with self.subTest(name=name, dense=dense):
+                    found, center, (energy, spectra) = top_and_dip(top, dip, dense)
+                    place = center + .011 * expected
+                    i = track_near(found, place)
+                    self.assertEqual(found.dip[i], expected)
+                    # One side for every point. The other one is 11 meV away.
+                    self.assertLess(np.nanmax(abs(found.energies[i] - place)), .002)
+                    self.assertGreater(np.isfinite(found.energies[i]).mean(), .95)
+                    mark = next(m for m in peaks.marks(None, scan=found) if m["peak"] == i)
+                    self.assertEqual(mark["dip"], expected)
+                    if "from" not in name:
+                        frame = 100
+                        first = min(peaks.marks(found.finder, spectra[frame]), key=lambda m: abs(m["energy"] - place[frame]))
+                        self.assertEqual(first["dip"], expected, "The mark moves when the search ends")
+                        self.assertLess(abs(first["energy"] - place[frame]), .002)
+
+    def test_a_valley_that_changes_sides_leaves_the_mark_on_the_top(self):
+        for dense in (False, True):
+            x, y, energy = (*(axis.ravel() for axis in np.meshgrid(np.linspace(-6, 6, 60), np.linspace(-6, 6, 50), indexing="ij")),
+                            np.linspace(1.70, 1.95, 625)) if dense else (BG, TG, ENERGY)
+            doping, center = (x + y) / 12, 1.82 + .0003 * (y - x)
+            beside = center + np.where(doping > .2, -.0095, .0095)  # The other side from this doping on, 19 meV away.
+            bump = lambda strength, place, width: np.reshape(strength, (-1, 1)) * np.exp(-.5 * ((energy - place[:, None]) / width) ** 2)
+            for sign in (1, -1):
+                with self.subTest(dense=dense, sign=sign):
+                    # What changes sides is even the stronger one.
+                    spectra = sign * (bump(.05 + .02 * doping, center, .003) - bump(.08 + .02 * doping, beside, .003))
+                    spectra += np.random.default_rng(2).normal(0, .0006, spectra.shape)
+                    found = peaks.track_peaks(energy, spectra, x, y, grouping=peaks.gate_grouping(x, y, (1, 1), (-1, 1)), background=np.full(energy.size, 1000.))
+                    i = track_near(found, center)
+                    self.assertEqual(found.dip[i], sign < 0)
+                    there = np.isfinite(found.energies[i])
+                    self.assertGreater(there.mean(), .6)
+                    self.assertLess(np.nanpercentile(abs(found.energies[i] - center), 99), .002)
+                    # The other energy is the real one, on both sides.
+                    self.assertLess(np.nanpercentile(abs(found.sides[int(sign > 0), i] - beside), 99), .002)
+
+    def test_the_gap_before_the_next_strong_peak_is_no_dip(self):
+        doping = (BG + TG) / 12
+        for apart in (.025, .035, .05):
+            for sign in (1, -1):
+                with self.subTest(apart=apart, sign=sign):
+                    shape = lambda center, width: np.exp(-.5 * ((ENERGY - center) / width) ** 2)
+                    spectra = np.outer(1 + .2 * doping, .4 * shape(1.79, .006)) + np.outer(1 + .4 * doping, sign * .08 * shape(1.79 + apart, .004))
+                    found = follow(spectra + np.random.default_rng(1).normal(0, .001, spectra.shape))
+                    for place, dip in ((1.79, False), (1.79 + apart, sign < 0)):
+                        self.assertEqual(found.dip[track_near(found, np.full(BG.shape, place))], dip)
+
+    def test_alike_sides_stay_with_the_sharper_one(self):
+        config, some = peaks.PeakConfig(), np.ones(9)
+        for before in (False, True):
+            self.assertEqual(peaks._leaves_more(some, 1.15 * some, before, config), before)
+            self.assertEqual(peaks._leaves_more(1.15 * some, some, before, config), before)
+            self.assertTrue(peaks._leaves_more(some, 1.3 * some, before, config))
+            self.assertFalse(peaks._leaves_more(1.3 * some, some, before, config))
+            self.assertEqual(peaks._leaves_more(np.nan * some, some, before, config), before)
+        same = lambda value: lambda doping: np.full(doping.shape, value)
+        for dense in (False, True):
+            found, center, _ = top_and_dip(same(.02), same(.0215), dense)
+            i = int(np.argmin([min(np.nanmedian(abs(e - center)), np.nanmedian(abs(e - center - .011))) for e in found.energies]))
+            self.assertLess(np.nanmax(abs(found.energies[i] - center - .011 * found.dip[i])), .002)
+
+    def test_the_other_side_can_be_asked_for(self):
+        same = lambda value: lambda doping: np.full(doping.shape, value)
+        for dense in (False, True):
+            found, center, _ = top_and_dip(same(.01), same(.03), dense)
+            i = track_near(found, center + .011)
+            for dip in (False, True):
+                side = peaks.on_side(found, dip)
+                self.assertLess(np.nanmax(abs(side.energies[i] - center - .011 * dip)), .002)
+                self.assertIs(side.contrast, found.contrast)
+                chosen = peaks.recommend_range(side, i)
+                self.assertTrue(chosen.low < np.nanmin(side.energies[i]) and np.nanmax(side.energies[i]) < chosen.high)
+                mark = next(m["energy"] for m in peaks.marks(None, scan=side) if m["peak"] == i)
+                self.assertEqual(peaks.nearest_peak(found, mark), i)
 
 
 class PeakTests(unittest.TestCase):
@@ -277,6 +377,47 @@ class FollowedMapTests(unittest.TestCase):
         lower = self.map(view="rc_peak", rc_feature="track", track_energy=self.mark, energy_max=1.846)["data"]["z_flat"]
         self.assertTrue(np.isnan(lower[self.center[index] > 1.847]).all())
         self.assertGreater(np.isfinite(lower[there & (self.center[index] < 1.845)]).mean(), .9)
+
+    def test_peak_and_dip_say_which_side_of_the_followed_peak_is_shown(self):
+        from core.megasweep.workflow import export_result
+        from core.report.gate_maps import fields
+        own = dict(view="rc_both", p2p_mode="peak", track_energy=self.mark)
+        maps = {feature: self.map(rc_feature=feature, **own) for feature in ("track", "peak", "dip")}
+        place = {feature: result["second"]["data"]["z_flat"] for feature, result in maps.items()}
+        for feature in ("peak", "dip"):
+            np.testing.assert_array_equal(maps[feature]["data"]["z_flat"], maps["track"]["data"]["z_flat"], "Peak-to-peak has changed")
+            self.assertEqual(maps[feature]["title"], maps["track"]["title"])
+        self.assertGreater(np.nanmedian(abs(place["peak"] - place["dip"])), .001)
+        automatic = maps["track"]["second"]["diagnostics"]["tracked_side"]
+        np.testing.assert_array_equal(place["track"], place[automatic])
+        self.assertIn("Tracked RC dip position 1.82–1.87 eV", maps["dip"]["second"]["title"])
+        self.assertIn("Tracked RC peak position 1.82–1.87 eV", maps["peak"]["second"]["title"])
+        self.assertEqual(maps["dip"]["second"]["signal_label"], "Tracked RC dip position (eV)")
+        self.assertEqual(maps["dip"]["second"]["export_label"], "rc_position_tracked_dip_1.82-1.87eV")
+        # Without a chosen peak both maps still show the same one, and alone Peak and Dip look into each spectrum.
+        free = self.map(rc_feature="dip", view="rc_both", p2p_mode="peak")["second"]
+        np.testing.assert_array_equal(free["data"]["z_flat"], place["dip"])
+        self.assertAlmostEqual(free["parameters"]["track_energy"], self.mark)
+        self.assertEqual(self.map(rc_feature="dip", view="rc_peak")["signal_label"], "RC peak position (eV)")
+        paths = export_result(maps["dip"]["second"], self.folder / "out")
+        files = {Path(p).suffix: Path(p) for p in (paths.values() if isinstance(paths, dict) else paths)}
+        payload = json.loads(files[".json"].read_text(encoding="utf8"))
+        self.assertEqual((payload["parameters"]["rc_feature"], payload["parameters"]["track_energy"]), ("dip", self.mark))
+        saved = fields(files[".png"], payload)
+        self.assertEqual((saved["map_method"], saved["map_feature"]), ("tracked_peak", "dip"))
+        self.assertEqual(len(files), 3, "One picture for each save")
+        # Both energies are in both files, whichever is shown.
+        with_peak = export_result(maps["peak"]["second"], self.folder / "out")
+        tables = {"dip": pd.read_csv(files[".csv"]), "peak": pd.read_csv(with_peak[0])}
+        found = self.data["_peak_scans"][-1][1]
+        i = peaks.nearest_peak(found, self.mark)
+        for feature, table in tables.items():
+            self.assertEqual(list(table.columns)[2:], [f"Tracked RC {feature} position (eV)", "peak_energy_ev", "dip_energy_ev", "shown"])
+            self.assertEqual(set(table["shown"]), {feature})
+            shown = table.iloc[:, 2].notna()
+            np.testing.assert_array_equal(table.iloc[:, 2][shown], table[f"{feature}_energy_ev"][shown])
+            for column, places in zip(("peak_energy_ev", "dip_energy_ev"), found.sides[:, i]):
+                np.testing.assert_allclose(table[column], places[np.lexsort((TG, BG))])
 
     def test_a_range_without_a_peak_is_an_empty_map(self):
         from core.megasweep.workflow import export_result

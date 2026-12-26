@@ -15,11 +15,24 @@ _KEPT = 2  # Searches that stay with a scan.
 _new_lock = RLock()
 
 
+def chosen_side(scan, parameters):
+    """The peaks at their tops or valleys if the user asked for one of these, else at what stands out more."""
+    feature = parameters.get('rc_feature')
+    return scan if feature not in ('peak', 'dip') else peaks.on_side(scan, feature == 'dip')
+
+
+def follows_position(parameters):
+    """Whether the position is that of one peak over the scan. Peak and Dip say which side of a chosen peak this is."""
+    feature = parameters.get('rc_feature')
+    return feature == 'track' or feature in ('peak', 'dip') and (
+        parameters.get('track_energy') is not None or parameters['view'] == 'rc_both' and parameters.get('p2p_mode') == 'peak')
+
+
 def follows_peak(parameters):
     """Whether this map follows one peak instead of looking at the whole energy range in every spectrum."""
     view = parameters['view']
     return (view in ('rc_p2p', 'rc_both') and parameters.get('p2p_mode') == 'peak'
-            or view in ('rc_peak', 'rc_both') and parameters.get('rc_feature') == 'track')
+            or view in ('rc_peak', 'rc_both') and follows_position(parameters))
 
 
 def grouping(dataset, parameters):
@@ -96,15 +109,18 @@ def tracked_peak(scan, parameters):
 
 
 def tracked_values(scan, parameters, scale=1.):
-    """Energy and height of the chosen peak at every point. Empty where it is not found or not in the energy range."""
+    """Energy and height of the chosen peak at every point. Empty where it is not found or not in the energy range.
+
+    The height does not depend on the side that the user asked for.
+    """
     low, high = sorted((float(parameters['energy_min']), float(parameters['energy_max'])))
     peak = tracked_peak(scan, parameters)
     if peak is None:
         empty = np.full(scan.energies.shape[1], np.nan)
         return empty, empty.copy(), None
-    energy = scan.energies[peak].copy()
-    with np.errstate(invalid='ignore'):
-        outside = ~((scan.places[peak] >= low) & (scan.places[peak] <= high))
-    height = scan.contrast[peak] / float(scale)  # The reference is multiplied by the scale.
-    energy[outside] = height[outside] = np.nan
+    shown = chosen_side(scan, parameters)
+    energy, height = shown.energies[peak].copy(), scan.contrast[peak] / float(scale)  # The reference is multiplied by the scale.
+    for values, places in ((energy, shown.places[peak]), (height, scan.places[peak])):
+        with np.errstate(invalid='ignore'):
+            values[~((places >= low) & (places <= high))] = np.nan
     return energy, height, peak

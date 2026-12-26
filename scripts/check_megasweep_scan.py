@@ -277,7 +277,8 @@ class Check:
             energies = scan.energies[mark["peak"]]
             there = energies[np.isfinite(energies)]
             chosen = peaks.recommend_range(scan, mark["peak"])
-            found.append(dict(peak=mark["peak"], strongest_ev=round(mark["energy"], 5), certain=mark["certain"], coverage=round(there.size / energies.size, 3),
+            found.append(dict(peak=mark["peak"], strongest_ev=round(mark["energy"], 5), certain=mark["certain"], dip=mark["dip"],
+                              median_top_ev=round(float(np.nanmedian(scan.sides[0, mark["peak"]])), 5), median_dip_ev=round(float(np.nanmedian(scan.sides[1, mark["peak"]])), 5), coverage=round(there.size / energies.size, 3),
                               lowest_ev=round(float(there.min()), 5), median_ev=round(float(np.median(there)), 5), highest_ev=round(float(there.max()), 5),
                               recommended=[round(float(chosen.low), 5), round(float(chosen.high), 5)]))
         return found
@@ -339,6 +340,27 @@ class Check:
             self.picture(name)
             self.export("export")
         return run
+
+    def both_sides(self):
+        """RC feature Peak and Dip: the same peak at its top and at its valley, with the same peak-to-peak."""
+        import numpy as np
+        self.to_map()
+        self.coordinates(False)
+        self.put(view="rc_both", p2p_mode="peak")
+        before = self.page.snapshot["values"]["rc_feature"]
+        heights, found = {}, []
+        try:
+            for feature in ("track", "peak", "dip"):
+                self.put(rc_feature=feature)
+                result = self.page._result
+                heights[feature] = np.asarray(result["data"]["z_flat"], float)
+                found.append(dict(rc_feature=feature, side=result["second"]["diagnostics"]["tracked_side"], title=result["second"]["title"], position=self.numbers(result["second"])))
+                if feature != "track": self.picture(f"rc-feature-{feature}")
+        finally:
+            self.put(rc_feature=before)
+        self.note(sides=found)
+        if not all(np.array_equal(heights["track"], heights[feature], equal_nan=True) for feature in ("peak", "dip")):
+            raise StepFailed("Peak-to-peak changed with the RC feature")
 
     @staticmethod
     def numbers(part):
@@ -441,6 +463,7 @@ class Check:
         for transformed, place in ((False, "gates"), (True, "doping and E-field")):
             for name, values in maps:
                 self.step(f"{name}, {place}", self.one_map(f"{name.split(',')[0].lower().replace(' ', '-')}-{'d-e' if transformed else 'gates'}", transformed, **values))
+            if reflection and not transformed: self.step("RC feature Peak and Dip", self.both_sides)
             self.step(f"Slices, {place}", self.slices(transformed))
         if not self.args.no_series:
             self.step("Export all slices", self.all_slices)

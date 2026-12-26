@@ -268,6 +268,7 @@ DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目
 | `energy_ev` | Megasweep 二维图，可省略 | 固定能量，单位 eV |
 | `energy_range_ev` | Megasweep 二维图，可省略 | 能量范围 `[低, 高]`，单位 eV |
 | `map_method` | `rc_p2p`、`rc_peak` 和 `peak`，可省略 | 取法。PL 峰能：`local_maximum` 表示只取 `energy_range_ev` 内的局部最高点，省略表示取整条光谱的最高点。峰峰值：`fixed_range`（能量范围内最高减最低）或 `tracked_peak`（只取跟踪到的峰）。峰位：`auto`、`peak`、`dip` 或 `tracked_peak`。缺少时按 `fixed_range` 或未知处理 |
+| `map_feature` | 跟踪的峰位，可省略 | 图上显示的是 `peak`（峰）还是 `dip`（谷）。CSV 另有 `peak_energy_ev`、`dip_energy_ev` 两列，`shown` 列与此相同 |
 | `map_baseline` | 跟踪的峰峰值，可省略 | `linear`：弱峰扣掉了局部直线本底。省略表示直接相减 |
 | `peak_energy_ev` | `tracked_peak`，可省略 | 跟踪的是哪个峰：该峰最强处的能量，单位 eV |
 | `lever_arm_ratio` | `D-E` 图，可省略 | 换算掺杂和电场所用的比值 r |

@@ -111,8 +111,10 @@ class MegasweepPeaksMixin:
             return
         if (not self._show_marks or not preview or len(axes) < 2 or found is None or found['finder'] is None
                 or preview.get('dataset') is not found['data']): return
+        from core.megasweep.peak_maps import chosen_side
         from core.megasweep.peaks import marks
-        self._marks = marks(found['finder'], preview['rc'], found['scan'], preview['frame'])
+        scan = found['scan'] and chosen_side(found['scan'], self._state['values'])
+        self._marks = marks(found['finder'], preview['rc'], scan, preview['frame'])
         self._draw_mark_lines(axes[1])
 
     def _draw_mark_lines(self, ax):
@@ -126,7 +128,7 @@ class MegasweepPeaksMixin:
             place = ax.transData.transform((mark['energy'], 0))[0]
             level = (level + 1) % 3 if last is not None and place - last < 13 * self._canvas.device_pixel_ratio else 0
             last = place
-            text = ax.annotate(f"{mark['energy']:.3f} eV", (mark['energy'], .98 - .31 * level), xycoords=ax.get_xaxis_transform(),
+            text = ax.annotate(f"{mark['energy']:.3f} eV{' dip' if mark.get('dip') else ''}", (mark['energy'], .98 - .31 * level), xycoords=ax.get_xaxis_transform(),
                                xytext=(-1, 0), textcoords='offset points', rotation=90, ha='right', va='top', fontsize=8,
                                color=color, alpha=alpha, annotation_clip=True)
             text.set_in_layout(False)
@@ -208,22 +210,29 @@ class MegasweepPeaksMixin:
             self._pending_mark = energy, frame
             return
         import numpy as np
-        from core.megasweep import peaks
+        from core.megasweep import peak_maps, peaks
         if peak is None:
             off = np.abs(scan.energies[:, frame] - energy)
             peak = int(np.nanargmin(off)) if (off < .002).any() else peaks.nearest_peak(scan, energy)
         if peak is None:
             self._message('This peak was not found at enough points of the scan.')
             return
+        # Its name is the energy where it is marked by itself, also if the user asks for the other side.
         energy = next(mark['energy'] for mark in peaks.marks(None, scan=scan) if mark['peak'] == peak)
         values = self._state['values']
         kept = self._range_of_peak(energy)
         # A second click on the same mark goes back to the recommended range.
         if kept is None or self._is_chosen(energy):
-            chosen = peaks.recommend_range(scan, peak)
+            chosen = peaks.recommend_range(peak_maps.chosen_side(scan, values), peak)
             kept = chosen.low, chosen.high
-        values.update(track_energy=energy, rc_feature='track')
+        values['track_energy'] = energy
+        self._follow_position()
         self._set_range(*kept)
+
+    def _follow_position(self):
+        """Peak and Dip stay, as they say which side of the followed peak is shown."""
+        values = self._state['values']
+        if values['rc_feature'] not in ('peak', 'dip'): values['rc_feature'] = 'track'
 
     def _is_chosen(self, energy):
         chosen = self._state['values']['track_energy']
@@ -288,15 +297,15 @@ class MegasweepPeaksMixin:
     def _followed(self, preview):
         """Energy, height, and high and low place of the followed peak in the shown spectrum. None while it is searched.
 
-        The last value says whether the peak is anywhere in the energy range.
+        Then whether the peak is anywhere in the energy range, and whether its position is that of a dip.
         """
         found = self._peaks
         if found is None or found['scan'] is None or found['data'] is not preview.get('dataset'): return None
-        from core.megasweep.peak_maps import tracked_values
+        from core.megasweep.peak_maps import chosen_side, tracked_values
         scan, frame = found['scan'], preview['frame']
         energies, heights, peak = tracked_values(scan, preview['parameters'], preview.get('scale', 1.))
-        if peak is None: return *(float('nan'),) * 4, False
-        return *map(float, (energies[frame], heights[frame], scan.high[peak, frame], scan.low[peak, frame])), True
+        if peak is None: return *(float('nan'),) * 4, False, False
+        return *map(float, (energies[frame], heights[frame], scan.high[peak, frame], scan.low[peak, frame])), True, bool(chosen_side(scan, preview['parameters']).dip[peak])
 
     def _set_range(self, low, high):
         """Use this range for the maps. The spectra stay on the page while the maps are calculated behind them."""

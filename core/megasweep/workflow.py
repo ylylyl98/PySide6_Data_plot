@@ -4,7 +4,7 @@ import numpy as np
 from . import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS, PAIRS, has_legacy_scale_windows
 from . import megasweep_analysis as a
 from . import transport_analysis as t
-from .peak_maps import TRACK_KEYS, follows_peak
+from .peak_maps import TRACK_KEYS, follows_peak, follows_position
 from .axis_names import axis_decimals, axis_quantity, axis_text, classify_axis_role, file_token
 from .spectral_processing import process_spectral_slice
 
@@ -368,8 +368,8 @@ def slice_table(cut,description):
     return ''.join(rows)
 
 
-def rc_map_labels(parameters):
-    """Describe the actual RC calculation for plot titles and compact filenames."""
+def rc_map_labels(parameters, dip=False):
+    """Describe the actual RC calculation for plot titles and compact filenames. ``dip``: a followed position is that of a valley."""
     def energy(key):
         return f"{float(parameters[key]):.6f}".rstrip('0').rstrip('.')
 
@@ -385,7 +385,8 @@ def rc_map_labels(parameters):
             return f'Tracked RC peak-to-peak {window} eV', f'rc_p2p_tracked_{low}-{high}eV'
         return f'RC peak-to-peak {window} eV', f'rc_p2p_{low}-{high}eV'
     feature = str(parameters['rc_feature']).strip().lower()
-    if feature == 'track':
+    if follows_position(parameters):
+        if dip: return f'Tracked RC dip position {window} eV', f'rc_position_tracked_dip_{low}-{high}eV'
         return f'Tracked RC peak position {window} eV', f'rc_position_tracked_{low}-{high}eV'
     description = {'peak': 'peak position', 'dip': 'dip position', 'auto': 'feature position (auto)'}[feature]
     return f'RC {description} {window} eV', f'rc_position_{feature}_{low}-{high}eV'
@@ -460,6 +461,12 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
         for part in PAIRS[view]:
             q=dict(p,view=part)
             if view=='pl_both': q['peak_method']='range'
+            if part=='rc_peak' and follows_position(p) and p['track_energy'] is None and p['rc_feature']!='track':
+                # Its record names the peak, as Peak and Dip alone look for the strongest one in each spectrum.
+                from .peak_maps import tracked_peak
+                from .peaks import strongest
+                peak=tracked_peak(tracked[0],p)
+                q.update(dict(rc_feature='track') if peak is None else dict(track_energy=strongest(tracked[0],peak)))
             maps.append(_analysis_map(dataset,q,dict(base,parameters=q,title=part),spectra,diagnostics,tracked)); _check(cancelled)
         return dict(maps[0],second=maps[1])
     return _analysis_map(dataset,p,base,spectra,diagnostics,tracked)
@@ -481,7 +488,7 @@ def slice_result(dataset,p,base,cut):
 
 
 def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
-    view=p['view']; diagnostics=dict(diagnostics)
+    view=p['view']; diagnostics=dict(diagnostics); columns={}
     lo=float(p['energy_min']); hi=float(p['energy_max']); energy=dataset['energy']
     if view=='intensity':
         baseline=p['baseline']
@@ -496,13 +503,19 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
         diagnostics.update(peak_method='local maximum in the energy range',sg_window_used=window,peak_points=int(np.isfinite(values).sum()))
     elif view=='peak': values=a.compute_peak_energy_map(dataset,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
     elif view in ('rc_p2p','rc_peak') and follows_peak(p):
-        from .peak_maps import tracked_values
+        from .peak_maps import chosen_side, tracked_values
         from .peaks import strongest
         places,heights,peak=tracked_values(tracked[0],p,tracked[1])
         baseline=view=='rc_p2p' and peak is not None and not tracked[0].direct[peak]
         values,label=(heights,'Tracked RC peak-to-peak'+' (linear baseline)'*baseline) if view=='rc_p2p' else (places,'Tracked RC peak position (eV)')
+        shown=tracked[0] if view=='rc_p2p' else chosen_side(tracked[0],p)
+        if view=='rc_peak':
+            diagnostics['tracked_side']='dip' if peak is not None and shown.dip[peak] or peak is None and p['rc_feature']=='dip' else 'peak'
+            if diagnostics['tracked_side']=='dip': label='Tracked RC dip position (eV)'
+            both=np.full((2,len(values)),np.nan) if peak is None else tracked[0].sides[:,peak]
+            columns=dict(peak_energy_ev=both[0],dip_energy_ev=both[1],shown=np.full(len(values),diagnostics['tracked_side']))
         if view=='rc_p2p': diagnostics['tracked_p2p']='smoothed minus linear baseline' if baseline else 'direct'
-        diagnostics.update(tracked_peak_ev=None if peak is None else strongest(tracked[0],peak),
+        diagnostics.update(tracked_peak_ev=None if peak is None else strongest(shown,peak),
                            tracked_points=int(np.isfinite(values).sum()))
     elif view=='rc_p2p': values=a.compute_rc_peak_to_peak_map(spectra,energy,lo,hi); label='RC peak-to-peak'
     elif view=='rc_energy': values=a.compute_rc_at_energy_map(spectra,energy,float(p['energy_target'])); label='RC'
@@ -517,7 +530,7 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
         else: values=current; label='Ibias'
     else: raise ValueError('Unknown analysis view: '+str(view))
     if view in ('rc_p2p', 'rc_energy', 'rc_peak'):
-        quantity, base['export_label'] = rc_map_labels(p)
+        quantity, base['export_label'] = rc_map_labels(p,diagnostics.get('tracked_side')=='dip')
         if diagnostics.get('tracked_p2p','direct')!='direct': quantity += ' · linear baseline'
     else:
         quantity, base['export_label'] = label.removesuffix(' (eV)'), view
@@ -531,6 +544,7 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
                 conditions=_conditions(dataset,p,background=background))
     x,y=dataset['x_data'],dataset['y_data']; xl=dataset['x_name']; yl=dataset['y_name']
     raw=a.build_map_payload(x,y,values)
+    if columns: raw['columns']={name:column[raw['idx_flat']] for name,column in columns.items()}  # Both energies at every point.
     if p['transformed']:
         if dataset.get('axis_space') == 'transformed':
             raise ValueError('Input axes are already transformed.')
@@ -680,7 +694,7 @@ def export_result(result,directory,*,parameters=None,unused=()):
             else:
                 raw=result['data']
                 if 'samples' in raw: raw['samples'].to_csv(csv,index=False)
-                else: pd.DataFrame({raw.get('x_name',result['x_label']):raw['x_flat'],raw.get('y_name',result['y_label']):raw['y_flat'],result['signal_label']:raw['z_flat']}).to_csv(csv,index=False)
+                else: pd.DataFrame({raw.get('x_name',result['x_label']):raw['x_flat'],raw.get('y_name',result['y_label']):raw['y_flat'],result['signal_label']:raw['z_flat'],**raw.get('columns',{})}).to_csv(csv,index=False)
                 fig,ax=a.plot_map(result['x'],result['y'],result['z'],x_label=result['x_label'],y_label=result['y_label'],z_label=result['signal_label'],title=result['title'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None)
                 write_empty_note(ax,result)
             if fig is not None:

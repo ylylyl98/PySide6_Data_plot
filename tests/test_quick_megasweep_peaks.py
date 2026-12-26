@@ -285,6 +285,30 @@ def main(temp):
     assert not page._marks and not page._canvas.figure.axes[1].texts and not page.snapshot["peakMarks"]
     page.setPeakMarks(True)
     assert page._marks
+    # Peak and Dip in the RC feature say which side of the followed peak is marked. A click on a mark keeps this.
+    weak, = weak_mark()
+    click(weak["energy"])
+    settle()
+    page.setParameter("view", "rc_both")
+    settle()
+    chosen, places = page.snapshot["values"]["track_energy"], {}
+    for feature, name in (("peak", "Peak"), ("dip", "Dip")):
+        page.setParameter("rc_feature", feature)
+        settle()
+        assert page._marks and all(mark["dip"] == (feature == "dip") for mark in page._marks), page._marks
+        ax = page._canvas.figure.axes[1]
+        assert all(t.get_text().endswith(" dip") == (feature == "dip") for t in ax.texts), [t.get_text() for t in ax.texts]
+        shown, = [t.get_text() for t in ax.get_legend().get_texts() if " at " in t.get_text()]
+        assert shown.startswith(name + " at "), shown
+        weak, = weak_mark()
+        places[feature] = weak["energy"]
+        click(weak["energy"])
+        settle()
+        assert page.snapshot["values"]["rc_feature"] == feature and page.snapshot["values"]["track_energy"] == chosen
+        assert "sg_window" not in str([group for group in page.snapshot["parameterGroups"] if group["key"] == "peak_detection"])
+    assert abs(places["peak"] - places["dip"]) > .0005, places
+    page.setParameter("rc_feature", "track")
+    settle()
     # A chosen peak that is not in the range is named as missing, on the spectra and on the map. No other one is shown.
     weak, = weak_mark()
     click(weak["energy"])
@@ -303,6 +327,19 @@ def main(temp):
     page.invoke("reflection-preview")
     settle()
     assert note in page._canvas.figure.axes[1].get_title(), page._canvas.figure.axes[1].get_title()
+    # Without a clicked mark, Peak and Dip show the other side of the peak that the maps follow. Nothing is searched again.
+    page.setParameter("energy_min", 1.82)
+    page.setParameter("energy_max", 1.87)
+    page.setParameter("track_energy", None)
+    page.setParameter("rc_feature", "track")
+    page.invoke("return-to-map")
+    settle()
+    before = len(searches)
+    for feature in ("dip", "peak"):
+        page.setParameter("rc_feature", feature)
+        settle()
+        assert f"Tracked RC {feature} position" in page._result["second"]["title"], page._result["second"]["title"]
+    assert len(searches) == before
     # Another scan or no usable spectra: nothing is left over.
     engine.deleteLater()
     bridge.close()

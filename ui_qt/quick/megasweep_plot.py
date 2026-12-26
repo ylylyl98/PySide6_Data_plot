@@ -364,7 +364,8 @@ class MegasweepPlotMixin:
                 from core.megasweep.workflow import rc_map_labels
                 if data['parameters']['view'] in ('rc_p2p', 'rc_energy', 'rc_peak', 'rc_both'):
                     both = data['parameters']['view'] == 'rc_both'
-                    metric, _ = rc_map_labels(dict(data['parameters'], view='rc_p2p') if both else data['parameters'])
+                    peak = self._followed(data) if data['parameters']['view'] == 'rc_peak' else None
+                    metric, _ = rc_map_labels(dict(data['parameters'], view='rc_p2p') if both else data['parameters'], bool(peak and peak[5]))
                     title = f'{metric} · {title}'
                 title += self._place_of(data)
                 self._mark_rc_measurement(bottom, data)
@@ -390,7 +391,8 @@ class MegasweepPlotMixin:
         ax.plot(x, data['raw'], linewidth=1.2, label='This point')
         ax.axhline(data['baseline'], color='gray', linestyle='--', linewidth=.8, label='Baseline')
         if params['view'] in ('intensity', 'pl_both') or params['peak_method'] == 'range':
-            ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)
+            from ui_qt.quick.megasweep_range_text import RangeNumbers
+            ax.add_artist(RangeNumbers(ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)))
         ax.set_xlim(x.min(), x.max())
         ax.set(xlabel='Energy (eV)', ylabel='Intensity')
         ax.legend()
@@ -403,7 +405,7 @@ class MegasweepPlotMixin:
         import numpy as np
         from core.megasweep.megasweep_analysis import compute_rc_at_energy_map, compute_rc_peak_position
         from core.megasweep.figure_text import empty_note
-        from core.megasweep.peak_maps import follows_peak
+        from core.megasweep.peak_maps import follows_peak, follows_position
         params = preview['parameters']
         view = params['view']
         energy = preview['energy']
@@ -422,6 +424,8 @@ class MegasweepPlotMixin:
             return
         lo, hi = sorted((params['energy_min'], params['energy_max']))
         self._range_span = ax.axvspan(lo, hi, alpha=0.10)
+        from ui_qt.quick.megasweep_range_text import RangeNumbers
+        ax.add_artist(RangeNumbers(self._range_span))
         indices = np.flatnonzero((energy >= lo) & (energy <= hi) & np.isfinite(rc))
         if not len(indices):
             ax.set_title('No valid RC in the selected window')
@@ -429,12 +433,13 @@ class MegasweepPlotMixin:
         peak = self._followed(preview) if follows_peak(params) else None
         missing = 'The peak was not found here' if peak is None or peak[4] else empty_note(dict(diagnostics=dict(tracked_points=0), parameters=params))
         if view != 'rc_peak' and params['p2p_mode'] == 'peak':
-            if peak is not None and np.isfinite(peak[0]):
+            if peak is not None and np.isfinite(peak[1]):
                 for place, marker, label in ((peak[3], 'v', 'Minimum'), (peak[2], '^', 'Maximum')):
                     ax.plot(place, np.interp(place, energy, rc) if energy[0] < energy[-1] else np.interp(place, energy[::-1], rc[::-1]),
                             marker, label=label)
-                ax.set_title(f'Peak-to-peak RC of the peak = {peak[1]:.5g}' if np.isfinite(peak[1]) else 'The height of the peak is not known here')
+                ax.set_title(f'Peak-to-peak RC of the peak = {peak[1]:.5g}')
                 ax.legend()
+            elif peak is not None and np.isfinite(peak[0]): ax.set_title('The height of the peak is not known here')
             elif peak is not None: ax.set_title(missing)
         elif view != 'rc_peak':
             low = indices[np.argmin(rc[indices])]
@@ -443,10 +448,10 @@ class MegasweepPlotMixin:
             ax.plot(energy[high], rc[high], '^', label='Maximum')
             ax.set_title(f'Peak-to-peak RC = {rc[high] - rc[low]:.5g}')
             ax.legend()
-        if view != 'rc_p2p' and params['rc_feature'] == 'track':
+        if view != 'rc_p2p' and follows_position(params):
             if peak is not None and np.isfinite(peak[0]):
                 order = slice(None, None, 1 if energy[0] < energy[-1] else -1)
-                ax.plot(peak[0], np.interp(peak[0], energy[order], rc[order]), 'o', label=f'Peak at {peak[0]:.5f} eV')
+                ax.plot(peak[0], np.interp(peak[0], energy[order], rc[order]), 'o', label=f'{"Dip" if peak[5] else "Peak"} at {peak[0]:.5f} eV')
                 ax.legend()
             elif peak is not None and missing not in ax.get_title():
                 ax.set_title(f'{ax.get_title()} · {missing}'.removeprefix(' · '))

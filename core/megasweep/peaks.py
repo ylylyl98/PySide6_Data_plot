@@ -17,7 +17,7 @@ begins where the other ends. A peak that is there at the same time is another on
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -95,6 +95,8 @@ class PeakConfig:
     min_change: float = 0.08  # Relative change of strength that a dark mark needs, or a shift.
     side_mev: float = 8.0  # The background of a weak peak is taken this far outside of the peak and its valley,
     side_channels: int = 5  # as the mean of so many channels.
+    similar_share: float = 0.2  # A top and its valley that leave the background by less than this share apart are alike.
+    changed_share: float = 0.05  # A valley that is on the other side of its top at this share of the points has changed sides.
     margin_mev: float = 2.0
     outer_percent: float = 0.5  # Of the positions at each end of a part that the range may leave out.
     edge_mev: float = 8.0  # A peak this close to the end of the spectrum is doubtful.
@@ -135,11 +137,61 @@ class PeakScan:
     direct: np.ndarray  # One flag for each peak: strong enough to be measured in the spectrum itself.
     parts: np.ndarray  # (peak, frame): which part between two jumps, -1 without the peak.
     channels: np.ndarray = None  # ``energies``, ``high`` and ``low`` at whole channels, if a range is recommended from these.
+    sides: np.ndarray = None  # (2, peak, frame): the energies of the top and of its valley. ``energies`` are one of these.
+    dip: np.ndarray = None  # One flag for each peak: ``energies`` are those of the valley.
 
     @property
     def places(self):
         """The energies that say whether a peak is in a range."""
         return self.energies if self.channels is None else self.channels[0]
+
+
+def on_side(scan, dip):
+    """The same peaks at their tops or, where ``dip`` is set, at their valleys. A peak has one side in the whole scan."""
+    dip = np.broadcast_to(np.asarray(dip, bool), scan.direct.shape)
+    energies, channels = np.where(dip[:, None], scan.sides[1], scan.sides[0]), scan.channels
+    if channels is not None:
+        axis = scan.finder.energy
+        near = np.clip(np.searchsorted(axis, np.nan_to_num(energies)), 1, axis.size - 1)
+        near -= energies - axis[near - 1] < axis[near] - energies
+        moved = np.where(np.isfinite(energies), axis[near], np.nan)
+        channels = np.array([np.where((dip == scan.dip)[:, None], channels[0], moved), channels[1], channels[2]])
+    return replace(scan, energies=energies, channels=channels, dip=dip.copy())
+
+
+def _links(near, group=None, along=None):
+    """Points beside each other, within a doping and in the next one, as two lists of frames."""
+    if group is not None:
+        near = np.c_[near, _across(group, along, 1)]
+    first, column = np.nonzero(near >= 0)
+    return first, near[first, column]
+
+
+def _steady_side(high, low, links, config):
+    """Whether the valley of a peak goes on over the scan where the top jumps to its other side, or the reverse.
+
+    None if they keep their order. Otherwise the one that jumps would show a step that the peak itself does not have.
+    """
+    first, second = links
+    found, beyond = np.isfinite(high) & np.isfinite(low), low > high
+    if not found.any() or min(share := beyond[found].mean(), 1 - share) < config.changed_share:
+        return None
+    changes = found[first] & found[second] & (beyond[first] != beyond[second])
+    if not changes.any():
+        return None
+    top, valley = (np.median(np.abs(v[first] - v[second])[changes]) for v in (high, low))
+    return bool(valley < top)
+
+
+def _leaves_more(above, below, before, config):
+    """Whether the valleys of one peak leave the background more than its tops. If both are alike, it stays as ``before``."""
+    known = np.isfinite(above) & np.isfinite(below)
+    if not known.any():
+        return before
+    above, below = float(np.mean(above[known])), float(np.mean(below[known]))
+    if max(above, below) <= 0 or abs(above - below) < config.similar_share * max(above, below):
+        return before
+    return below > above
 
 
 @dataclass(frozen=True)
@@ -363,24 +415,45 @@ def peak_height(energy, spectra, smooth, high, low, direct, config=PeakConfig())
     if direct:
         height = spectra[rows, at[0]] - spectra[rows, at[1]]
     else:
-        reach, half = config.side_mev / 1000, config.side_channels // 2
-        sides = [np.minimum(high, low) - reach, np.maximum(high, low) + reach]
-        inside = (sides[0] >= energy[0]) & (sides[1] <= energy[-1])
-        ends, places = [], []
-        for side in sides:
-            middle = np.abs(energy - side[:, None]).argmin(axis=1)
-            inside &= (middle >= half) & (middle < energy.size - half)
-            near = np.clip(middle, half, energy.size - 1 - half)[:, None] + np.arange(-half, half + 1)
-            ends.append(smooth[rows[:, None], near].mean(axis=1))
-            places.append(energy[near].mean(axis=1))
-        slope = (ends[1] - ends[0]) / (places[1] - places[0])
+        slope, _, _, inside = _background_line(energy, smooth, high, low, config)
         height = smooth[rows, at[0]] - smooth[rows, at[1]] - slope * (energy[at[0]] - energy[at[1]])
         height = np.where(inside, height, np.nan)
     return np.where(height > 0, height, np.nan)
 
 
-def _other_end(energy, smooth, place, reach, sign):
-    """The valley beside a peak (sign 1), or the top beside a dip (-1): the deeper of the first ones on both sides."""
+def _background_line(energy, smooth, high, low, config):
+    """The straight line through both sides of each peak and its valley: slope, a point of it, and whether it is in the spectrum."""
+    rows, half, reach = np.arange(len(smooth)), config.side_channels // 2, config.side_mev / 1000
+    sides = [np.minimum(high, low) - reach, np.maximum(high, low) + reach]
+    inside = (sides[0] >= energy[0]) & (sides[1] <= energy[-1])
+    ends, places = [], []
+    for side in sides:
+        middle = np.abs(energy - side[:, None]).argmin(axis=1)
+        inside &= (middle >= half) & (middle < energy.size - half)
+        near = np.clip(middle, half, energy.size - 1 - half)[:, None] + np.arange(-half, half + 1)
+        ends.append(smooth[rows[:, None], near].mean(axis=1))
+        places.append(energy[near].mean(axis=1))
+    return (ends[1] - ends[0]) / (places[1] - places[0]), places[0], ends[0], inside
+
+
+def _from_background(energy, smooth, high, low, config):
+    """How far each top is above the straight line of :func:`peak_height`, and its valley below it. NaN without such a line.
+
+    The sides are as close for a strong peak. Further away is often the next one.
+    """
+    slope, place, value, inside = _background_line(energy, smooth, high, low, config)
+    rows, off = np.arange(len(smooth)), []
+    for side in (high, low):
+        at = np.abs(energy - side[:, None]).argmin(axis=1)
+        off.append(np.where(inside, smooth[rows, at] - value - slope * (energy[at] - place), np.nan))
+    return off[0], -off[1]
+
+
+def _other_ends(energy, smooth, place, reach, sign):
+    """The valleys beside a peak (sign 1), or the tops beside a dip (-1).
+
+    The deeper of the nearest ones on both sides, by its channel and between the channels.
+    """
     values, rows, channels = sign * smooth, np.arange(len(smooth)), np.arange(energy.size)
     at = np.abs(energy - place[:, None]).argmin(axis=1)[:, None]
     near = np.abs(energy - place[:, None]) <= reach
@@ -389,7 +462,9 @@ def _other_end(energy, smooth, place, reach, sign):
     right = (stop & (channels >= at)).argmax(axis=1)
     stop = np.c_[np.ones(len(rows), bool), ~rises] | ~np.c_[np.zeros(len(rows), bool), near[:, :-1]]
     left = energy.size - 1 - (stop & (channels <= at))[:, ::-1].argmax(axis=1)
-    return energy[np.where(values[rows, left] < values[rows, right], left, right)]
+    deeper = np.where(values[rows, left] < values[rows, right], left, right)
+    inner = np.clip(deeper, 1, energy.size - 2)
+    return energy[deeper], _refined(energy, deeper, *(smooth[rows, inner + k] for k in (-1, 0, 1)), np.where(inner == deeper, 0., np.inf))
 
 
 def _excess(energy, spectrum, left, right):
@@ -608,7 +683,8 @@ def _beside(part, others, count):
 
 def _nothing(finder, count):
     empty = np.full((0, count), np.nan)
-    return PeakScan(finder, *[empty] * 6, np.zeros(0, bool), np.zeros(0, bool), np.zeros((0, count), int))
+    return PeakScan(finder, *[empty] * 6, np.zeros(0, bool), np.zeros(0, bool), np.zeros((0, count), int), sides=np.stack([empty] * 2),
+                    dip=np.zeros(0, bool))
 
 
 def _separated(parts, count, group, needed, weight=lambda part: 1.):
@@ -712,7 +788,7 @@ def _dense_scan(finder, part, group, along, background, cancelled):
     sigma = max(1.2, c.smooth_mev / 1000 / step)
     sample = np.arange(0, group.size, max(1, group.size // d.sample))
     rows, _, empty = _prepared(finder, part(sample))
-    rows = rows[~empty]
+    rows, sample = rows[~empty], sample[~empty]
     if not len(rows):
         return _nothing(finder, group.size)
     spread = gaussian_filter1d(rows.std(0), c.change_smooth_mev / 1000 / step)
@@ -738,7 +814,7 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         else:
             clusters.append([seed])
     near = _neighbours_in_group(group, along, c.neighbours)
-    valid = near >= 0
+    valid, links = near >= 0, _links(near, group, along)
     required = np.maximum(c.needed, c.share * valid.sum(1))
     result = []
     doubt = _background_doubt(finder, background)
@@ -749,7 +825,7 @@ def _dense_scan(finder, part, group, along, background, cancelled):
             votes &= abs(pos[:, None] - pos[near]) <= tol
         return strict & (votes.sum(1) >= required) & votes[:, :4].any(1)
 
-    def record(ok, high, low, fine_high, fine_low, height, direct):
+    def record(ok, high, low, fine_high, fine_low, height, direct, smooth):
         """Keep a peak. It is chosen by its channels, and the finer places only replace them afterwards."""
         pos = high if direct else low
         ok &= np.isfinite(height) & (height > 0)
@@ -757,7 +833,7 @@ def _dense_scan(finder, part, group, along, background, cancelled):
             return
         if not _bounded(pos[ok], group[ok], c):
             return
-        for _, previous, _, _ in result:
+        for _, previous, *_ in result:
             shared = ok & np.isfinite(previous[0])
             if shared.sum() > .5 * ok.sum() and np.median(abs(pos[shared] - previous[0, shared])) <= c.band_shift_mev / 1000:
                 return
@@ -772,7 +848,13 @@ def _dense_scan(finder, part, group, along, background, cancelled):
                 reliable = counts[center] > c.dark_background * np.nanpercentile(counts, 95)
         fine = fine_high if direct else fine_low
         values = [fine, height, fine_high, fine_low, np.minimum(fine_high, fine_low), np.maximum(fine_high, fine_low)]
-        result.append((np.where(ok, values, np.nan), np.where(ok, [pos, high, low], np.nan), reliable, direct))
+        # The sampled spectra are enough to see whether the top or the valley leaves the background more.
+        shown = ok[sample]
+        off = _from_background(e, gaussian_filter1d(rows[shown], smooth, axis=1), high[sample][shown], low[sample][shown], c)
+        sides = np.where(ok, [fine_high, fine_low], np.nan)
+        steady = _steady_side(*sides, links, c)
+        result.append((np.where(ok, values, np.nan), np.where(ok, [pos, high, low], np.nan), reliable, direct, sides,
+                       _leaves_more(*off, not direct, c) if steady is None else steady))
 
     def piece(lo, hi):
         _check(cancelled)
@@ -792,14 +874,15 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         axis, data = piece(center - below, center + above)
         if axis.size < 9:
             continue
-        smooth = gaussian_filter1d(data, np.clip(width * c.width_share, 1.2, 10))
+        softness = np.clip(width * c.width_share, 1.2, 10)
+        smooth = gaussian_filter1d(data, softness)
         k, h = smooth.argmax(1), smooth.argmin(1)
         high, low = axis[k], axis[h]
         height = data[frames, k] - data[frames, h]
         noise = np.median(abs(np.diff(data, n=2)), axis=1) / 1.65
         good = (k > 2) & (k < axis.size - 3) & (h > 1) & (h < axis.size - 2) & (abs(high - low) > d.strong_apart_mev / 1000)
         good = supported(good & (height > c.pair_snr * noise), good & (height > d.strong_weak_snr * noise), max(.002, w * c.width_shift), high)
-        record(good, high, low, finer(axis, smooth, k), finer(axis, smooth, h), height, True)
+        record(good, high, low, finer(axis, smooth, k), finer(axis, smooth, h), height, True, softness)
 
     for cluster in clusters:
         center = np.mean(cluster)
@@ -852,11 +935,13 @@ def _dense_scan(finder, part, group, along, background, cancelled):
         top, valley = np.where(first, l, h), np.where(first, h, l)
         high, low = axis[top], axis[valley]
         height = peak_height(axis, data, smooth, high, low, False, c)
-        record(ok, high, low, finer(axis, bend, top), finer(axis, bend, valley), height, False)
+        record(ok, high, low, finer(axis, bend, top), finer(axis, bend, valley), height, False, sigma)
     if not result:
         return _nothing(finder, group.size)
-    values, channels, certain, direct = map(np.asarray, zip(*result[:c.max_peaks]))
-    return PeakScan(finder, *values.transpose(1, 0, 2), certain, direct, np.where(np.isfinite(values[:, 0]), 0, -1), channels.transpose(1, 0, 2))
+    values, channels, certain, direct, sides, dip = map(np.asarray, zip(*result[:c.max_peaks]))
+    found = PeakScan(finder, *values.transpose(1, 0, 2), certain, direct, np.where(np.isfinite(values[:, 0]), 0, -1), channels.transpose(1, 0, 2),
+                     sides.transpose(1, 0, 2), ~direct)
+    return on_side(found, dip)
 
 
 def track_peaks(energy, spectra, x, y, *, grouping=None, background=None, config=PeakConfig(), cancelled=None, finder=None):
@@ -976,6 +1061,7 @@ def track_peaks(energy, spectra, x, y, *, grouping=None, background=None, config
                                        None if group is None else group[number[i] >= 0], config)]
     values, number, widths, direct = values[:, kept], number[kept], widths[kept], direct[kept]
     from scipy.ndimage import convolve1d
+    sides, off = values[4:].copy(), np.full((2, *number.shape), np.nan)
     for frames in blocks:
         _check(cancelled)
         found = number[:, frames] >= 0
@@ -988,9 +1074,11 @@ def track_peaks(energy, spectra, x, y, *, grouping=None, background=None, config
                 smooth, own = convolve1d(rows[at], kernel[::-1], axis=1, mode='nearest'), at + frames.start
                 if scale >= len(finder.kernels):
                     sign = signs_of[scale - len(finder.kernels)]
-                    ends = values[0, i, own], _other_end(finder.energy, smooth, values[0, i, own], strong[scale - len(finder.kernels)][1], sign)
-                    values[4:, i, own] = ends[::sign]
+                    beside, fine = _other_ends(finder.energy, smooth, values[0, i, own], strong[scale - len(finder.kernels)][1], sign)
+                    values[4:, i, own] = (values[0, i, own], beside)[::sign]
+                    sides[:, i, own] = (values[0, i, own], fine)[::sign]
                 values[3, i, own] = peak_height(finder.energy, rows[at], smooth, *values[4:, i, own], direct[i], config)
+                off[:, i, own] = _from_background(finder.energy, smooth, *values[4:, i, own], config)
     doubt = _background_doubt(finder, background)
     certain = []
     for i in range(len(number)):
@@ -1002,7 +1090,14 @@ def track_peaks(energy, spectra, x, y, *, grouping=None, background=None, config
         inner = finder.energy[0] + config.edge_mev / 1000 < np.median(place) < finder.energy[-1] - config.edge_mev / 1000
         certain.append(at.sum() >= config.certain_fraction * count and responds and inner
                        and not doubt(*(float(np.median(v)) for v in (values[1, i, at], values[2, i, at], size))))
-    return PeakScan(finder, values[0], values[3], values[4], values[5], values[1], values[2], np.array(certain, bool), direct, number)
+    # Which peaks there are does not depend on the side where they are marked.
+    with np.errstate(invalid='ignore'):
+        before = (np.abs(values[0] - values[5]) < np.abs(values[0] - values[4])).sum(axis=1) > .5 * (number >= 0).sum(axis=1)
+    links = _links(near, group, along)
+    dip = [_leaves_more(*off[:, i], before[i], config) if steady is None else steady
+           for i, steady in enumerate(_steady_side(*sides[:, i], links, config) for i in range(len(number)))]
+    return on_side(PeakScan(finder, values[0], values[3], values[4], values[5], values[1], values[2], np.array(certain, bool), direct, number,
+                            sides=sides, dip=before), dip)
 
 
 def _without_rests(energies, shift, config):
@@ -1066,7 +1161,7 @@ def strongest(scan, peak):
 
 
 def marks(finder, spectrum=None, scan=None, frame=None):
-    """What to mark: ``energy``, ``certain``, ``here`` and the ``peak`` of the scan, one for each peak of the whole scan.
+    """What to mark: ``energy``, ``certain``, ``here``, ``dip`` and the ``peak`` of the scan, one for each peak of the whole scan.
 
     The energy is the one at this ``frame``. Without a frame, or where the peak was not found (not ``here``), it is
     the one where the peak is strongest. Before the scan was searched, the peaks of one ``spectrum``
@@ -1075,26 +1170,34 @@ def marks(finder, spectrum=None, scan=None, frame=None):
     if scan is not None:
         places = np.full(len(scan.energies), np.nan) if frame is None else scan.energies[:, frame]
         found = [dict(energy=float(place) if np.isfinite(place) else strongest(scan, i), certain=bool(scan.certain[i]),
-                      peak=i, here=frame is None or bool(np.isfinite(place))) for i, place in enumerate(places)]
+                      peak=i, here=frame is None or bool(np.isfinite(place)), dip=bool(scan.dip[i])) for i, place in enumerate(places)]
         return sorted(found, key=lambda m: m['energy'])
     if finder is None or spectrum is None:
         return []
+    from scipy.ndimage import convolve1d
     rows, noise, empty = _prepared(finder, np.asarray(spectrum, float)[None])
     found = []
     if not empty[0]:
+        smooth = convolve1d(rows, finder.kernels[0][1][::-1], axis=1, mode='nearest')
         pairs = np.concatenate([_pairs(finder, rows, noise, scale) for scale in range(len(finder.kernels))], axis=1)
         for _, left, right, first, second, _ in pairs[:, np.argsort(-pairs[5])].T:
             if all(left > m['right'] or right < m['left'] for m in found):
-                found.append(dict(energy=float(left if abs(first) >= abs(second) else right), certain=False, peak=None, here=True,
+                # The second derivative is negative at the top.
+                ends = np.array([[left], [right]])[::1 if first < 0 else -1]
+                before = (abs(first) < abs(second)) == (first < 0)
+                dip = _leaves_more(*_from_background(finder.energy, smooth, *ends, finder.config), before, finder.config)
+                found.append(dict(energy=float(ends[int(dip), 0]), certain=False, peak=None, here=True, dip=bool(dip),
                                   left=float(left), right=float(right)))
-    return sorted(({k: m[k] for k in ('energy', 'certain', 'peak', 'here')} for m in found), key=lambda m: m['energy'])
+    return sorted(({k: m[k] for k in ('energy', 'certain', 'peak', 'here', 'dip')} for m in found), key=lambda m: m['energy'])
 
 
 def nearest_peak(scan, energy, reach=.004):
-    """The peak whose mark is at this energy, or None."""
-    found = [(abs(m['energy'] - energy), m['peak']) for m in marks(None, scan=scan)] if scan is not None else []
-    off, peak = min(found, default=(np.inf, None))
-    return peak if off <= reach else None
+    """The peak whose mark is at this energy, or None. The other side counts if no mark is there."""
+    for one in () if scan is None else (scan, on_side(scan, ~scan.dip)):
+        off, peak = min(((abs(m['energy'] - energy), m['peak']) for m in marks(None, scan=one)), default=(np.inf, None))
+        if off <= reach:
+            return peak
+    return None
 
 
 def recommend_range(scan, peak):

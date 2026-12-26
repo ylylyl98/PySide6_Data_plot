@@ -857,6 +857,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 if info.get('windows') and has_legacy_scale_windows(values['background_scale_windows']):
                     values['background_scale_windows'] = list(info['windows'])
             values[key] = value
+            if key == 'rc_feature' and old == 'track' and value in ('peak', 'dip') and values['track_energy'] is None and self._result:
+                # The same peak from its other side, also if nobody has clicked it.
+                values['track_energy'] = next((part['diagnostics']['tracked_peak_ev'] for part in maps_of(self._result) if 'tracked_side' in part['diagnostics']), None)
             if key == 'save_both_maps':
                 self._save(); self.snapshotChanged.emit(); return
             if key == 'ratio':
@@ -864,7 +867,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 self._state['earlier_ratio'] = False
                 values['peak_groups'] = 'doping'
             if key == 'p2p_mode' and value == 'peak':
-                values['rc_feature'] = 'track'  # Both maps show the same peak.
+                self._follow_position()  # Both maps show the same peak.
             if key == 'convention' and values['auto_ratio'] and values['ratio'] != 1:
                 values['ratio'] = 1 / values['ratio']
             if key in ('ratio', 'convention'):
@@ -1528,6 +1531,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         return [(column, title) for column, title in zip(columns, titles) if column]
 
     def _groups(self):
+        from core.megasweep.peak_maps import follows_position
         values = self._state['values']; enabled = not (self._busy and self._operation == 'export')
         view = values['view']; mode = self._mode
         choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),*(() if self._saved_figure else (('pl_both','Intensity + peak energy'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),*(() if self._saved_figure else (('rc_both','RC peak-to-peak + position'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
@@ -1646,7 +1650,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             groups.append(dict(key='peak_to_peak', title='Peak-to-peak', fields=[field('p2p_mode')]))
         if view in ('rc_peak', 'rc_both'):
             groups.append(dict(key='peak_detection', title='Peak detection',
-                               fields=[field(k) for k in ('rc_feature', *(() if values['rc_feature'] == 'track' else ('sg_window', 'sg_poly')))]))
+                               fields=[field(k) for k in ('rc_feature', *(() if follows_position(values) else ('sg_window', 'sg_poly')))]))
         reference_groups = []
         if mode == 'Reflection':
             normalization = [field('background_average'), field('auto_background_scale')]
