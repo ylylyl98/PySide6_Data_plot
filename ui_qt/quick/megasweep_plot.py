@@ -332,8 +332,11 @@ class MegasweepPlotMixin:
             self._mark_artists = []
             self._clear_figure()
             fig = self._canvas.figure; fig.set_facecolor(self._palette.get('inset', '#ffffff'))
-            top, bottom = fig.subplots(2, 1, sharex=True)
             data = self._reflection_preview; x = data['energy']
+            if 'background' not in data:
+                self._draw_pl_spectrum(fig, data)
+                return
+            top, bottom = fig.subplots(2, 1, sharex=True)
             top.plot(x, data['raw'], label='Measured')
             top.plot(x, data['background'], label='Reference')
             if data.get('scale', 1.) != 1.:
@@ -342,23 +345,43 @@ class MegasweepPlotMixin:
             bottom.plot(x, data['rc']); bottom.set(xlabel='Energy (eV)', ylabel='Reflection contrast')
             title = 'Sample spectrum'
             if 'dataset' in data:
-                from core.megasweep.megasweep_analysis import display_axis_name
                 from core.megasweep.workflow import rc_map_labels
                 if data['parameters']['view'] in ('rc_p2p', 'rc_energy', 'rc_peak', 'rc_both'):
                     both = data['parameters']['view'] == 'rc_both'
                     metric, _ = rc_map_labels(dict(data['parameters'], view='rc_p2p') if both else data['parameters'])
                     title = f'{metric} · {title}'
-                scan = data['dataset']
-                x_name, y_name = (display_axis_name(scan[f'{axis}_name']) for axis in ('x', 'y'))
-                from core.megasweep.axis_names import axis_decimals, axis_text
-                x, y = (axis_text(data[axis], axis_decimals(scan[axis + '_data'])) for axis in ('x', 'y'))
-                title += f" · {x_name} = {x}, {y_name} = {y}"
+                title += self._place_of(data)
                 self._mark_rc_measurement(bottom, data)
             fig.suptitle(title)
             self._style_axes(fig)
             self._draw_marks()
             self._canvas.draw_idle()
         except Exception as exc: self._message('Preview: ' + str(exc), error=True)
+
+    @staticmethod
+    def _place_of(data):
+        from core.megasweep.axis_names import axis_decimals, axis_text
+        from core.megasweep.megasweep_analysis import display_axis_name
+        scan = data['dataset']
+        x_name, y_name = (display_axis_name(scan[f'{axis}_name']) for axis in ('x', 'y'))
+        x, y = (axis_text(data[axis], axis_decimals(scan[axis + '_data'])) for axis in ('x', 'y'))
+        return f" · {x_name} = {x}, {y_name} = {y}"
+
+    def _draw_pl_spectrum(self, fig, data):
+        ax = fig.add_subplot(111)
+        x, params = data['energy'], data['parameters']
+        ax.plot(x, data['highest'], color='#9aa5b1', linewidth=1, label='Highest of the scan')
+        ax.plot(x, data['raw'], linewidth=1.2, label='This point')
+        ax.axhline(data['baseline'], color='gray', linestyle='--', linewidth=.8, label='Baseline')
+        if params['view'] in ('intensity', 'pl_both') or params['peak_method'] == 'range':
+            ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)
+        ax.set_xlim(x.min(), x.max())
+        ax.set(xlabel='Energy (eV)', ylabel='Intensity')
+        ax.legend()
+        fig.suptitle('Sample spectrum' + self._place_of(data))
+        self._style_axes(fig)
+        self._draw_marks()
+        self._canvas.draw_idle()
 
     def _mark_rc_measurement(self, ax, preview):
         import numpy as np

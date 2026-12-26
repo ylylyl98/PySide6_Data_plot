@@ -63,7 +63,7 @@ the available columns are ambiguous.
 Reflection peak-to-peak and peak-position maps start with **Auto Energy Window**
 enabled and use the full measured energy range. Editing either bound saves a
 manual window for that scan. Enable Auto Energy Window to restore the full range.
-PL retains its original initial window. Automatic background scaling uses separate
+PL retains its original initial window, or starts with all energies if the scan has none of it. Automatic background scaling uses separate
 reference windows that must contain usable measured channels.
 
 ### Automatic colors and isolated spikes
@@ -89,6 +89,8 @@ identify its origin. Turn off **Auto** and widen the limits to inspect isolated 
 A BG–TG scan has the buttons **BG–TG** and **Doping–E-field** above its map. One click changes the map, the axes of the cut and the export together. The cut is converted through the chosen point, to the nearest measured value. If the ratio r is unknown, the cursor goes to its field, and the change follows once r is typed. Other scans, such as Doping–Vbias, use their own two axes and units and have no buttons.
 
 **Gate coordinates** assigns TG and BG from the selected column names. If both names are ambiguous, scans that already used a gate transform show **Top gate (TG)**. Select one paired definition under **Doping (D) and E-field (E)**: either D = TG + r × BG and E = TG − r × BG, or D = r × TG + BG and E = r × TG − BG. Both equations use the same lever-arm ratio r. The same choice applies to maps and spectral cuts.
+
+**PL:** **Spectra** shows the spectrum of one point and the highest values of the scan. Lines mark the energies of the peaks and do not change the energy range. Type a range in the two **Energy** fields to see the integrated intensity and the peak energy side by side. One save writes both, and their titles and file names state the range, for example `pl_intensity_1.62-1.66eV` and `peak_energy_1.62-1.66eV`. The peak energy is a true local maximum within the range. It stays empty where the spectrum is highest at an end of the range, or where the top is less than 5 times the noise above its sides. Cosmic rays are removed first, and a filter wider than the peaks is shortened. The next scan of the same sample and detector starts with the range typed last. A scan without a laser wavelength but with a matching reflection background gets a hint that it may be reflection. Nothing changes by itself.
 
 **Peak-to-peak** offers two methods. **Fixed range** (default) subtracts the lowest from the highest point in the energy window. **Tracked peak** measures only the peak that is followed. For a strong peak this is RC at the peak minus RC at its valley. A weak peak is smoothed first, and a straight line between points 8 meV outside of peak and valley is taken off. Its title says `linear baseline`. **Rc Feature → Tracked peak** uses the same search for the position. Points where the peak is not found, or is outside the energy window, stay empty and light grey. Following a jump needs the ratio r. Without it only neighboring points are compared, and a peak that jumps gets several lines.
 

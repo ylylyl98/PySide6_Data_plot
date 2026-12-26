@@ -11,7 +11,7 @@ from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_ro
 from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, display_places, new_state, restore_display,
                                          restore_export_resolution, store_display)
 from ui_qt.quick.megasweep_movie import MegasweepMovieMixin
-from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin
+from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin, use_known_range
 from ui_qt.quick.megasweep_plot import NO_VALUE, MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
@@ -106,7 +106,7 @@ def _settle_cut(data, values, kept=False):
 
 # What changes the map beside a cut. Its own settings do not.
 _MAP_SETTINGS = ('x_column', 'y_column', 'channel', 'direction', 'pass_index', 'transformed', 'energy_min', 'energy_max',
-                 'energy_target', 'baseline', 'auto_baseline', 'sg_window', 'sg_poly', 'rc_feature', 'p2p_mode', 'track_energy', 'peak_groups', 'background_role',
+                 'energy_target', 'baseline', 'auto_baseline', 'sg_window', 'sg_poly', 'rc_feature', 'p2p_mode', 'track_energy', 'peak_groups', 'peak_method', 'background_role',
                  'background_average', 'background_scale', 'auto_background_scale', 'background_scale_frame',
                  'background_scale_x', 'background_scale_y', 'auto_scale_windows', 'background_scale_windows')
 
@@ -125,7 +125,7 @@ def _map_of_cut(data, values, backgrounds, view, cancelled):
     result = None
     try:
         result = analyze(data, dict(values, view=view), backgrounds, cancelled)
-        if view == 'intensity' and not np.isfinite(np.asarray(result['z'], float)).any():
+        if view in ('intensity', 'pl_both') and not np.isfinite(np.asarray(result['z'], float)).any():
             energy = data['energy'][np.isfinite(data['energy'])]
             result = analyze(data, dict(values, view=view, energy_min=float(energy.min()), energy_max=float(energy.max())),
                              backgrounds, cancelled)
@@ -291,6 +291,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
 
     def _background_mismatch(self):
         state = self._state
+        if self._mode == 'PL':
+            return (self._cached_dataset(state['source'], 'PL') or {}).get('_reflection_hint', '')
         if self._mode != 'Reflection' or not state['source'] or not state['backgrounds']: return ''
         if self._reference_check is None:
             from ui_qt.quick.reference_check import ReferenceCheck
@@ -430,6 +432,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 data = load_session(self._legacy_directory, state['source'], self._mode)
             for notice in data.get('migration_notices', []): self.logMessage.emit('Megasweep session migration: ' + str(notice))
             saved = data.get('values', {})
+            state['new_scan'] = self._mode == 'PL' and not saved
             if self._mode == 'Reflection' and 'auto_energy_window' not in saved:
                 # Older sessions stored the fixed defaults even before a first analysis.
                 state['values']['auto_energy_window'] = all(
@@ -869,6 +872,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if self._mode == 'Reflection' and key in ('energy_min', 'energy_max'):
                 values['auto_energy_window'] = False
                 self._keep_range()
+            if self._mode == 'PL' and key in ('energy_min', 'energy_max'):
+                self._use_typed_range(cached)
             if self._mode == 'Reflection' and key == 'energy_target':
                 values['auto_energy_target'] = False
             if key in ('view', 'transformed', 'cut_type'):
@@ -929,7 +934,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             else: self._queue(
                 # A map needs time, a cut is there at once. Its number and its picture never differ.
                 force=key in _CUT_KEYS and values['view'] == 'slice' and cached is not None,
-                keep_reference=self._mode == 'Reflection' and values['view'] in (*RANGE_VIEWS, 'rc_energy'))
+                keep_reference=self._mode == 'PL' and values['view'] != 'slice'
+                or self._mode == 'Reflection' and values['view'] in (*RANGE_VIEWS, 'rc_energy'))
         except (ValueError, TypeError) as exc: self._message('Invalid parameter: ' + str(exc), error=True)
 
     @Slot('QVariantList')
@@ -1006,6 +1012,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         earlier_ratio, kept_cut, reopened = state.get('earlier_ratio'), state.get('kept_cut'), state.get('reopened')
         map_view = ('transport_map' if mode == 'Transport' else
                     values['last_map_view'] if mode == 'Reflection' else state.get('map_view', 'intensity'))
+        known_range = self._pl_ranges() if mode == 'PL' and state.get('new_scan') else None
         self._status = 'Processing Megasweep…'
         def work(cancel):
             from core.megasweep.workflow import analyze, uses_ratio
@@ -1016,6 +1023,11 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 _resolve_reflection_energies(data, values)
             if mode != 'Transport' and (data.get('top_gate_axis') is None or data.get('axis_space') == 'transformed'):
                 values['transformed'] = False  # The axes of the scan itself are all there is.
+            if mode == 'PL':
+                if '_reflection_hint' not in data:
+                    from core.megasweep.acquisition import reflection_hint
+                    data['_reflection_hint'] = reflection_hint(path)
+                if known_range is not None: use_known_range(data, values, known_range)
             before = values['ratio']
             if auto_ratio and mode != 'Transport':
                 _resolve_ratio(data, path, values)
@@ -1086,8 +1098,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             selected_frame = self._state.get('preview_frame')
             if selected_frame is not None and selected_frame < payload.get('frame_count', 0):
                 self._select_reference_frame(selected_frame)
-            self._message('Reference spectra preview ready.')
-            self._request_peaks()
+            self._message('Reference spectra preview ready.' if self._mode == 'Reflection' else 'Spectra ready.')
+            if self._mode == 'Reflection': self._request_peaks()
             self._render_reflection_preview()
         elif kind == 'preview':
             session, payload = payload
@@ -1116,6 +1128,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 for key in ('energy_min', 'energy_max', 'energy_target'):
                     self._state['values'][key] = used_values[key]
                 self._state['values']['peak_groups'] = used_values['peak_groups']
+            if self._mode == 'PL' and self._state.pop('new_scan', False):
+                for key in ('energy_min', 'energy_max', 'peak_method', 'view'): self._state['values'][key] = used_values[key]
+                if used_values['peak_method'] == 'range': self._save()
             if self._mode != 'Transport':
                 self._accept_ratio(used_values['ratio'])
                 if self._state['values']['transformed'] != used_values['transformed']:
@@ -1201,6 +1216,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         preview = self._reflection_preview
         data = preview['dataset']
         raw = data['Intensity'][frame]
+        if 'background' not in preview:
+            preview.update(frame=frame, raw=raw, x=float(data['x_data'][frame]), y=float(data['y_data'][frame]))
+            return
         preview.update(frame=frame, raw=raw, x=float(data['x_data'][frame]), y=float(data['y_data'][frame]),
                        rc=compute_rc_spectra(raw, preview['background'], preview['scale']))
 
@@ -1232,8 +1250,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if action == 'show-spectral-cut' and values['view'] != 'slice':
                 self.setParameter('view', 'slice')
                 return
-            if action == 'return-to-map' and self._mode == 'Reflection' and values['view'] == 'slice':
-                self.setParameter('view', values['last_map_view'])
+            if action == 'return-to-map' and self._mode != 'Transport' and values['view'] == 'slice':
+                self.setParameter('view', values['last_map_view'] if self._mode == 'Reflection' else self._state.get('map_view', 'intensity'))
                 return
             if self._current():
                 self._render(); self.snapshotChanged.emit()
@@ -1271,7 +1289,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             self._step_slice(1 if action == 'slice-next' else -1)
         elif action in ('reflection-preview', 'background-preview'):
             state = self._state; path = state['source']; mode = self._mode; values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
-            if mode != 'Reflection' or not path: return
+            if mode == 'Transport' or not path: return
             cached = self._cached_dataset(path, mode); auto_ratio = state['values']['auto_ratio']
             earlier_ratio, reopened = state.get('earlier_ratio'), state.get('reopened')
             def reflection_preview(cancel):
@@ -1291,7 +1309,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 preview.update(dataset=data, frame_count=len(data['Intensity']), parameters=values,
                                points=points)
                 return preview
-            self._start(action, reflection_preview)
+            self._start(action, reflection_preview if mode == 'Reflection' else self._pl_preview(cached, path, values))
         elif action in ('movie-open', 'movie-close'): self._show_movie(action == 'movie-open')
         elif action == 'movie-preview':
             self._movie_timer.stop()
@@ -1507,7 +1525,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
     def _groups(self):
         values = self._state['values']; enabled = not (self._busy and self._operation == 'export')
         view = values['view']; mode = self._mode
-        choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),*(() if self._saved_figure else (('rc_both','RC peak-to-peak + position'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
+        choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),*(() if self._saved_figure else (('pl_both','Intensity + peak energy'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),*(() if self._saved_figure else (('rc_both','RC peak-to-peak + position'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
             'convention':[('TG+rBG', 'D = TG + r × BG\nE = TG − r × BG'),
                           ('rTG+BG', 'D = r × TG + BG\nE = r × TG − BG')],
             'derivative':[('spectrum','Spectrum'),('second_derivative','Second derivative')],
@@ -1582,10 +1600,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         if mode != 'Transport':
             if mode == 'Reflection' and view in RANGE_VIEWS:
                 processing.append('auto_energy_window')
-            if view in ('intensity', *RANGE_VIEWS): processing += ['energy_min','energy_max']
+            if view in ('intensity', 'pl_both', *RANGE_VIEWS) or view == 'peak' and values['peak_method'] == 'range': processing += ['energy_min','energy_max']
             if view == 'rc_energy': processing += ['auto_energy_target', 'energy_target']
-            if view == 'intensity': processing += ['auto_baseline','baseline']
-            if view == 'peak': processing += ['sg_window','sg_poly']
+            if view in ('intensity', 'pl_both'): processing += ['auto_baseline','baseline']
+            if view in ('peak', 'pl_both'): processing += ['sg_window','sg_poly']
         groups = [dict(key='data', title='Scan axes and signal' if mode == 'Transport' else 'Scan axes',
                        fields=[field(k) for k in data])]
         if mode != 'Transport':

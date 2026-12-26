@@ -1,7 +1,7 @@
 """UI-independent Megasweep workflow; numerical routines originate at 2612f6f."""
 from pathlib import Path
 import numpy as np
-from . import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS, has_legacy_scale_windows
+from . import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS, PAIRS, has_legacy_scale_windows
 from . import megasweep_analysis as a
 from . import transport_analysis as t
 from .peak_maps import TRACK_KEYS, follows_peak
@@ -16,7 +16,7 @@ def default_parameters():
                 epsilon=0.03, min_points=2, exact_coordinates=False, derivative='spectrum',
                 derivative_window=9, background_role='custom', background_groups={}, background_average='all_frames', background_scale=1.0, auto_background_scale=False, background_scale_frame=None, background_scale_x=0.0, background_scale_y=0.0, auto_scale_windows=None, background_scale_windows=list(LEGACY_SCALE_WINDOWS),
                 x_column='', y_column='', channel='', direction=None, pass_index=None,
-                rc_feature='auto', p2p_mode='range', track_energy=None, peak_groups='doping', cmap='RdBu_r', color_auto=True, vmin=0.0, vmax=1.0, x_auto=True, x_reverse=False, xmin=0.0, xmax=1.0, y_auto=True, y_reverse=False, ymin=0.0, ymax=1.0, export_dpi=DEFAULT_EXPORT_DPI, movie_options={}, movie_ranges={}, movie_colors={})
+                rc_feature='auto', p2p_mode='range', track_energy=None, peak_groups='doping', peak_method='spectrum', cmap='RdBu_r', color_auto=True, vmin=0.0, vmax=1.0, x_auto=True, x_reverse=False, xmin=0.0, xmax=1.0, y_auto=True, y_reverse=False, ymin=0.0, ymax=1.0, export_dpi=DEFAULT_EXPORT_DPI, movie_options={}, movie_ranges={}, movie_colors={})
 
 
 def _top_gate_axis(x_name, y_name):
@@ -451,11 +451,12 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
         cut=finished_cut(dataset,p,(bg,scale) if mode=='Reflection' else None)
         if not len(cut['axis_values']): raise ValueError('No measured points match this slice coordinate.')
         return slice_result(dataset,p,dict(base,diagnostics=diagnostics),cut)
-    if view=='rc_both':
+    if view in PAIRS:
         # The same spectra for both, so the two maps always belong together.
         maps=[]
-        for part in RC_PAIR:
+        for part in PAIRS[view]:
             q=dict(p,view=part)
+            if view=='pl_both': q['peak_method']='range'
             maps.append(_analysis_map(dataset,q,dict(base,parameters=q,title=part),spectra,diagnostics,tracked)); _check(cancelled)
         return dict(maps[0],second=maps[1])
     return _analysis_map(dataset,p,base,spectra,diagnostics,tracked)
@@ -476,9 +477,6 @@ def slice_result(dataset,p,base,cut):
                 description=cut_description(dataset,p,base.get('background_paths',())))
 
 
-RC_PAIR=('rc_p2p','rc_peak')
-
-
 def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
     view=p['view']; diagnostics=dict(diagnostics)
     lo=float(p['energy_min']); hi=float(p['energy_max']); energy=dataset['energy']
@@ -489,6 +487,10 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
             diagnostics.update(baseline=baseline,baseline_info=info)
         diagnostics['baseline']=float(baseline)
         values=a.compute_intensity_map(dataset,lo,hi,baseline); label='PL intensity'
+    elif view=='peak' and p['peak_method']=='range':
+        from .pl_peaks import peak_energy_map
+        values,window=peak_energy_map(energy,dataset['Intensity'],lo,hi,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
+        diagnostics.update(peak_method='local maximum in the energy range',sg_window_used=window,peak_points=int(np.isfinite(values).sum()))
     elif view=='peak': values=a.compute_peak_energy_map(dataset,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
     elif view in ('rc_p2p','rc_peak') and follows_peak(p):
         from .peak_maps import tracked_values
@@ -516,7 +518,11 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
         if diagnostics.get('tracked_p2p','direct')!='direct': quantity += ' · linear baseline'
     else:
         quantity, base['export_label'] = label.removesuffix(' (eV)'), view
-        if view=='intensity': quantity += f" {axis_text(lo,4)}–{axis_text(hi,4)} eV"
+        if view=='intensity' or view=='peak' and p['peak_method']=='range':
+            window='-'.join(f'{edge:.6f}'.rstrip('0').rstrip('.') for edge in (lo,hi))
+            base['export_label']=f"{'pl_intensity' if view=='intensity' else 'peak_energy'}_{window}eV"
+            if view=='peak': quantity='PL peak energy'
+            quantity += f" {axis_text(lo,4)}–{axis_text(hi,4)} eV"
     background=view.startswith('rc_')
     base.update(quantity=quantity,title=_conditions(dataset,p,quantity,background=background),
                 conditions=_conditions(dataset,p,background=background))
@@ -638,6 +644,7 @@ def export_result(result,directory,*,parameters=None,unused=()):
     if not follows_peak(p):
         for key in TRACK_KEYS: p.pop(key,None)
     elif p['view']=='rc_peak': p.pop('p2p_mode',None)
+    if p['view']!='peak' or p['peak_method']!='range': p.pop('peak_method',None)
     if p['view']=='rc_p2p': unused=(*unused,'rc_feature')
     def limits(auto,lo,hi,label):
         if auto: return None
@@ -866,6 +873,23 @@ def reflection_preview(dataset,parameters,background_paths,cancelled=None):
         scale,info=_estimate_reference_scale(p, dataset['Intensity'][frame], bg, dataset['energy'])
     raw=dataset['Intensity'][frame]
     return dict(background_role=provenance['role'],background_sources=provenance['sources'],frame=frame,x=float(xs[frame]),y=float(ys[frame]),energy=dataset['energy'],wavelength=dataset['wavelength'],raw=raw,background=bg,scaled_background=bg*scale,rc=a.compute_rc_spectra(raw,bg,scale),scale=scale,scale_info=info)
+
+
+def pl_preview(dataset,parameters,frame=None,cancelled=None):
+    """One spectrum of a PL scan and the highest one of all, for the page."""
+    from .pl_peaks import highest_spectrum
+    p=_params(parameters, dataset); energy=dataset['energy']; settings=int(p['sg_window']),int(p['sg_poly'])
+    if dataset.get('_highest',(None,))[0]!=settings:
+        dataset['_highest']=settings,*highest_spectrum(energy,dataset['Intensity'],*settings,cancelled)
+    _,highest,window=dataset['_highest']
+    baseline=float(p['baseline'])
+    if p['auto_baseline']: baseline=float(a.estimate_global_baseline(dataset['Intensity'],energy,float(p['energy_min']),float(p['energy_max'])))
+    xs,ys=np.asarray(dataset['x_data'],float),np.asarray(dataset['y_data'],float)
+    if frame is None or not 0 <= frame < len(xs):
+        valid=np.isfinite(xs)&np.isfinite(ys)
+        if not valid.any(): raise ValueError('No finite sweep coordinates')
+        frame=int(np.flatnonzero(valid)[np.argmin(xs[valid]**2+ys[valid]**2)])
+    return dict(energy=energy,highest=highest,window=window,baseline=baseline,frame=frame)
 
 
 class MoviePreviewSession:

@@ -168,7 +168,7 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                         fixed=description['fixed'], varying=description['varying'], definition=description['definition'],
                         lever_arm_ratio=description['ratio'], lever_arm_convention=q['convention'] if gates else None,
                         same_scale=same_scale, view={key: view[key] for key in ('xlim', 'ylim', 'clim', 'color_mode')},
-                        index=INDEX, movie=None, count=len(values), parameters={k: v for k, v in q.items() if k not in w.TRACK_KEYS}, recipe=recipe)
+                        index=INDEX, movie=None, count=len(values), parameters={k: v for k, v in q.items() if k not in (*w.TRACK_KEYS, 'peak_method')}, recipe=recipe)
         before = series_settings(folder) or {}
         settings['created_utc'] = before.get('created_utc', settings['created_utc'])
         if before.get('status') != 'complete': _write_json(folder / SETTINGS, settings)

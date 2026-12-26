@@ -163,13 +163,15 @@ def fields(png, payload, root=None):
     found = dict(map_quantity=view, map_coordinates=_coordinates(png.with_suffix(".csv")))
     if view in _AT_ENERGY:
         found["energy_ev"] = _number(values.get("energy_target"))
-    elif view in _IN_RANGE:
+    elif view in _IN_RANGE or view == "peak" and values.get("peak_method") == "range":
         bounds = [_number(values.get(key)) for key in ("energy_min", "energy_max")]
         found["energy_range_ev"] = None if None in bounds else sorted(bounds)
     if view == "rc_p2p":
         found["map_method"] = "tracked_peak" if values.get("p2p_mode") == "peak" else "fixed_range"
     elif view == "rc_peak":
         found["map_method"] = {"track": "tracked_peak"}.get(values.get("rc_feature"), values.get("rc_feature"))
+    elif view == "peak" and values.get("peak_method") == "range":
+        found["map_method"] = "local_maximum"
     if found.get("map_method") == "tracked_peak":
         diagnostics = payload.get("diagnostics") if isinstance(payload.get("diagnostics"), dict) else {}
         found["peak_energy_ev"] = _number(diagnostics.get("tracked_peak_ev"))

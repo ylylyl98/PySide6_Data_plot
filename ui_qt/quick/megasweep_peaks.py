@@ -6,6 +6,26 @@ _REACH = 6  # Pixels around a line that belong to it.
 _SAME_PEAK = .004  # eV. A new background or ratio moves a mark a little.
 
 
+def _range_key(data):
+    from core.megasweep.workflow import measured_under
+    scan = measured_under(data)
+    return f"{scan['sample'].casefold()}|{scan['detector']}"
+
+
+def use_known_range(data, values, ranges):
+    """Fill in the range that was typed last for this sample and detector, if this scan has these energies."""
+    import numpy as np
+    found = ranges.get(_range_key(data))
+    energy = data['energy'][np.isfinite(data['energy'])]
+    if not energy.size: return
+    if found is None or found[0] >= energy.max() or found[1] <= energy.min():
+        if values['energy_min'] >= energy.max() or values['energy_max'] <= energy.min():  # Nobody chose the default range.
+            values.update(energy_min=float(energy.min()), energy_max=float(energy.max()))
+        return
+    values.update(energy_min=found[0], energy_max=found[1], peak_method='range')
+    if values['view'] == 'intensity': values['view'] = 'pl_both'
+
+
 class MegasweepPeaksMixin:
     """Peaks are searched on a worker, once for a scan and its background. The page only draws them."""
 
@@ -83,11 +103,20 @@ class MegasweepPeaksMixin:
         self._mark_artists, self._marks = [], []
         preview, found = self._reflection_preview, self._peaks
         axes = self._canvas.figure.axes if self._canvas else ()
+        if self._show_marks and preview and 'highest' in preview and axes:
+            from core.megasweep import pl_peaks
+            data, values = preview['dataset'], preview['parameters']
+            self._marks = pl_peaks.marks(data['energy'], data['Intensity'], preview['frame'], preview['highest'], preview['window'], int(values['sg_poly']))
+            self._draw_mark_lines(axes[0])
+            return
         if (not self._show_marks or not preview or len(axes) < 2 or found is None or found['finder'] is None
                 or preview.get('dataset') is not found['data']): return
         from core.megasweep.peaks import marks
         self._marks = marks(found['finder'], preview['rc'], found['scan'])
-        ax, color = axes[1], self._palette.get('text', '#172b4d')
+        self._draw_mark_lines(axes[1])
+
+    def _draw_mark_lines(self, ax):
+        color = self._palette.get('text', '#172b4d')
         limits, last, level = ax.get_xlim(), None, 0
         for mark in self._marks:
             alpha = .9 if mark['certain'] else .35
@@ -118,7 +147,8 @@ class MegasweepPeaksMixin:
         return edges[int(off[0] > off[1])] if min(off) <= _REACH * self._canvas.device_pixel_ratio else None
 
     def _can_choose_range(self):
-        return (self._reflection_visible and self._reflection_preview and 'parameters' in self._reflection_preview
+        # The marks of PL only show energies. Its range is typed.
+        return (self._reflection_visible and self._reflection_preview and 'background' in self._reflection_preview and 'parameters' in self._reflection_preview
                 and len(self._canvas.figure.axes) > 1 and not (self._busy and self._operation == 'export')
                 and not (self._navigation and self._navigation.mode))
 
@@ -206,6 +236,51 @@ class MegasweepPeaksMixin:
         if energy is None or values['auto_energy_window']: return
         values['peak_ranges'] = [row for row in values['peak_ranges'] if abs(row[0] - energy) >= _SAME_PEAK] + [
             [energy, values['energy_min'], values['energy_max']]]
+
+    # PL. The range is typed, and stays the same for the next scan of this sample with this detector.
+
+    def _pl_ranges(self):
+        import json
+        try:
+            found = json.loads(self.settings.value('quick/megasweep/pl_ranges', '{}', type=str))
+            return {str(key): (float(low), float(high)) for key, (low, high) in found.items()}
+        except (ValueError, TypeError, AttributeError):
+            return {}
+
+    def _use_typed_range(self, data):
+        values = self._state['values']
+        if values['peak_method'] != 'range' and values['view'] in ('intensity', 'peak') and self._saved_figure is None and not self._state.get('reopened'):
+            from ui_qt.quick.megasweep_state import new_state, restore_display, store_display
+            store_display(values)
+            values['view'] = 'pl_both'
+            restore_display(values, new_state('PL')['values'])
+        if self._state.get('reopened') and values['view'] != 'pl_both': return
+        values['peak_method'] = 'range'
+        self._state['new_scan'] = False
+        if data is not None and values['energy_min'] < values['energy_max']:
+            import json
+            ranges = self._pl_ranges()
+            key = _range_key(data)
+            ranges.pop(key, None)
+            ranges[key] = values['energy_min'], values['energy_max']
+            self.settings.setValue('quick/megasweep/pl_ranges', json.dumps(dict(list(ranges.items())[-200:])))
+
+    def _pl_preview(self, cached, path, values):
+        frame = self._state.get('preview_frame')
+
+        def work(cancel):
+            from math import isfinite
+            from core.megasweep.workflow import load_dataset, pl_preview
+            data = cached if cached is not None else load_dataset(path, 'PL', values.get('x_column') or None, values.get('y_column') or None, retain_tables=False)
+            preview = pl_preview(data, values, frame, cancel.is_set)
+            frame_ = preview['frame']
+            points = {}
+            for i, (x, y) in enumerate(zip(data['x_data'], data['y_data'])):
+                if isfinite(x) and isfinite(y): points.setdefault((float(x), float(y)), []).append(i)
+            preview.update(dataset=data, raw=data['Intensity'][frame_], x=float(data['x_data'][frame_]), y=float(data['y_data'][frame_]),
+                           frame_count=len(data['Intensity']), parameters=values, points=points)
+            return preview
+        return work
 
     def _followed(self, preview):
         """Energy, height, and high and low place of the followed peak in the shown spectrum. None while it is searched."""

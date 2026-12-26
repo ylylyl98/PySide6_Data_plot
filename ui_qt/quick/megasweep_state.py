@@ -1,5 +1,5 @@
 """Small, dependency-free defaults for Megasweep's separate mode workspaces."""
-from core.megasweep import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS
+from core.megasweep import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS, PAIRS
 
 DEFAULTS = dict(view='intensity', energy_min=1.247, energy_max=1.428, energy_target=1.3375,
     baseline=595.0, auto_baseline=True, sg_window=31, sg_poly=3, ratio=1.0, tg_is_y=True,
@@ -7,7 +7,7 @@ DEFAULTS = dict(view='intensity', energy_min=1.247, energy_max=1.428, energy_tar
     epsilon=0.03, min_points=2, exact_coordinates=False, derivative='spectrum',
     derivative_window=9, background_role='custom', background_average='all_frames', background_scale=1.0, auto_background_scale=False, background_scale_frame=None, background_scale_x=0.0, background_scale_y=0.0, auto_scale_windows=True, background_scale_windows=list(LEGACY_SCALE_WINDOWS),
     x_column='', y_column='', channel='', direction=None, pass_index=None,
-    rc_feature='auto', p2p_mode='range', track_energy=None, peak_groups='doping', peak_ranges=[], auto_update=True, auto_ratio=True, ratio_typed=False, save_both_maps=False, _display_states={}, export_dpi=DEFAULT_EXPORT_DPI, cmap='RdBu_r', color_auto=True, vmin=0.0, vmax=1.0, x_auto=True, x_reverse=False, xmin=0.0, xmax=1.0, y_auto=True, y_reverse=False, ymin=0.0, ymax=1.0, movie_options={}, movie_ranges={}, movie_colors={},
+    rc_feature='auto', p2p_mode='range', track_energy=None, peak_groups='doping', peak_method='spectrum', peak_ranges=[], auto_update=True, auto_ratio=True, ratio_typed=False, save_both_maps=False, _display_states={}, export_dpi=DEFAULT_EXPORT_DPI, cmap='RdBu_r', color_auto=True, vmin=0.0, vmax=1.0, x_auto=True, x_reverse=False, xmin=0.0, xmax=1.0, y_auto=True, y_reverse=False, ymin=0.0, ymax=1.0, movie_options={}, movie_ranges={}, movie_colors={},
     second_cmap='RdBu_r', second_color_auto=True, second_vmin=0.0, second_vmax=1.0)
 
 # Choices of the page. A saved recipe holds the ratio and the coordinates themselves.
@@ -19,7 +19,7 @@ COLOR_KEYS = DISPLAY_KEYS[:4]
 
 def display_places(values):
     space = '/transformed' if values['transformed'] else '/original'
-    return [view + space for view in (('rc_p2p', 'rc_peak') if values['view'] == 'rc_both' else (values['view'],))]
+    return [view + space for view in PAIRS.get(values['view'], (values['view'],))]
 
 
 def store_display(values):

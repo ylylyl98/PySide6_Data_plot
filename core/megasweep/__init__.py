@@ -4,6 +4,8 @@ import re
 LEGACY_SCALE_WINDOWS = ((1.53, 1.545), (1.565, 1.58))
 # DeckCraft uses 96 pixels per slide inch when inserting a PNG.
 DEFAULT_EXPORT_DPI = 96
+# Two quantities that are shown and saved together.
+PAIRS = dict(rc_both=('rc_p2p', 'rc_peak'), pl_both=('intensity', 'peak'))
 
 
 def display_axis_name(name):

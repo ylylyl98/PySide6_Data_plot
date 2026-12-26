@@ -52,6 +52,7 @@ def _record(path, _size, _mtime):
                 started=_seconds(data.get("started_utc") or data.get("started_at")),
                 finished=_seconds(data.get("completed_utc") or data.get("completed_at")),
                 temperature=_condition(conditions, ("temperature", "temperature_k", "sample_temperature", "sample_temperature_k")),
+                laser=_condition(conditions, ("laser_nm", "laser_wavelength_nm", "excitation_nm", "excitation_wavelength_nm")),
                 field=_condition(conditions, ("field_t", "magnetic_field", "magnetic_field_t", "b_field", "b_field_t")))
 
 
@@ -212,6 +213,32 @@ def find_ratio(path):
         except (OSError, ValueError):
             continue
     return None, ""
+
+
+def reflection_hint(path):
+    """Why a scan that was opened as PL may be reflection, or "". The rule of :mod:`core.measurement_kind` for 2-D scans."""
+    from core.drr_quick_review import _kind
+    from core.drr_reference_match import headers_apart, names_apart
+    from core.measurement_kind import light_in_name
+    from core.megasweep_catalog import _allowed_directory
+    path = Path(path)
+    # "~760nm_0.1sx20~" is the center of the spectrometer.
+    if light_in_name(re.sub(r"~\d+(?:\.\d+)?nm(?=_\d+(?:[.p]\d+)?sx\d+)", "~", path.name)) or record_of(path).get("laser"):
+        return ""
+    sample, tables, pending = sample_of(path), [], [str(_sample_folder(path))]
+    while pending:
+        found = _listing(pending.pop())
+        tables += [t for t in found[1] if _kind(Path(t[0])) in ("bn", "p", "n") and sample_of(t[0]) == sample]
+        pending += [p for p in found[2] if _allowed_directory(Path(p).name)]
+    try:
+        written = path.stat().st_mtime_ns
+    except OSError:
+        return ""
+    for entry in _by_time(tables, written)[:_NEAREST]:
+        pair = (((str(path),), (str(entry[0]),)),)
+        if not names_apart(pair, complete=False) and not headers_apart(path.parent, pair, complete=False):
+            return f"May be reflection: no laser wavelength, and {Path(entry[0]).name} fits as background"
+    return ""
 
 
 def detector(name):
