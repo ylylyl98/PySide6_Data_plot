@@ -41,6 +41,21 @@ def track_near(result, center):
 
 
 class PeakTests(unittest.TestCase):
+    def test_marks_follow_the_peak_of_the_shown_spectrum(self):
+        moving = 1.845 + .0012 * (BG + TG)
+        there = BG + TG > -6
+        result = follow(scan([(moving, .03 * there, .004, 0), (1.79, .4, .006, .5)]))
+        track = track_near(result, np.where(there, moving, np.nan))
+        fixed = next(m["energy"] for m in peaks.marks(None, scan=result) if m["peak"] == track)
+        for frame in (0, 200, 600):
+            with self.subTest(frame=frame):
+                found = peaks.marks(None, scan=result, frame=frame)
+                self.assertEqual(sorted(m["peak"] for m in found), list(range(len(result.energies))))
+                mark = next(m for m in found if m["peak"] == track)
+                self.assertEqual(mark["here"], bool(there[frame]))
+                if there[frame]: self.assertLess(abs(mark["energy"] - moving[frame]), .001)
+                else: self.assertEqual(mark["energy"], fixed)
+
     def test_moving_weak_peak_beside_a_strong_one(self):
         moving = 1.845 + .0012 * (BG + TG)
         for phase in (0, np.pi, np.pi / 2):

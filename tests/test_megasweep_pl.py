@@ -48,7 +48,21 @@ class PlPeakTests(unittest.TestCase):
         for frame in (0, RAY[0], BG.size - 1):
             found = pl_peaks.marks(ENERGY, spectra, frame, highest, window, 3)
             self.assertEqual([round(m["energy"], 2) for m in found], [1.62, 1.66, 1.71], "A cosmic ray or a noise peak has a mark")
+            there = [SHARE[frame] > .01, SHARE[frame] < .99, BG[frame] > 5]
+            self.assertEqual([m["here"] for m in found], there)
+            for mark, here, energy in zip(found, there, (FIRST[frame], SECOND[frame], 1.71)):
+                if here: self.assertLess(abs(mark["energy"] - energy), .001)
         self.assertEqual(pl_peaks.marks(ENERGY, 600 + np.random.default_rng(1).normal(0, 5, spectra.shape), 0, None, 31, 3), [])
+
+    def test_a_peak_that_moves_far_has_one_mark(self):
+        center = np.linspace(1.62, 1.68, BG.size)
+        clean = 600 + 3000 * np.exp(-.5 * ((ENERGY - center[:, None]) / .004) ** 2) * np.linspace(.4, 1, BG.size)[:, None]
+        spectra = np.random.default_rng(3).normal(clean, 5)
+        highest, window = pl_peaks.highest_spectrum(ENERGY, spectra, 31, 3)
+        for frame in (0, 150, BG.size - 1):
+            mark, = pl_peaks.marks(ENERGY, spectra, frame, highest, window, 3)
+            self.assertTrue(mark["here"])
+            self.assertLess(abs(mark["energy"] - center[frame]), .001)
 
     def test_a_dip_is_no_peak(self):
         spectra = 1200 - counts()[:, ::1].clip(0, 1100)
@@ -185,6 +199,8 @@ def main(temp):
     assert values("energy_min", "energy_max") == before and page.snapshot["reflectionPreviewVisible"]
     page.setReferencePoint(6., 6., 1)
     assert len(page._marks) == 3
+    styles = [line.get_linestyle() for line in page._mark_artists[::2]]
+    assert styles == ["-" if mark["here"] else "--" for mark in page._marks] and set(styles) == {"-", "--"}, styles
     page.setPeakMarks(False)
     assert not page._marks
     page.setPeakMarks(True)

@@ -162,10 +162,28 @@ def main(temp):
     assert page._result["parameters"]["energy_min"] == low
     picture("2-range-after-click.png")
 
-    # Another frame shows the same marks and keeps the range, and so do a new background and Update.
+    # Another frame shows the same peaks where they are there and keeps the range, and so do a new background and Update.
     page.setReferencePoint(6., 6., 1)
-    assert weak_mark() == [weak] and values() == (low, high, False)
-    assert near(1.775) == [strong]
+    moved, = weak_mark()
+    assert moved["peak"] == weak["peak"] and values() == (low, high, False)
+    assert moved["energy"] == page._peaks["scan"].energies[weak["peak"], page._reflection_preview["frame"]]
+    assert abs(moved["energy"] - weak["energy"] - .0144) < .002, (weak, moved)
+    assert f"{moved['energy']:.3f} eV" in [t.get_text() for t in page._canvas.figure.axes[1].texts]
+    assert near(1.775)[0]["peak"] == strong["peak"]
+
+    # Where the peak was not found, its line stays at the strongest place, light and dashed, and can be clicked.
+    scan, frame = page._peaks["scan"], page._reflection_preview["frame"]
+    kept, scan.energies[weak["peak"], frame] = scan.energies[weak["peak"], frame], np.nan
+    page._draw_marks()
+    away, = weak_mark()
+    line, text = page._mark_artists[2 * page._marks.index(away):][:2]
+    assert not away["here"] and away["energy"] == peaks.strongest(scan, weak["peak"])
+    assert line.get_linestyle() == "--" and line.get_alpha() == text.get_alpha() < .5
+    click(away["energy"])
+    settle()
+    assert values() == (low, high, False)
+    scan.energies[weak["peak"], frame] = kept
+    page._draw_marks()
 
     def drag(start, stop):
         mouse("button_press_event", start)
@@ -230,7 +248,7 @@ def main(temp):
     click(strong["energy"])
     settle()
     first = values()
-    assert first[0] < 1.775 < first[1] < typed[0] + .02 and page.snapshot["values"]["track_energy"] == strong["energy"], first
+    assert first[0] < 1.775 < first[1] < typed[0] + .02 and page.snapshot["values"]["track_energy"] == peaks.strongest(page._peaks["scan"], strong["peak"]), first
     weak, = weak_mark()
     click(weak["energy"])
     settle()

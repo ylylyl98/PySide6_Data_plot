@@ -838,15 +838,17 @@ def strongest(scan, peak):
     return float(scan.energies[peak, height.argmax()])
 
 
-def marks(finder, spectrum=None, scan=None):
-    """What to mark: ``energy``, ``certain`` and the ``peak`` of the scan, one for each peak of the whole scan.
+def marks(finder, spectrum=None, scan=None, frame=None):
+    """What to mark: ``energy``, ``certain``, ``here`` and the ``peak`` of the scan, one for each peak of the whole scan.
 
-    The energy is the one where the peak is strongest. Before the scan was searched, the peaks of one ``spectrum``
+    The energy is the one at this ``frame``. Without a frame, or where the peak was not found (not ``here``), it is
+    the one where the peak is strongest. Before the scan was searched, the peaks of one ``spectrum``
     are marked as uncertain and have no ``peak``.
     """
     if scan is not None:
-        found = [dict(energy=strongest(scan, i), certain=bool(scan.certain[i]), peak=i)
-                 for i in range(len(scan.energies))]
+        places = np.full(len(scan.energies), np.nan) if frame is None else scan.energies[:, frame]
+        found = [dict(energy=float(place) if np.isfinite(place) else strongest(scan, i), certain=bool(scan.certain[i]),
+                      peak=i, here=frame is None or bool(np.isfinite(place))) for i, place in enumerate(places)]
         return sorted(found, key=lambda m: m['energy'])
     if finder is None or spectrum is None:
         return []
@@ -856,9 +858,9 @@ def marks(finder, spectrum=None, scan=None):
         pairs = np.concatenate([_pairs(finder, rows, noise, scale) for scale in range(len(finder.kernels))], axis=1)
         for _, left, right, first, second, _ in pairs[:, np.argsort(-pairs[5])].T:
             if all(left > m['right'] or right < m['left'] for m in found):
-                found.append(dict(energy=float(left if abs(first) >= abs(second) else right), certain=False, peak=None,
+                found.append(dict(energy=float(left if abs(first) >= abs(second) else right), certain=False, peak=None, here=True,
                                   left=float(left), right=float(right)))
-    return sorted(({k: m[k] for k in ('energy', 'certain', 'peak')} for m in found), key=lambda m: m['energy'])
+    return sorted(({k: m[k] for k in ('energy', 'certain', 'peak', 'here')} for m in found), key=lambda m: m['energy'])
 
 
 def nearest_peak(scan, energy, reach=.004):

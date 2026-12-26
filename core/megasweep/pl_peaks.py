@@ -149,7 +149,10 @@ def _peaks_of(x, smooth, noise):
 
 
 def marks(energy, counts, frame, highest, window, polynomial):
-    """The peaks of this spectrum, and those that other points of the scan have: ``energy`` and ``certain``."""
+    """The peaks of this spectrum, and those that only other points of the scan have (not ``here``).
+
+    A peak that moves has one mark: a peak here stands for the one of the ``highest`` spectrum on whose slope it is.
+    """
     from scipy.signal import savgol_filter
     order = _ordered(energy)
     x, row = np.asarray(energy, float)[order], without_spikes(counts, frame, frame + 1)[0, order]
@@ -160,7 +163,10 @@ def marks(energy, counts, frame, highest, window, polynomial):
     if np.isfinite(row).all() and row.size >= window:
         found += _peaks_of(x, savgol_filter(row, window, polynomial, mode='interp'), float(_noise(row[None])[0]))
     if highest is not None and np.isfinite(highest[order]).all() and np.isfinite(usual):
-        for peak in _peaks_of(x, highest[order], usual):
-            if all(abs(peak['energy'] - other['energy']) > .5 * max(peak['width'], other['width']) for other in found):
-                found.append(peak)
-    return [dict(energy=m['energy'], certain=m['certain']) for m in sorted(found, key=lambda m: m['energy'])]
+        others, top = _peaks_of(x, highest[order], usual), highest[order]
+        tops = np.searchsorted(x, [m['energy'] for m in others])
+        valleys = [x[a + np.argmin(top[a:b + 1])] for a, b in zip(tops, tops[1:])]
+        taken = set(np.searchsorted(valleys, [m['energy'] for m in found]).tolist())
+        found += [dict(peak, here=False) for i, peak in enumerate(others) if i not in taken
+                  and all(abs(peak['energy'] - m['energy']) > .5 * max(peak['width'], m['width']) for m in found)]
+    return [dict(energy=m['energy'], certain=m['certain'], here=m.get('here', True)) for m in sorted(found, key=lambda m: m['energy'])]

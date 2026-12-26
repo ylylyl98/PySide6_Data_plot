@@ -112,7 +112,7 @@ class MegasweepPeaksMixin:
         if (not self._show_marks or not preview or len(axes) < 2 or found is None or found['finder'] is None
                 or preview.get('dataset') is not found['data']): return
         from core.megasweep.peaks import marks
-        self._marks = marks(found['finder'], preview['rc'], found['scan'])
+        self._marks = marks(found['finder'], preview['rc'], found['scan'], preview['frame'])
         self._draw_mark_lines(axes[1])
 
     def _draw_mark_lines(self, ax):
@@ -120,7 +120,9 @@ class MegasweepPeaksMixin:
         limits, last, level = ax.get_xlim(), None, 0
         for mark in self._marks:
             alpha = .9 if mark['certain'] else .35
-            line = ax.axvline(mark['energy'], color=color, alpha=alpha, linewidth=1)
+            style = '-'
+            if not mark['here']: alpha, style = .35, '--'
+            line = ax.axvline(mark['energy'], color=color, alpha=alpha, linewidth=1, linestyle=style)
             place = ax.transData.transform((mark['energy'], 0))[0]
             level = (level + 1) % 3 if last is not None and place - last < 13 * self._canvas.device_pixel_ratio else 0
             last = place
@@ -195,9 +197,9 @@ class MegasweepPeaksMixin:
             self._pending_mark = None
             if drag[1] > drag[0]: self._set_range(round(drag[0], 5), round(drag[1], 5))
         elif mark is not None:
-            self._choose_mark(mark['energy'], self._reflection_preview['frame'])
+            self._choose_mark(mark['energy'], self._reflection_preview['frame'], mark['peak'])
 
-    def _choose_mark(self, energy, frame):
+    def _choose_mark(self, energy, frame, peak=None):
         """Follow the peak of this mark, in its own range: the one it had last, or the recommended one."""
         found = self._peaks
         if found is None or found['finder'] is None or not self._can_choose_range(): return
@@ -207,8 +209,9 @@ class MegasweepPeaksMixin:
             return
         import numpy as np
         from core.megasweep import peaks
-        off = np.abs(scan.energies[:, frame] - energy)
-        peak = int(np.nanargmin(off)) if (off < .002).any() else peaks.nearest_peak(scan, energy)
+        if peak is None:
+            off = np.abs(scan.energies[:, frame] - energy)
+            peak = int(np.nanargmin(off)) if (off < .002).any() else peaks.nearest_peak(scan, energy)
         if peak is None:
             self._message('This peak was not found at enough points of the scan.')
             return
