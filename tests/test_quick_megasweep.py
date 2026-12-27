@@ -30,7 +30,7 @@ with TemporaryDirectory() as directory:
     settings = QSettings(str(root / 'test.ini'), QSettings.IniFormat)
     bridge = MegasweepBridge(settings=settings, session_directory=root / 'sessions')
     try:
-        bridge.setExperimentFolder(str(root)); bridge.selectFiles([QUrl.fromLocalFile(str(source))])
+        bridge.setExperimentFolder(str(root)); bridge.selectFiles([QUrl.fromLocalFile(str(source))]); bridge.setParameter('view', 'intensity')
         bridge.setParameter('auto_baseline', False); bridge.setParameter('baseline', 0)
         bridge.setParameter('energy_min', 1.7); bridge.setParameter('energy_max', 1.8)
         assert wait_for(lambda: bool(bridge.snapshot['canExport'])), bridge.snapshot['error']
@@ -40,7 +40,7 @@ with TemporaryDirectory() as directory:
         import numpy as np
         spike = root / 'spike.csv'
         spike.write_text(source.read_text().replace('1,1,13,12', '1,1,10000000,12'))
-        bridge.selectFiles([str(spike)])
+        bridge.selectFiles([str(spike)]); bridge.setParameter('view', 'intensity')
         bridge.setParameter('auto_baseline', False); bridge.setParameter('baseline', 0)
         bridge.setParameter('energy_min', 1.7); bridge.setParameter('energy_max', 1.8)
         assert wait_for(lambda: bridge.snapshot['canExport'] and np.max(bridge._result['z']) > 1e6)
@@ -75,31 +75,14 @@ with TemporaryDirectory() as directory:
         assert not bridge.snapshot['canExport'] and not bridge._timer.isActive()
         bridge.setParameter('auto_update', True)
         assert wait_for(lambda: bridge.snapshot['canExport'])
-        bridge.setParameter('movie.width', 420)
-        bridge.setParameter('movie.height', 288)
-        bridge.invoke('movie-preview')
-        assert wait_for(lambda: bool(bridge.snapshot['moviePreviewUrl'])), bridge.snapshot['movieError']
-        url = bridge.snapshot['moviePreviewUrl']
-        bridge.setParameter('movie.previewFrame', 1)
-        assert wait_for(lambda: bridge.snapshot['moviePreviewFrameIndex'] == 1)
-        assert bridge.snapshot['moviePreviewUrl'] == url
-        from unittest.mock import patch
-        with patch('ui_qt.quick.megasweep_bridge._write_preview_png', side_effect=OSError('disk full')):
-            bridge.setParameter('movie.previewFrame', 8)
-            assert wait_for(lambda: 'disk full' in bridge.snapshot['movieError'])
-        assert bridge.snapshot['moviePreviewUrl'] == url and Path(QUrl(url).toLocalFile()).is_file()
-        bridge.setParameter('movie.previewFrame', 8)
-        assert wait_for(lambda: bridge.snapshot['moviePreviewFrameIndex'] == 8)
-        assert bridge.snapshot['moviePreviewUrl'] != url
         progress = []
         def record_progress():
-            if bridge.snapshot['movieExportBusy']:
-                progress.append(bridge.snapshot['movieExportProgress'])
+            if bridge.snapshot['exportProgress'] >= 0: progress.append(bridge.snapshot['exportProgress'])
         bridge.snapshotChanged.connect(record_progress)
-        bridge.invoke('export-video')
-        assert wait_for(lambda: not bridge.snapshot['busy']), bridge.snapshot['movieError']
+        bridge.invoke('export-batch')
+        assert wait_for(lambda: not bridge.snapshot['busy']), bridge.snapshot['error']
         bridge.snapshotChanged.disconnect(record_progress)
-        assert 1. in progress and not bridge.snapshot['movieError'], progress
+        assert progress and not bridge.snapshot['error'], bridge.snapshot['error']
         assert any(Path(p).suffix == '.mp4' for p in bridge.snapshot['resultPaths'])
         bridge.setParameter('view', 'intensity')
         assert wait_for(lambda: bridge.snapshot['canExport'])
@@ -233,12 +216,6 @@ with TemporaryDirectory() as directory:
         assert np.allclose(energy_window(), measured)
         bridge.setParameter('mode', 'PL'); assert bridge.snapshot['values']['baseline'] == 0
         assert wait_for(lambda: bool(bridge.snapshot['canExport'])), bridge.snapshot['error']
-        bridge.setParameter('movie.fps', 24); assert bridge.snapshot['movieOptions']['fps'] == 24
-        bridge.setParameter('movie.fps', 24.5); assert bridge.snapshot['movieOptions']['fps'] == 24
-        assert bridge.snapshot['movieError']
-        bridge._busy = True; bridge._operation = 'export'
-        bridge.setParameter('movie.fps', 30); assert bridge.snapshot['movieOptions']['fps'] == 24
-        bridge._busy = False; bridge._operation = ''
         bridge.setParameter('auto_update', False); bridge.setParameter('baseline', 5)
         assert not bridge.snapshot['canExport']
         bridge.invoke('update'); assert wait_for(lambda: bool(bridge.snapshot['canExport'])), bridge.snapshot['error']
@@ -285,7 +262,7 @@ with TemporaryDirectory() as directory:
         workflow.export_result = held_export
         bridge.invoke('export'); assert bridge.snapshot['busy']
         seq = bridge._sequence; before_source = bridge.snapshot['sourceFile']; before_mode = bridge.snapshot['mode']
-        for action in ('update','reload','choose-background','clear-background','slice-next','reflection-preview','movie-preview'):
+        for action in ('update','reload','choose-background','clear-background','slice-next','reflection-preview'):
             bridge.invoke(action)
         bridge.setParameter('mode', 'Reflection'); bridge.openFiles('background', [str(source)]); bridge.selectFiles([str(transport)])
         assert bridge._sequence == seq and bridge.snapshot['busy'] and bridge.snapshot['sourceFile'] == before_source and bridge.snapshot['mode'] == before_mode

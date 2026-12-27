@@ -275,6 +275,13 @@ DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目
 | `lever_arm_convention` | `D-E` 图，可省略 | `TG+rBG`：D = TG + r·BG，E = TG − r·BG。`rTG+BG`：D = r·TG + BG，E = r·TG − BG |
 | `map_background` | 反射二维图和切片，可省略 | 参考谱：`N`、`P`、`BN` 或 `Custom` |
 | `acquisition_id` | Megasweep 二维图和切片，可省略 | 同一次扫描的各张二维图、单条切片和切片批次相同，不透明字符串。两个探测器同时测的数据表也相同，用 `detector` 区分 |
+| `full_spectrum` | `intensity`，可省略 | `true` 表示对全部通道积分，此时没有特定的峰。`energy_range_ev` 为整个光谱的范围 |
+| `background_method` | PL 二维图、切片和批次，可省略 | 扣本底的办法：`dark_spectrum`（每条谱减同一条暗光谱）、`flat_percentile`（旧办法，每通道减同一个数）、`typed`（手动填写）或 `none`（没有扣）。省略表示未登记 |
+| `background_version` | `dark_spectrum`，可省略 | 办法的版本，整数，目前为 1 |
+| `background_spectra` | `dark_spectrum`，可省略 | 估计暗光谱所用的谱数 |
+| `background_floor` | 同上及 `flat_percentile`、`typed`，可省略 | 暗光谱的 F 值，或每通道所减的数，单位 counts |
+| `background_confidence` | `dark_spectrum`，可省略 | `normal`，或 `low`（完整的谱不足 20 条） |
+| `log_scale` | Megasweep 二维图、切片和批次，可省略 | `true` 表示对数色阶，零和负值为灰色 |
 | `cmap`、`vmin`、`vmax` | 同上，可省略 | 手动选择的配色和上下限。批次使用同一套色阶时，`vmin`、`vmax` 为共用上下限。省略表示自动 |
 | `slice_fixed_axis`、`slice_fixed_unit` | 切片和批次 | 固定轴 `BG`、`TG`、`doping`、`efield` 或扫描列的原名，及其单位 |
 | `slice_fixed_value` | 单条切片 | 固定值 |
@@ -289,6 +296,8 @@ DPTK 为新样品自动建立的报告仍是 schema 1，目录为 `<报告总目
 - 探测器和采集条件只取自来源文件名，且全部来源一致时才写。`map_` 和能量字段取自随图保存的设置。缺少的键表示未登记，不能推断。
 - 一次保存的 `BG-TG` 和 `D-E` 是两张独立的图，`energy_ev`（或 `energy_range_ev`）和 `map_background` 相同。
 - 一次「Export all slices」每个轴登记成一条，`product` 为 `Slices`。`versions[].src` 是中间那条切片的图，`versions[].data_file` 指向目录表 `index.csv`，其中列出全部切片。单张切片图不逐条登记，未完成的批次也不登记。
+- PL 切片 CSV 原有各列的名称、顺序和数值（原始 counts）不变，扣本底后的 counts 在最后的 `background_subtracted_<能量>` 列。图上画的是后者。按列名读取原有各列的程序照常工作。
+- PL Auto Save 自动保存的切片批次和全谱总强度图与手动导出的登记方式相同，各为一条。
 - 切片的 `energy_range_ev` 是图上的能量范围，`lever_arm_ratio` 和 `lever_arm_convention` 只在固定轴为 `doping` 或 `efield` 时出现。
 - 升级前登记的条目不补这些字段。
 - 同一次扫描的两个探测器是两份 DAT，各有独立的图 ID、`card` 和 `drr_group`，不要合并。

@@ -52,15 +52,17 @@ def _record(path, _size, _mtime):
                 started=_seconds(data.get("started_utc") or data.get("started_at")),
                 finished=_seconds(data.get("completed_utc") or data.get("completed_at")),
                 temperature=_condition(conditions, ("temperature", "temperature_k", "sample_temperature", "sample_temperature_k")),
-                laser=_condition(conditions, ("laser_nm", "laser_wavelength_nm", "excitation_nm", "excitation_wavelength_nm")),
+                laser=_condition(conditions, ("laser_nm", "laser_wavelength_nm", "excitation_nm", "excitation_wavelength_nm"), text=True),
                 field=_condition(conditions, ("field_t", "magnetic_field", "magnetic_field_t", "b_field", "b_field_t")))
 
 
-def _condition(groups, names):
+def _condition(groups, names, *, text=False):
     for group in groups:
         for key, value in group.items():
             if str(key).casefold() in names:
                 value = value.get("value") if isinstance(value, dict) else value
+                if text and isinstance(value, str):
+                    value = _positive(value)  # Some records hold the wavelength as text.
                 if type(value) in (int, float) and math.isfinite(value):
                     return float(value)
     return None
@@ -222,15 +224,21 @@ def find_ratio(path):
     return None, ""
 
 
+def laser_of(path):
+    """The laser wavelength (nm) in the record or the name of a scan, or None."""
+    from core.measurement_kind import light_in_name
+    # "~760nm_0.1sx20~" is the center of the spectrometer.
+    named = light_in_name(re.sub(r"~\d+(?:\.\d+)?nm(?=_\d+(?:[.p]\d+)?sx\d+)", "~", Path(path).name))
+    return record_of(path).get("laser") or (named[0] if named else None)
+
+
 def reflection_hint(path):
     """Why a scan that was opened as PL may be reflection, or "". The rule of :mod:`core.measurement_kind` for 2-D scans."""
     from core.drr_quick_review import _kind
     from core.drr_reference_match import headers_apart, names_apart
-    from core.measurement_kind import light_in_name
     from core.megasweep_catalog import _allowed_directory
     path = Path(path)
-    # "~760nm_0.1sx20~" is the center of the spectrometer.
-    if light_in_name(re.sub(r"~\d+(?:\.\d+)?nm(?=_\d+(?:[.p]\d+)?sx\d+)", "~", path.name)) or record_of(path).get("laser"):
+    if laser_of(path):
         return ""
     sample, tables, pending = sample_of(path), [], [str(_sample_folder(path))]
     while pending:

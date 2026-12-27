@@ -349,6 +349,8 @@ def more(temp):
     assert load_session(temp / "cut" / "sessions", bridge._state["source"], "PL")["values"]["auto_ratio"] is False
     bridge.close()
     bridge = opened("map", "PL", earlier("map", "PL"))
+    assert bridge.snapshot["values"]["view"] == "slice" and bridge.snapshot["values"]["cmap"] == "turbo", "Earlier sessions open with map, cut and spectrum"
+    change(bridge, "view", "intensity")
     assert bridge.snapshot["values"]["ratio"] == RATIO and len(save(bridge)) == 1
     # The other definition scales the top gate, so the same device has the inverse ratio.
     change(bridge, "convention", "rTG+BG")

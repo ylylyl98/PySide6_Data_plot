@@ -18,7 +18,7 @@ import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from core.display_recommendations import select_grid
-from .megasweep_analysis import display_extrema, plot_line_cut_spectrogram, spectral_slice_title, spectral_title_precision
+from .megasweep_analysis import color_map, display_extrema, plot_line_cut_spectrogram, spectral_slice_title, spectral_title_precision
 from .spectral_cache import SpectralSliceCache
 
 _render_lock = threading.RLock()
@@ -45,6 +45,7 @@ class MovieOptions:
     cmap: str = ''  # Empty chooses it by the signal, as movies did before it could be set.
     x_reverse: bool = False
     y_reverse: bool = False
+    color_log: bool = False
 
     def validate(self):
         for name in ('hold', 'speed', 'head', 'tail'):
@@ -66,7 +67,7 @@ class MovieOptions:
             raise ValueError('Choose forward, reverse or pingpong playback.')
         if self.color_mode not in ('global', 'manual', 'frame'):
             raise ValueError('Choose global, manual or per-frame color limits.')
-        if self.cmap not in ('', 'RdBu_r', 'RdBu', 'jet'):
+        if self.cmap not in ('', 'RdBu_r', 'RdBu', 'jet', 'turbo'):
             raise ValueError('Unknown colormap: ' + str(self.cmap))
 
 
@@ -261,7 +262,7 @@ class MovieFrameRenderer:
     def _setup(self, cut, view, options, title, label, cmap, clim):
         figure, axes = plot_line_cut_spectrogram(
             cut, title=title, cmap=cmap, z_label=label, vmin=clim[0], vmax=clim[1],
-            ylim=view['ylim'], figsize=(7, 4.8), tight_layout=False)
+            ylim=view['ylim'], figsize=(7, 4.8), tight_layout=False, log=options.color_log)
         self.figure, self.axes, self.mesh = figure, axes, axes.collections[0]
         # Scale typography with pixels using the existing 7-inch slice
         # layout, so smaller video dimensions do not crop fixed-size text.
@@ -325,7 +326,7 @@ class MovieFrameRenderer:
         title = _slice_title(cut, precision=view.get('title_precision', 6))
         layout = (options.width, options.height, tuple(view['xlim']), tuple(view['ylim']),
                   view.get('title_reference', title), cut.get('axis_label'), label, cmap,
-                  options.x_reverse, options.y_reverse, tuple(clim))
+                  options.x_reverse, options.y_reverse, options.color_log, tuple(clim))
         energy, axis = np.asarray(cut['energy']), np.asarray(cut['axis_values'])
         with _render_lock:
             if layout != self.layout:
@@ -343,7 +344,7 @@ class MovieFrameRenderer:
                 norm = self.mesh.norm
                 self.mesh.remove()
                 self.mesh = self.axes.pcolormesh(energy, axis, cut['spectra'], shading='auto',
-                                                 cmap=cmap, norm=norm,
+                                                 cmap=color_map(cmap, options.color_log), norm=norm,
                                                  animated=self.background is not None)
                 self.energy, self.axis = energy.copy(), axis.copy()
             self.axes.title.set_text(title)

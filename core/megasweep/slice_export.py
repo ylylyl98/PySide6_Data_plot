@@ -18,6 +18,7 @@ import tempfile
 import numpy as np
 
 from core.provenance import sha256_file
+from . import baseline as pl_background
 from . import workflow as w
 from .axis_names import file_token
 from .spectral_movie import MovieCancelled, MovieOptions, export_movie, frame_limits, resolve_sequence_view
@@ -33,6 +34,10 @@ _RECIPE = ('derivative', 'derivative_window', 'epsilon', 'min_points', 'exact_co
 
 class SeriesCancelled(InterruptedError):
     pass
+
+
+# The display of other maps and the cut on the page say nothing about a series.
+_UNSTATED = (*w.TRACK_KEYS, 'peak_method', '_display_states', 'cut_value')
 
 
 def _axes(dataset, parameters):
@@ -54,7 +59,8 @@ def plan(dataset, parameters):
     for axis, q, values in _axes(dataset, parameters):
         counts.append((axis['name'], len(values)))
         points = int(np.sum(w.slice_point_counts(dataset, q, values))) if values else 0
-        size += int(points * channels * 12.7) + len(values) * 50_000
+        subtracted = pl_background.pl_counts(dataset, q).subtracted and q['derivative'] == 'spectrum'
+        size += int(points * channels * (17 if subtracted else 12.7)) + len(values) * 50_000
     return dict(counts=counts, bytes=size)
 
 
@@ -140,6 +146,8 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                     diagnostics=dict(background_scale=found['scale'], background_scale_info=found['scale_info']))
     else:
         base['background_paths'] = []
+        if (dark := pl_background.pl_counts(dataset, p).dark) is not None:
+            base['diagnostics'] = dict(background=dark.about())
     digests = dict(source=sha256_file(dataset['source_path']), backgrounds=[sha256_file(v) for v in base['background_paths']])
     total = 2 * sum(len(values) for _, _, values in series)  # Each cut is drawn as a picture and for the movie.
     done, finished = 0, []
@@ -162,13 +170,17 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
         ranges = {name: dict(auto=False, min=q[name + 'min'], max=q[name + 'max']) for name in 'xy' if not q[name + '_auto']}
         colors = dict(min=q['vmin'], max=q['vmax']) if manual else {}
         mode = 'manual' if manual else 'global' if same_scale else 'frame'
+        log = w.log_colors(dict(mode=dataset['mode'], kind='slice'), q)
+        if not log: q.pop('color_log', None)  # What has no effect is not stated.
         movie_options = {key: value for key, value in q['movie_options'].items() if key not in ('color_mode', 'cmap', 'x_reverse', 'y_reverse')}
-        options = MovieOptions(**movie_options, color_mode=mode, cmap=q['cmap'], x_reverse=q['x_reverse'], y_reverse=q['y_reverse'])
+        options = MovieOptions(**movie_options, color_mode=mode, cmap=q['cmap'], x_reverse=q['x_reverse'], y_reverse=q['y_reverse'],
+                               color_log=log)
         options.validate()
         gates = w.uses_ratio(dataset, q)
         recipe = dict(version=VERSION, digests=digests, axes=[dataset['x_name'], dataset['y_name']], cut_type=q['cut_type'],
                       ratio=[q['ratio'], q['convention'], q['tg_is_y']] if gates else None, same_scale=same_scale, ranges=ranges, colors=colors,
-                      movie=movie_options, **{key: q[key] for key in _RECIPE})
+                      movie=movie_options, **{key: q[key] for key in _RECIPE}, **(dict(color_log=True) if log else {}),
+                      **(dict(background=base['diagnostics']['background']) if dataset['mode'] == 'PL' and base['diagnostics'] else {}))
         parent = Path(directory)
         folder = _folder(parent, folder_name(dataset, axis, q, same_scale), recipe)
         make = lambda value, q=q: w.finished_cut(dataset, dict(q, cut_value=value), reference)
@@ -187,12 +199,14 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                         fixed=description['fixed'], varying=description['varying'], definition=description['definition'],
                         lever_arm_ratio=description['ratio'], lever_arm_convention=q['convention'] if gates else None,
                         same_scale=same_scale, view={key: view[key] for key in ('xlim', 'ylim', 'clim', 'color_mode')},
-                        index=INDEX, movie=None, count=len(values), parameters={k: v for k, v in q.items() if k not in (*w.TRACK_KEYS, 'peak_method')}, recipe=recipe)
+                        index=INDEX, movie=None, count=len(values), parameters={k: v for k, v in q.items() if k not in _UNSTATED}, recipe=recipe)
         before = series_settings(folder) or {}
         settings['created_utc'] = before.get('created_utc', settings['created_utc'])
         whole = before.get('status') == 'complete' and _has_all_files(folder, before)
         check(folder)
         folder.mkdir(parents=True, exist_ok=True)  # Not before its scale is known, so that a cancel leaves no empty folder.
+        if dataset['mode'] == 'PL' and base['diagnostics']:  # Beside the folders, as one background serves the whole scan.
+            settings['diagnostics'] = dict(background=pl_background.save_table(dark, parent))
         if not whole: _write_json(folder / SETTINGS, settings)
         rows = []
 

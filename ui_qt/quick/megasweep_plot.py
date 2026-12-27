@@ -1,5 +1,5 @@
 """Agg-only plot presentation for Megasweep Quick."""
-from ui_qt.quick.megasweep_peaks import RANGE_VIEWS
+from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, place_decimals
 
 
 def auto_map_limits(result):
@@ -20,7 +20,7 @@ def maps_of(result):
 NO_VALUE = '#e5e7eb'
 
 
-def draw_map(ax, result, **colors):
+def draw_map(ax, result, *, log=False, **colors):
     import numpy as np
     from core.megasweep.figure_text import write_empty_note
     write_empty_note(ax, result)
@@ -28,6 +28,10 @@ def draw_map(ax, result, **colors):
     z = np.asarray(result['z'])
     if 'cmap' in colors:  # Points without a value are light grey, as in the saved picture.
         colors['cmap'] = colormaps[colors['cmap']].with_extremes(bad=NO_VALUE)
+    if log:
+        from core.megasweep.megasweep_analysis import LOG_NOT_POSITIVE, color_norm
+        colors['cmap'] = colormaps.get_cmap(colors.get('cmap')).with_extremes(bad=LOG_NOT_POSITIVE)
+        colors['norm'] = color_norm(colors.pop('vmin'), colors.pop('vmax'), True)
     if z.ndim == 1:
         return ax.scatter(result['x'], result['y'], c=z, **colors)
     return ax.pcolormesh(result['x'], result['y'], z, shading='auto', **colors)
@@ -74,6 +78,20 @@ def _cut_places(figure, pair=False):
     return [maps[0], maps[1]], [cut[0], cut[1], cut[2]]
 
 
+def _point_places(figure, pair):
+    """The same with the spectrum of one point under the cut. The curves need a wide window."""
+    width, height = figure.get_size_inches()
+    if width < height:
+        rows = figure.add_gridspec(3, 1, height_ratios=(3, 4, 3))
+        maps, right = rows[0].subgridspec(1, 2 if pair else 1), rows[1:].subgridspec(2, 1, height_ratios=(4, 3))
+        return [maps[0, i] for i in range(1 + pair)], [right[0]], right[1]
+    columns = figure.add_gridspec(1, 2, width_ratios=(2, 3))
+    maps = columns[0].subgridspec(1 + pair, 1)
+    curves = pair and width >= 11
+    right = columns[1].subgridspec(2, 3 if curves else 1, height_ratios=(4, 3), **(dict(width_ratios=(5, 1.3, 1.3)) if curves else {}))
+    return [maps[i] for i in range(1 + pair)], [right[0, i] for i in range(3 if curves else 1)], right[1, 0]
+
+
 def _pair_places(figure):
     """Two maps side by side, or one above the other in a narrow window."""
     width, height = figure.get_size_inches()
@@ -113,13 +131,13 @@ class _LinkedPointer:
 class _CutMap:
     """The map on which a cut is chosen, or both that belong together, with its line."""
 
-    def __init__(self, axes, result, weights, cmaps):
+    def __init__(self, axes, result, weights, cmaps, logs):
         from matplotlib import patheffects
         self.axes, self.weights = axes, weights
-        self._lines = []
-        for ax, part, cmap in zip(axes, maps_of(result), cmaps):
+        self._lines, self._dots = [], []
+        for ax, part, cmap, log in zip(axes, maps_of(result), cmaps, logs):
             low, high = auto_map_limits(part)
-            draw_map(ax, part, cmap=cmap, vmin=low, vmax=high)
+            draw_map(ax, part, cmap=cmap, vmin=low, vmax=high, log=log)
             ax.set(xlabel=part['x_label'], ylabel=part['y_label'])
             if len(axes) > 1: ax.set_title(part['signal_label'], fontsize=10)
             ax.set_navigate(False)
@@ -135,6 +153,12 @@ class _CutMap:
             x = [(value - b * edge) / a for edge in y]
         for line in self._lines: line.set_data(x, y)
 
+    def mark(self, x, y):
+        """The point of the shown spectrum."""
+        for dot in self._dots: dot.remove()
+        self._dots = [ax.plot([x], [y], 'o', color='white', markeredgecolor=CUT_COLOR, markeredgewidth=2, markersize=8,
+                              scalex=False, scaley=False)[0] for ax in self.axes]
+
     def value(self, event):
         ax = event.inaxes if event.inaxes in self.axes else self.axes[0]
         x, y = ax.transData.inverted().transform((event.x, event.y))
@@ -149,7 +173,9 @@ class MegasweepPlotMixin:
     _pointer = None
     _cut_curves = ()
     _cut_drag = False
+    _point = None  # The spectrum of one point beside its cut, with what moves when another point is chosen.
     _cut_hand = False
+    _clicked = False  # A click is answered at once. Steps and a drag wait for the last value.
     _spectra_zoom = None, None  # The scan and the energies that are shown of its spectra, if not all.
 
     def _need_canvas(self):
@@ -167,7 +193,8 @@ class MegasweepPlotMixin:
             self._canvas.mpl_connect(name, act)
 
     def _clear_figure(self):
-        self._cut_map, self._pair_axes, self._cut_curves = None, (), ()
+        self._cut_map, self._pair_axes, self._cut_curves, self._point = None, (), (), None
+        self._mark_artists = []
         if self._pointer is not None: self._pointer.close()
         self._pointer = None
         zoom = self._spectra_zoom
@@ -191,36 +218,58 @@ class MegasweepPlotMixin:
         used = result['parameters']
         weights = cut_weights(data, used, bool(beside['parameters']['transformed']))
         axes = [self._canvas.figure.add_subplot(place) for place in places]
-        self._cut_map = _CutMap(axes, beside, weights, (values['cmap'], values['cmap']))
+        self._cut_map = _CutMap(axes, beside, weights, (values['cmap'], values['cmap']),
+                                [self._logs(part) for part in maps_of(beside)])
         self._cut_map.show(used['cut_value'])
 
     def _move_cut_line(self):
         """The line answers at once. The cut follows when it is calculated."""
         if self._cut_map is not None and self._steps_slice():
             self._cut_map.show(self._state['values']['cut_value'])
-            self._canvas.draw_idle()
+            if not self._clicked: self._canvas.draw_idle()  # The new cut is drawn with it.
 
     def _choose_cut(self, event):
-        value = self._cut_map.value(event)
+        value, before = self._cut_map.value(event), self._state['values']['cut_value']
         self.setParameter('cut_value', value)
         beside, data = self._result.get('_map_of_cut'), self._cached_dataset(self._state['source'], self._mode)
         if beside is not None and data is not None and self._mode != 'Transport' and event.inaxes in self._cut_map.axes:
             # The other coordinates go on from this very place.
             from core.megasweep.workflow import scan_point
             self._state['cut_point'] = scan_point(data, beside['parameters'], event.xdata, event.ydata, bool(beside['parameters']['transformed']))
+            if self._point is not None and self._current() and self._state['values']['cut_value'] == before:
+                self._settle_point()  # Another point of the same cut.
+                self._show_point(self._state['preview_frame'])
+
+    def _on_cut(self, event):
+        """Whether this is a place on the cut with a spectrum beside it."""
+        return self._point is not None and event.inaxes is self._canvas.figure.axes[0] and not self._navigation.mode and self._current()
+
+    def _choose_row(self, event):
+        cut = self._result['data']
+        row = int(abs(cut['axis_values'] - event.ydata).argmin())
+        self._state['cut_point'] = float(cut['x_sel'][row]), float(cut['y_sel'][row])
+        self._show_point(int(cut['frames'][row]))
 
     def _press_cut(self, event):
+        if event.button == 1 and self._on_cut(event) and self._can_step():
+            self._cut_drag = 'row'
+            self._choose_row(event)
+            return
         if event.button == 1 and self._cut_map is not None and event.inaxes in self._cut_map.axes and self._can_step():
+            self._clicked = self._point is not None
+            try: self._choose_cut(event)
+            finally: self._clicked = False
             self._cut_drag = True
-            self._choose_cut(event)
 
     def _drag_cut(self, event):
         from matplotlib.backend_tools import Cursors
         if self._cut_drag and 1 not in (getattr(event, 'buttons', None) or ()):
             self._cut_drag = False  # Released outside the window.
-        if self._cut_drag and self._cut_map is not None and self._can_step():
+        if self._cut_drag == 'row':
+            if self._on_cut(event) and self._can_step(): self._choose_row(event)
+        elif self._cut_drag and self._cut_map is not None and self._can_step():
             self._choose_cut(event)
-        hand = self._cut_drag or self._cut_map is not None and event.inaxes in self._cut_map.axes
+        hand = self._cut_drag or self._on_cut(event) or self._cut_map is not None and event.inaxes in self._cut_map.axes
         if hand != self._cut_hand:
             self._cut_hand = hand
             self._canvas.set_cursor(Cursors.HAND if hand else Cursors.POINTER)
@@ -235,6 +284,9 @@ class MegasweepPlotMixin:
         if self._pair_axes:
             for ax, place in zip(self._pair_axes, _pair_places(figure)): ax.set_subplotspec(place)
             self._fit_pair_titles()
+        if self._point is not None:
+            self._place_point(figure)
+            return
         if self._cut_map is None: return
         places, cut_places = _cut_places(figure, len(self._cut_map.axes) > 1)
         for ax, place in zip((*self._cut_map.axes, figure.axes[0], *self._cut_curves), (*places, *cut_places)):
@@ -242,9 +294,15 @@ class MegasweepPlotMixin:
 
     def _map_color_limits(self, prefix=''):
         values = self._state['values']
-        if values[prefix + 'color_auto']:
-            return auto_map_limits(self._result['second'] if prefix else self._result)
-        return values[prefix + 'vmin'], values[prefix + 'vmax']
+        part = self._result['second'] if prefix else self._result
+        limits = auto_map_limits(part) if values[prefix + 'color_auto'] else (values[prefix + 'vmin'], values[prefix + 'vmax'])
+        if self._logs(part):
+            from core.megasweep.megasweep_analysis import log_color_limits
+            return log_color_limits(*limits)
+        return limits
+
+    def _logs(self, part):
+        return self._state['values']['color_log'] and self._can_log(part) and auto_map_limits(part)[1] > 0
 
     def _fit_title(self, fig, title):
         """The conditions stay on one line if they fit, also after the window was resized."""
@@ -285,8 +343,107 @@ class MegasweepPlotMixin:
             side.set_xlabel(label.replace('Tracked RC ', 'Tracked RC\n').replace(' (', '\n('), fontsize=9)
             side.tick_params(labelleft=False, labelsize=8)
             side.locator_params(axis='x', nbins=2)
+            side.ticklabel_format(axis='x', style='sci', scilimits=(-5, 5))  # Sums of counts are long numbers.
             curves.append(side)
         self._cut_curves = curves
+
+    def _place_point(self, figure):
+        """Put the maps, the cut, its curves and the spectrum where this window has room for them."""
+        axes, curves = self._cut_map.axes if self._cut_map is not None else (), self._cut_curves
+        places, cut_places, below = _point_places(figure, len(axes) > 1)
+        for ax, place in zip((*axes, figure.axes[0], *curves, self._point['ax']), (*places, *(cut_places + cut_places[:1] * 2)[:1 + len(curves)], below)):
+            ax.set_subplotspec(place)
+        for ax in curves:
+            ax.set_visible(len(cut_places) > 1); ax.set_in_layout(len(cut_places) > 1)
+
+    def _add_point(self, fig, cut_axes):
+        """The spectrum of the chosen point under its cut, on the same energies."""
+        data = self._result['_spectrum']
+        ax = fig.add_subplot(212, sharex=cut_axes)
+        self._point = dict(ax=ax, line=None, row=cut_axes.axhline(0, color=CUT_COLOR, linestyle='--', linewidth=1.2))
+        self._place_point(fig)
+        self._point['line'] = self._draw_pl_lines(ax, data, alone=False)
+        cut_axes.xaxis.label.set_visible(False)
+        cut_axes.tick_params(labelbottom=False)
+        ax.set_xlabel('Energy (eV)')
+        self._fit_point()
+        ax.callbacks.connect('xlim_changed', self._fit_point)
+        self._mark_point()
+
+    def _fit_point(self, _=None):
+        """The heights of this spectrum in the shown energies."""
+        import numpy as np
+        if self._point is None: return  # The figure is being cleared.
+        ax, line = self._point['ax'], self._point['line']
+        low, high = sorted(ax.get_xlim())
+        x, y = line.get_data()
+        shown = y[(x >= low) & (x <= high) & np.isfinite(y)]
+        if not shown.size: return
+        room = .06 * np.ptp(shown) or .05 * abs(shown[0]) or 1.
+        ax.set_ylim(shown.min() - room, shown.max() + room)
+
+    def _mark_point(self):
+        """Say where the shown spectrum was measured: on the maps, on the cut and over the spectrum."""
+        data = self._result['_spectrum']
+        cut, point = self._result['data'], self._point
+        rows = (cut['frames'] == data['frame']).nonzero()[0]
+        if not len(rows): rows = [int((abs(cut['x_sel'] - data['x']) + abs(cut['y_sel'] - data['y'])).argmin())]
+        point['row'].set_ydata([cut['axis_values'][rows[0]]] * 2)
+        point['ax'].set_title(self._place_of(data).removeprefix(' · '), fontsize=10)
+        if self._cut_map is not None:
+            x, y, beside = data['x'], data['y'], self._result['_map_of_cut']['parameters']
+            if beside['transformed']:
+                from core.megasweep.megasweep_analysis import compute_transformed_coords
+                x, y = compute_transformed_coords(x, y, beside['ratio'], beside['tg_is_y'], beside['convention'])
+            self._cut_map.mark(float(x), float(y))
+
+    def _point_beside(self):
+        """The data of the spectrum that is shown with its cut."""
+        return self._result.get('_spectrum') if self._point is not None and self._current() and not self._reflection_visible else None
+
+    def _point_preview(self):
+        return self._reflection_preview if self._reflection_visible else self._point_beside()
+
+    def _settle_point(self):
+        """The measured point of this cut nearest to the one that was chosen, or shown before."""
+        import numpy as np
+        state, cut, data = self._state, self._result['data'], self._result['_spectrum']
+        scan, frame = data['dataset'], state.get('preview_frame')
+        if frame is not None and not 0 <= frame < data['frame_count']: frame = None
+        wanted = state.get('cut_point') or ((scan['x_data'][frame], scan['y_data'][frame]) if frame is not None else (0., 0.))
+        off = sum(((cut[axis + '_sel'] - place) / (np.nanmax(scan[axis + '_data']) - np.nanmin(scan[axis + '_data']) or 1.)) ** 2
+                  for axis, place in zip('xy', wanted))
+        row = int(np.argmin(off))
+        # A chosen repeat of the same point stays.
+        same = frame is not None and scan['x_data'][frame] == cut['x_sel'][row] and scan['y_data'][frame] == cut['y_sel'][row]
+        state['preview_frame'] = frame if same else int(cut['frames'][row])
+        self._take_frame(data, state['preview_frame'])
+
+    def _show_point(self, frame):
+        """Another spectrum beside the same cut. Nothing is calculated or laid out again."""
+        data = self._result['_spectrum']
+        self._state['preview_frame'] = frame
+        self._take_frame(data, frame)
+        self._point['line'].set_ydata(data['raw'])
+        self._mark_point()
+        self._draw_marks()
+        self._fit_point()
+        self._canvas.draw_idle()
+        self.snapshotChanged.emit()
+
+    def _go_to_point(self, x, y, frame=None):
+        """Choose the cut through this measured point and its spectrum. Whether another cut is on its way."""
+        if self._state['values']['view'] != 'slice' or '_spectrum' not in self._result: return False
+        from core.megasweep.workflow import cut_weights
+        values, before = self._state['values'], self._state['values']['cut_value']
+        a, b = cut_weights(self._result['_spectrum']['dataset'], values)
+        self.setParameter('cut_value', a * x + b * y)
+        self._state['cut_point'] = x, y
+        if frame is not None: self._state['preview_frame'] = frame
+        if values['cut_value'] != before: return True
+        self._settle_point()
+        if self._point is not None: self._show_point(self._state['preview_frame'])
+        return False
 
     def _render(self):
         if self._closed or not self._current(): return
@@ -306,7 +463,7 @@ class MegasweepPlotMixin:
                 ax.plot(result['x'], result.get('values', result.get('y')), color=CUT_COLOR if beside else None)
             else:
                 low, high = self._map_color_limits()
-                image = draw_map(ax, result, cmap=values['cmap'], vmin=low, vmax=high)
+                image = draw_map(ax, result, cmap=values['cmap'], vmin=low, vmax=high, log=self._logs(result))
                 fig.colorbar(image, ax=ax, label=result.get('signal_label', ''))
             ax.set(xlabel=result.get('x_label', ''), ylabel=result.get('y_label', ''))
             title = result.get('title', '')
@@ -317,10 +474,12 @@ class MegasweepPlotMixin:
             elif not pair:
                 self._fit_title(fig, title)
             if pair: self._draw_second(fig, ax, places[1])
+            if '_spectrum' in result: self._add_point(fig, ax)
             if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
             if not values['y_auto']: ax.set_ylim(values['ymin'], values['ymax'])
             ax.xaxis.set_inverted(values['x_reverse'])
             ax.yaxis.set_inverted(values['y_reverse'])
+            if self._point is not None: self._draw_marks()
             self._style_axes(fig)
             self._fit_labels(fig)
             self._drawn = result, ax
@@ -349,7 +508,6 @@ class MegasweepPlotMixin:
         try:
             self._need_canvas()
             self._range_span = None
-            self._mark_artists = []
             self._clear_figure()
             fig = self._canvas.figure; fig.set_facecolor(self._palette.get('inset', '#ffffff'))
             data = self._reflection_preview; x = data['energy']
@@ -419,30 +577,37 @@ class MegasweepPlotMixin:
 
     @staticmethod
     def _place_of(data):
-        from core.megasweep.axis_names import axis_decimals, axis_text
+        from core.megasweep.axis_names import axis_text
         from core.megasweep.megasweep_analysis import display_axis_name
         scan = data['dataset']
         x_name, y_name = (display_axis_name(scan[f'{axis}_name']) for axis in ('x', 'y'))
-        x, y = (axis_text(data[axis], axis_decimals(scan[axis + '_data'])) for axis in ('x', 'y'))
+        x, y = (axis_text(data[axis], place_decimals(scan)[axis]) for axis in ('x', 'y'))
         return f" · {x_name} = {x}, {y_name} = {y}"
 
     def _draw_pl_spectrum(self, fig, data):
         ax = fig.add_subplot(111)
-        x, params = data['energy'], data['parameters']
-        ax.plot(x, data['highest'], color='#9aa5b1', linewidth=1, label='Highest of the scan')
-        ax.plot(x, data['raw'], linewidth=1.2, label='This point')
-        ax.axhline(data['baseline'], color='gray', linestyle='--', linewidth=.8, label='Baseline')
-        if params['view'] in ('intensity', 'pl_both') or params['peak_method'] == 'range':
-            from ui_qt.quick.megasweep_range_text import RangeNumbers
-            ax.add_artist(RangeNumbers(ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)))
-        ax.set_xlim(x.min(), x.max())
-        ax.set(xlabel='Energy (eV)', ylabel='Intensity')
-        ax.legend()
+        self._draw_pl_lines(ax, data)
+        ax.set_xlim(data['energy'].min(), data['energy'].max())
+        ax.set_xlabel('Energy (eV)')
         self._fit_title(fig, 'Sample spectrum' + self._place_of(data))
         self._style_axes(fig)
         self._draw_marks()
         self._follow_energies(data)
         self._canvas.draw_idle()
+
+    @staticmethod
+    def _draw_pl_lines(ax, data, alone=True):
+        x, params = data['energy'], data['parameters']
+        if alone: ax.plot(x, data['highest'], color='#9aa5b1', linewidth=1, label='Highest of the scan')
+        line, = ax.plot(x, data['raw'], linewidth=1.2, label='This point')
+        if data['baseline'] is None: ax.axhline(0, color='gray', linestyle='--', linewidth=.8)
+        else: ax.axhline(data['baseline'], color='gray', linestyle='--', linewidth=.8, label='Baseline')
+        if params['view'] in ('intensity', 'pl_both') or params['peak_method'] == 'range':
+            from ui_qt.quick.megasweep_range_text import RangeNumbers
+            ax.add_artist(RangeNumbers(ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)))
+        ax.set_ylabel(data['signal_label'])
+        if alone: ax.legend()
+        return line
 
     def _mark_rc_measurement(self, ax, preview):
         import numpy as np

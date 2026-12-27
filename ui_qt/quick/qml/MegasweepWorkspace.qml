@@ -18,7 +18,6 @@ Rectangle {
     onColorsChanged: if (bridge) bridge.setPalette(colors)
     Component.onCompleted: if (bridge) bridge.setPalette(colors)
 
-    MegasweepMovieDialog { id: movieDialog; parent: page.Window.window ? page.Window.window.contentItem : page; bridge: page.bridge; colors: page.colors }
     component ToolbarButton: AppButton {
         colors: page.colors
         compact: true
@@ -35,16 +34,13 @@ Rectangle {
             ToolbarButton { text: "Leave figure edit"; visible: page.state.savedFigureActive === true; onClicked: page.bridge.invoke("close-slide-figure") }
             ToolbarButton { objectName: "megasweep_return_to_map"; text: "Analysis map"; visible: page.state.mode !== "Transport"; checked: !page.state.reflectionPreviewVisible && page.state.values?.view !== "slice"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: if (!checked) page.bridge.invoke("return-to-map") }
             ToolbarButton { objectName: "megasweep_reflection_preview"; text: page.state.mode === "PL" ? "Spectra" : "Reference spectra"; visible: page.state.mode !== "Transport"; checked: page.state.reflectionPreviewVisible === true; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: if (!page.state.reflectionPreviewVisible) page.bridge.invoke("reflection-preview") }
-            ToolbarButton { objectName: "megasweep_peak_marks"; text: "Peak marks"; visible: page.state.reflectionPreviewVisible === true; checked: page.state.peakMarks === true; onClicked: page.bridge.setPeakMarks(!checked) }
             ToolbarButton { objectName: "megasweep_spectral_cut"; text: "Spectral cut"; visible: page.state.mode !== "Transport"; checked: !page.state.reflectionPreviewVisible && page.state.values?.view === "slice"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: if (!checked) page.bridge.invoke("show-spectral-cut") }
-            ToolbarButton { objectName: "megasweep_slice_previous"; text: "‹ Previous"; description: "Previous value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-previous") }
-            ToolbarButton { objectName: "megasweep_slice_next"; text: "Next ›"; description: "Next value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-next") }
             RowLayout {
                 id: series
                 readonly property var plan: page.state.sliceExport || ({})
-                visible: page.state.values?.view === "slice" && !page.state.reflectionPreviewVisible
+                visible: page.state.mode !== "Transport" || page.state.values?.view === "slice"
                 spacing: 6
-                ToolbarButton { objectName: "megasweep_export_batch"; text: "Export all slices"; primary: true; enabled: !page.state.busy && page.state.canExport === true; onClicked: page.bridge.invoke("export-batch") }
+                ToolbarButton { objectName: "megasweep_export_batch"; text: "Export all slices"; primary: true; enabled: !page.state.busy && (page.state.mode === "Transport" ? page.state.canExport : page.state.canExportSlices) === true; onClicked: page.bridge.invoke("export-batch") }
                 Basic.CheckBox {
                     id: sameScale
                     objectName: "megasweep_same_scale"
@@ -60,10 +56,11 @@ Rectangle {
                 }
                 Basic.Label { objectName: "megasweep_series_plan"; visible: text.length > 0; text: series.plan.plan || ""; color: page.colors.muted; font.pixelSize: 11 }
             }
-            ToolbarButton { objectName: "megasweep_export_video"; text: "Export video…"; visible: page.state.mode !== "Transport"; enabled: !page.state.busy && !!page.state.sourceFile; onClicked: movieDialog.open() }
+            ToolbarButton { objectName: "megasweep_slice_previous"; text: "‹ Previous"; description: "Previous value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-previous") }
+            ToolbarButton { objectName: "megasweep_slice_next"; text: "Next ›"; description: "Next value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-next") }
             RowLayout {
                 spacing: 3
-                visible: page.state.mode === "Reflection" && (page.state.values?.view !== "slice" || page.state.reflectionPreviewVisible === true)
+                visible: page.state.mode === "PL" || page.state.mode === "Reflection" && (page.state.values?.view !== "slice" || page.state.reflectionPreviewVisible === true)
                 Basic.Label { text: "Map quantity"; color: page.colors.text }
                 AppComboBox {
                     id: quantity
@@ -73,13 +70,15 @@ Rectangle {
                     colors: page.colors
                     readonly property var options: (page.state.parameterGroups || []).find(g => g.key === "data")?.fields.find(f => f.key === "view")?.options.filter(o => o.value !== "slice") || []
                     model: options.map(o => o.label)
-                    readonly property string metric: page.state.values?.view === "slice" ? (page.state.values.last_map_view || "rc_p2p") : (page.state.values?.view || "")
+                    readonly property string metric: page.state.values?.view === "slice" ? (page.state.values.last_map_view || "") : (page.state.values?.view || "")
                     currentIndex: options.findIndex(o => o.value === metric)
                     enabled: !page.state.busy
                     Accessible.name: "Map quantity"
-                    onActivated: index => page.bridge.setParameter("view", options[index].value)
+                    // The map beside a cut changes in its place.
+                    onActivated: index => page.bridge.setParameter(page.state.mode === "PL" && page.state.values?.view === "slice" ? "last_map_view" : "view", options[index].value)
                 }
             }
+            ToolbarButton { objectName: "megasweep_peak_marks"; text: "Peak marks"; visible: page.state.reflectionPreviewVisible === true || page.state.pointBeside === true; checked: page.state.peakMarks === true; onClicked: page.bridge.setPeakMarks(!checked) }
             // Last, and with its room reserved: a second line of buttons would move the plot.
             ToolbarButton { objectName: "megasweep_cancel"; text: "Cancel"; enabled: page.state.busy === true; opacity: enabled ? 1 : 0; onClicked: page.bridge.invoke("cancel") }
         }
@@ -95,20 +94,34 @@ Rectangle {
         Flow {
             id: referencePicker
             readonly property var point: page.state.referencePoint || ({})
-            visible: page.state.reflectionPreviewVisible === true
+            readonly property bool picks: page.state.reflectionPreviewVisible === true || page.state.pointBeside === true
+            readonly property bool turns: page.state.coordinateButtons === true && !page.state.reflectionPreviewVisible
+            visible: picks || turns
             Layout.fillWidth: true
             Layout.leftMargin: 8
+            Layout.topMargin: 4
             spacing: 6
+            RowLayout {
+                objectName: "megasweep_coordinates"
+                visible: referencePicker.turns
+                spacing: 3
+                ToolbarButton { objectName: "megasweep_coordinates_gates"; text: "BG–TG"; checked: page.state.values?.transformed !== true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(false) }
+                ToolbarButton { objectName: "megasweep_coordinates_doping"; text: "Doping–E-field"; checked: page.state.values?.transformed === true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(true) }
+            }
             Repeater {
                 model: ["x", "y"]
                 delegate: RowLayout {
                     id: coordinate
+                    visible: referencePicker.picks
                     required property string modelData
                     readonly property string axis: modelData
                     Basic.Label { text: coordinate.axis.toUpperCase() + " · " + (referencePicker.point[coordinate.axis + "Name"] || ""); color: page.colors.text }
                     Basic.TextField {
                         objectName: "megasweep_reference_" + coordinate.axis
                         Layout.preferredWidth: 95
+                        implicitHeight: 26
+                        topPadding: 0
+                        bottomPadding: 0
                         selectByMouse: true
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
                         Accessible.name: "Sample " + coordinate.axis.toUpperCase() + " " + (referencePicker.point[coordinate.axis + "Name"] || "")
@@ -122,7 +135,7 @@ Rectangle {
                             if (!edited) return
                             let value = NumericFormat.parse(text)
                             edited = false
-                            if (value !== undefined && referencePicker.visible)
+                            if (value !== undefined && referencePicker.picks)
                                 page.bridge.setReferenceCoordinate(coordinate.axis, value)
                             text = measured
                         }
@@ -131,7 +144,7 @@ Rectangle {
                 }
             }
             RowLayout {
-                visible: (referencePicker.point.repeats || 0) > 1
+                visible: referencePicker.picks && (referencePicker.point.repeats || 0) > 1
                 Basic.Label { text: "Repeat"; color: page.colors.text }
                 Basic.SpinBox {
                     from: 1
@@ -140,15 +153,6 @@ Rectangle {
                     onValueModified: page.bridge.setReferencePoint(referencePicker.point.x, referencePicker.point.y, value)
                 }
             }
-        }
-        RowLayout {
-            objectName: "megasweep_coordinates"
-            visible: page.state.coordinateButtons === true && !page.state.reflectionPreviewVisible
-            Layout.leftMargin: 8
-            Layout.topMargin: 4
-            spacing: 3
-            ToolbarButton { objectName: "megasweep_coordinates_gates"; text: "BG–TG"; checked: page.state.values?.transformed !== true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(false) }
-            ToolbarButton { objectName: "megasweep_coordinates_doping"; text: "Doping–E-field"; checked: page.state.values?.transformed === true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(true) }
         }
         Basic.SplitView {
             Layout.fillWidth: true
@@ -187,7 +191,7 @@ Rectangle {
                 onWidthChanged: Qt.callLater(fit)
                 onFileChanged: Qt.callLater(fit)
             }
-            Text { objectName: "megasweep_preview_notice"; Layout.fillWidth: true; visible: page.state.reflectionPreviewVisible === true; text: (page.state.mode === "PL" ? "Spectra" : "Reference spectra") + " preview. Select Analysis map to export the analysis."; color: page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11 }
+            Text { objectName: "megasweep_preview_notice"; Layout.fillWidth: true; visible: page.state.reflectionPreviewVisible === true; text: (page.state.mode === "PL" ? "Spectra" : "Reference spectra") + " preview. Select Analysis map to save the map."; color: page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11 }
             Text { objectName: "megasweep_status"; Layout.fillWidth: true; text: page.state.error || page.state.status || ""; color: page.state.error ? page.colors.error : page.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11; Accessible.name: text }
             // Its room stays reserved: a plot that changes its height is drawn again.
             Basic.ProgressBar { objectName: "megasweep_progress"; Layout.fillWidth: true; opacity: page.state.busy === true ? 1 : 0; indeterminate: page.state.busy === true && !(page.state.exportProgress >= 0); value: Math.max(0, page.state.exportProgress ?? 0) }

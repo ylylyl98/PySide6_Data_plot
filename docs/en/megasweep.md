@@ -90,7 +90,11 @@ A BG–TG scan has the buttons **BG–TG** and **Doping–E-field** above its ma
 
 **Gate coordinates** assigns TG and BG from the selected column names. If both names are ambiguous, scans that already used a gate transform show **Top gate (TG)**. Select one paired definition under **Doping (D) and E-field (E)**: either D = TG + r × BG and E = TG − r × BG, or D = r × TG + BG and E = r × TG − BG. Both equations use the same lever-arm ratio r. The same choice applies to maps and spectral cuts.
 
-**PL:** **Spectra** shows the spectrum of one point and the highest values of the scan. Lines mark the energies of the peaks in this spectrum, light dashed lines those that are doubtful or that only other points have. They do not change the energy range. Type a range in the two **Energy** fields to see the integrated intensity and the peak energy side by side. One save writes both, and their titles and file names state the range, for example `pl_intensity_1.62-1.66eV` and `peak_energy_1.62-1.66eV`. The peak energy is a true local maximum within the range. It stays empty where the spectrum is highest at an end of the range, or where the top is less than 5 times the noise above its sides. Cosmic rays are removed first, and a filter wider than the peaks is shortened. The next scan of the same sample and detector starts with the range typed last. A scan without a laser wavelength but with a matching reflection background gets a hint that it may be reflection. Nothing changes by itself.
+**PL:** A scan opens with the map, the cut and the spectrum of one point together. Click the map, and the cut and the spectrum follow. Click the cut to choose another point of it. The value of the cut and the point can also be typed or stepped, and go to the nearest measured value, as in Reflection. **Map quantity** above the plot chooses the map. The colors are those of the PL page, and **Log** in the Color group gives counts logarithmic colors. Zero and negative counts are gray there. **Spectra** shows the spectrum of one point alone with the highest values of the scan. Lines mark the energies of the peaks in this spectrum, light dashed lines those that are doubtful or that only other points have. They do not change the energy range. Type a range in the two **Energy** fields to see the integrated intensity and the peak energy side by side. One save writes both, and their titles and file names state the range, for example `pl_intensity_1.62-1.66eV` and `peak_energy_1.62-1.66eV`. The peak energy is a true local maximum within the range. It stays empty where the spectrum is highest at an end of the range, or where the top is less than 5 times the noise above its sides. Cosmic rays are removed first, and a filter wider than the peaks is shortened. The next scan of the same sample and detector starts with the range typed last. A scan without a laser wavelength but with a matching reflection background gets a hint that it may be reflection. Nothing changes by itself.
+
+**PL background:** One dark spectrum is subtracted from every spectrum of a PL scan. It is the median of the darkest 5 % of the spectra in each channel, at least 20, without what is smooth in it above its lowest level. This removes the fixed pattern of the detector and keeps emission that is broad. A narrow line that even the darkest spectra have in common cannot be told from this pattern and is removed, too. The page, all exports and the reports show the same counts, and negative counts are kept. The CSV of a map or cut holds the measured counts as well: a cut has them in its usual columns and the others in `background_subtracted_…` behind them, a map has `raw_counts` and `background_counts`. The dark spectrum is saved beside the results as `pl_background_….csv`. A scan with fewer than 32 channels, or with several detectors or exposure times in one table, stays as measured, and the page says why. With fewer than 20 complete spectra the background has low confidence. A typed **Baseline** is used instead of it. Saved sessions and figures of earlier versions keep their counts until **Update** is pressed.
+
+**PL Auto Save** also handles PL gate maps. When a scan has finished, all its slices are saved as with **Export all slices**, together with one BG–TG map of the intensity over all channels, `pl_intensity_full_spectrum`. Maps of one peak wait for your energy range. Reflection scans are not saved automatically.
 
 **Peak-to-peak** offers two methods. **Fixed range** (default) subtracts the lowest from the highest point in the energy window. **Tracked peak** measures only the peak that is followed. For a strong peak this is RC at the peak minus RC at its valley. A weak peak is smoothed first, and a straight line between points 8 meV outside of peak and valley is taken off. Its title says `linear baseline`. **Rc Feature → Tracked peak** uses the same search for the position. After a peak was followed, **Peak** and **Dip** in **Rc Feature** show its top or its dip without a new search, and the title says which. Peak-to-peak does not depend on this. The CSV of a followed position holds `peak_energy_ev` and `dip_energy_ev` for every point where the peak was found, also outside the energy window, and `shown` names the one in the picture. Points where the peak is not found, or is outside the energy window, stay empty and light grey. If the peak is missing in the whole window, the map says so. No other peak takes its place. Following a jump needs the ratio r. Without it only neighboring points are compared, and a peak that jumps gets several lines.
 
@@ -146,15 +150,8 @@ Saving the same CSV, PNG and JSON reuses the existing files. A changed export ge
 
 In a connected DeckCraft presentation, double-click a Megasweep picture to reopen the original scan with its saved background and analysis settings. After editing, use the upper-right save action to publish the revised figure and replace the selected picture. Press **Ctrl+S** in DeckCraft to save the presentation. Keep the PNG, CSV and JSON together in the experiment's Megasweep export folder, with the original measurement files available.
 
-For optical slices, **Export video…** opens coordinate-range, stride, playback,
-frame-rate, size, color and axis controls. Preview, play/pause and the timeline
-inspect generated frames. The movie has the same slices as **Export all slices**, without the short ones at the corners of a gate map. With a typed **First** or **Last coordinate** it has every measured value in that range. The window opens with the colormap, limits, energy range
-and scan range of the slice; automatic colors become one scale for all frames, taken
-from the shown energies. A change updates the preview and stays until another scan is opened. FFmpeg is provided by `imageio-ffmpeg` and included in
-the application packaging configuration. The video dialog shows progress as
-DPTK checks the selected slices, encodes frames, verifies the MP4 and saves it
-with its settings. Choose **Cancel export** to stop the movie and discard its
-partial files. Cancelling a batch keeps completed files.
+The movie of all slices is part of **Export all slices**. FFmpeg is provided by `imageio-ffmpeg` and included in
+the application packaging configuration. Cancelling keeps completed files.
 
 ## Saved settings and development
 
@@ -182,16 +179,21 @@ three modes and exports, and writes screenshots/reporting beneath `build/megaswe
 It does not operate on experimental source files.
 
 `check_megasweep_scan.py` walks through the page with a real scan, without a window: peak marks, ranges, maps in both
-coordinates, slices, **Export all slices** and the video, or the PL intensity and peak energy.
+coordinates, slices and **Export all slices**, or the PL background, intensity, peak energy and automatic saving.
 
 ```powershell
 .venv\Scripts\python.exe scripts\check_megasweep_scan.py "SCAN.csv" --background "REFERENCE.csv" --role n --output D:\check
 .venv\Scripts\python.exe scripts\check_megasweep_scan.py "SCAN.csv" --mode PL --range 1.62 1.66 --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "SCAN.csv" --mode PL --range 1.62 1.66 --only-clicks --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "SCAN.csv" --mode PL --only-auto --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "SCAN.csv" --mode PL --only-background --window 1.62 1.66 --output D:\check
 ```
 
 Each run makes a new folder in `--output` with the pictures, the exports and `report.json`, which holds the time and the
 errors of each step. Keep that path short. The scan and the usual results folder are only read. Use `--ratio` if the scan
 has no record of the lever-arm ratio, `--peak` and `--point` for certain marks and points, and `--no-series` to leave out
-all slices and the video. The exit code is 0 if all steps passed, 1 if one failed, and 3 if the file cannot be used in
+all slices. `--only-clicks` measures how long each click takes until the page shows it, `--only-auto` runs PL Auto Save on
+a copy of the scan, and `--only-background` prints the floor of the background and the smallest and largest integral of
+all channels and of each `--window`. The exit code is 0 if all steps passed, 1 if one failed, and 3 if the file cannot be used in
 this way. The last line then says why, for example that a reflection scan has no background, or that the columns are pixel
 numbers without wavelengths.

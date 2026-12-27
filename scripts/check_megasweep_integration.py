@@ -220,28 +220,9 @@ def main():
             child.setParameter('mode', 'PL'); loaded(child)
             assert child.snapshot['sourceFile'] == str(optical)
             assert child.snapshot['values']['view'] == 'slice'
-            for key, value in {'movie.width': 800, 'movie.height': 600, 'movie.fps': 5, 'movie.hold': .2}.items():
-                child.setParameter(key, value)
-            child.invoke('movie-preview')
-            wait(lambda: not child.snapshot['busy'], 'movie preview')
-            assert not child.snapshot.get('movieError'), child.snapshot.get('movieError')
-            assert child.snapshot['moviePreviewFrameCount'] > 0
-            last_frame = child.snapshot['moviePreviewFrameCount'] - 1
-            child.setParameter('movie.previewFrame', last_frame)
-            wait(lambda: not child.snapshot['busy'] and child.snapshot['moviePreviewFrameIndex'] == last_frame, 'movie seek')
-            movie_dialog = window.findChild(QObject, 'megasweep_movie_dialog')
-            assert movie_dialog is not None
-            QMetaObject.invokeMethod(movie_dialog, 'open'); capture('movie-preview-dark')
-            for width in (1000, 800, 640):
-                window.setWidth(width); window.setHeight(560)
-                capture(f'movie-{width}')
-                for name in ('megasweep_movie_export', 'megasweep_movie_play', 'megasweep_movie_seek'):
-                    assert_in_window(name)
-            QMetaObject.invokeMethod(movie_dialog, 'close')
-            window.setWidth(1440); window.setHeight(940)
-            child.invoke('export-video')
-            wait(lambda: not child.snapshot['busy'], 'movie export', timeout=45)
-            assert not child.snapshot.get('movieError'), child.snapshot.get('movieError')
+            child.invoke('export-batch')
+            wait(lambda: not child.snapshot['busy'], 'export of all slices', timeout=45)
+            assert not child.snapshot['error'], child.snapshot['error']
             movie_paths = child.snapshot['resultPaths']
             assert any(str(p).endswith('.mp4') and Path(p).is_file() for p in movie_paths), movie_paths
             bridge.selectWorkflow('pl'); bridge.selectWorkflow('megasweep'); settle()

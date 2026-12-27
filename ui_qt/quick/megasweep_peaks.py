@@ -12,6 +12,16 @@ def _range_key(data):
     return f"{scan['sample'].casefold()}|{scan['detector']}"
 
 
+def known_ranges(settings):
+    """The energy ranges that were typed for PL, by sample and detector."""
+    import json
+    try:
+        found = json.loads(settings.value('quick/megasweep/pl_ranges', '{}', type=str))
+        return {str(key): (float(low), float(high)) for key, (low, high) in found.items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
 def use_known_range(data, values, ranges):
     """Fill in the range that was typed last for this sample and detector, if this scan has these energies."""
     import numpy as np
@@ -23,7 +33,31 @@ def use_known_range(data, values, ranges):
             values.update(energy_min=float(energy.min()), energy_max=float(energy.max()))
         return
     values.update(energy_min=found[0], energy_max=found[1], peak_method='range')
-    if values['view'] == 'intensity': values['view'] = 'pl_both'
+    if values['last_map_view'] == 'intensity': values['last_map_view'] = 'pl_both'
+
+
+def pl_point(data, values, frame, cancelled):
+    """The spectrum of one point with the highest one of the scan, and where every point is."""
+    from core.megasweep.workflow import pl_preview
+    preview = pl_preview(data, values, frame, cancelled)
+    if '_points' not in data:
+        from math import isfinite
+        points = {}
+        for i, (x, y) in enumerate(zip(data['x_data'], data['y_data'])):
+            if isfinite(x) and isfinite(y): points.setdefault((float(x), float(y)), []).append(i)
+        data['_points'] = points
+    frame = preview['frame']
+    preview.update(dataset=data, raw=preview['counts'][frame], x=float(data['x_data'][frame]), y=float(data['y_data'][frame]),
+                   frame_count=len(data['Intensity']), parameters=values, points=data['_points'])
+    return preview
+
+
+def place_decimals(scan):
+    """The digits of both scan axes. Kept with the scan, as each point asks again."""
+    if '_place_decimals' not in scan:
+        from core.megasweep.axis_names import axis_decimals
+        scan['_place_decimals'] = {axis: axis_decimals(scan[axis + '_data']) for axis in 'xy'}
+    return scan['_place_decimals']
 
 
 class MegasweepPeaksMixin:
@@ -93,7 +127,7 @@ class MegasweepPeaksMixin:
         if shown == self._show_marks: return
         self._show_marks = bool(shown)
         self.settings.setValue('quick/megasweep/peak_marks', self._show_marks)
-        if self._reflection_visible and self._canvas:
+        if self._point_preview() and self._canvas:
             self._draw_marks()
             self._canvas.draw_idle()
         self.snapshotChanged.emit()
@@ -101,12 +135,12 @@ class MegasweepPeaksMixin:
     def _draw_marks(self):
         for artist in self._mark_artists: artist.remove()
         self._mark_artists, self._marks = [], []
-        preview, found = self._reflection_preview, self._peaks
-        axes = self._canvas.figure.axes if self._canvas else ()
+        preview, found = self._point_preview(), self._peaks
+        axes = [self._point['ax']] if self._point is not None else self._canvas.figure.axes if self._canvas else ()
         if self._show_marks and preview and 'highest' in preview and axes:
             from core.megasweep import pl_peaks
             data, values = preview['dataset'], preview['parameters']
-            self._marks = pl_peaks.marks(data['energy'], data['Intensity'], preview['frame'], preview['highest'], preview['window'], int(values['sg_poly']))
+            self._marks = pl_peaks.marks(data['energy'], preview['counts'], preview['frame'], preview['highest'], preview['window'], int(values['sg_poly']))
             self._draw_mark_lines(axes[0])
             return
         if (not self._show_marks or not preview or len(axes) < 2 or found is None or found['finder'] is None
@@ -120,6 +154,8 @@ class MegasweepPeaksMixin:
     def _draw_mark_lines(self, ax):
         color = self._palette.get('text', '#172b4d')
         limits, last, level = ax.get_xlim(), None, 0
+        # Beside a cut the energies belong to both, and stay automatic for an export.
+        automatic = self._point is not None and ax.get_autoscalex_on()
         for mark in self._marks:
             alpha, style = (.9, '-') if mark['certain'] and mark['here'] else (.35, '--')
             line = ax.axvline(mark['energy'], color=color, alpha=alpha, linewidth=1, linestyle=style)
@@ -131,7 +167,7 @@ class MegasweepPeaksMixin:
                                color=color, alpha=alpha, annotation_clip=True)
             text.set_in_layout(False)
             self._mark_artists += [line, text]
-        ax.set_xlim(limits)
+        ax.set_xlim(limits, auto=automatic)
 
     def _mark_at(self, event):
         ax = self._canvas.figure.axes[1]
@@ -250,20 +286,15 @@ class MegasweepPeaksMixin:
     # PL. The range is typed, and stays the same for the next scan of this sample with this detector.
 
     def _pl_ranges(self):
-        import json
-        try:
-            found = json.loads(self.settings.value('quick/megasweep/pl_ranges', '{}', type=str))
-            return {str(key): (float(low), float(high)) for key, (low, high) in found.items()}
-        except (ValueError, TypeError, AttributeError):
-            return {}
+        return known_ranges(self.settings)
 
     def _use_typed_range(self, data):
         values = self._state['values']
-        if values['peak_method'] != 'range' and values['view'] in ('intensity', 'peak') and self._saved_figure is None and not self._state.get('reopened'):
-            from ui_qt.quick.megasweep_state import new_state, restore_display, store_display
-            store_display(values)
-            values['view'] = 'pl_both'
-            restore_display(values, new_state('PL')['values'])
+        shown = 'last_map_view' if values['view'] == 'slice' else 'view'
+        if values['peak_method'] != 'range' and values[shown] in ('intensity', 'peak') and self._saved_figure is None and not self._state.get('reopened'):
+            from ui_qt.quick.megasweep_state import change_view, new_state
+            if shown == 'view': change_view(values, 'pl_both', new_state('PL')['values'])
+            else: values[shown] = 'pl_both'
         if self._state.get('reopened') and values['view'] != 'pl_both': return
         values['peak_method'] = 'range'
         self._state['new_scan'] = False
@@ -279,17 +310,10 @@ class MegasweepPeaksMixin:
         frame = self._state.get('preview_frame')
 
         def work(cancel):
-            from math import isfinite
-            from core.megasweep.workflow import load_dataset, pl_preview
+            from core.megasweep.workflow import load_dataset
             data = cached if cached is not None else load_dataset(path, 'PL', values.get('x_column') or None, values.get('y_column') or None, retain_tables=False)
-            preview = pl_preview(data, values, frame, cancel.is_set)
-            frame_ = preview['frame']
-            points = {}
-            for i, (x, y) in enumerate(zip(data['x_data'], data['y_data'])):
-                if isfinite(x) and isfinite(y): points.setdefault((float(x), float(y)), []).append(i)
-            preview.update(dataset=data, raw=data['Intensity'][frame_], x=float(data['x_data'][frame_]), y=float(data['y_data'][frame_]),
-                           frame_count=len(data['Intensity']), parameters=values, points=points)
-            return preview
+            if values['view'] == 'slice': values['view'] = values['last_map_view']
+            return pl_point(data, values, frame, cancel.is_set)
         return work
 
     def _followed(self, preview):

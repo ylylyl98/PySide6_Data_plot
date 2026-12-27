@@ -4,6 +4,7 @@ import numpy as np
 from . import DEFAULT_EXPORT_DPI, LEGACY_SCALE_WINDOWS, PAIRS, has_legacy_scale_windows
 from . import megasweep_analysis as a
 from . import transport_analysis as t
+from . import baseline as pl_background
 from .peak_maps import TRACK_KEYS, follows_peak, follows_position
 from .axis_names import axis_decimals, axis_quantity, axis_text, classify_axis_role, file_token
 from .spectral_processing import process_spectral_slice
@@ -35,6 +36,7 @@ def _params(parameters, dataset=None):
     p = default_parameters(); p.update(parameters or {})
     if dataset is not None and dataset.get('top_gate_axis') in ('x', 'y'):
         p['tg_is_y'] = dataset['top_gate_axis'] == 'y'
+    if not pl_background.uses_dark(p): p.pop('pl_background',None)  # Earlier results do not have it, and it does nothing here.
     if p['auto_scale_windows'] is None:
         p['auto_scale_windows'] = has_legacy_scale_windows(p['background_scale_windows'])
     coordinates=p['cut_coordinates']
@@ -45,6 +47,13 @@ def _params(parameters, dataset=None):
         if p['cut_axis'] not in ('first','second'): raise ValueError('Unknown cut axis')
         p['cut_type']=('doping' if p['cut_axis']=='first' else 'efield') if transformed else ('x' if p['cut_axis']=='first' else 'y')
     return p
+
+
+def log_colors(result, parameters):
+    """Whether this map or cut has logarithmic colors: only counts of PL can have them."""
+    if not parameters.get('color_log') or result['mode']!='PL': return False
+    if result['kind']=='slice': return parameters.get('derivative','spectrum')=='spectrum'
+    return result['kind']=='map' and parameters['view']=='intensity'
 
 
 def _check(cancelled):
@@ -366,14 +375,21 @@ def slice_table(cut,description):
     if description['definition']:
         extra.update(definition=f"{description['definition']}; {description['varying_definition']}",ratio=repr(description['ratio']))
     if description['background_files']: extra['background_files']='; '.join(description['background_files'])
-    extra['signal']=cut['signal_label']
+    # Readers know the first columns as raw counts. What is shown stands behind them.
+    raw=cut['raw_spectra'] if cut.get('processing')=='spectrum' and 'raw_spectra' in cut else None
+    extra['signal']=cut['signal_label'] if raw is None else pl_background.RAW
     if cut.get('processing')=='second_derivative': extra['derivative_window']=str(cut['derivative_window'])
     line=io.StringIO(); writer=csv.writer(line,lineterminator='\n')
     writer.writerow(extra); header=line.getvalue(); line.seek(0); line.truncate()
     writer.writerow(extra.values()); tail=line.getvalue()
+    behind=['']*len(cut['axis_values'])
+    if raw is not None:
+        header=header.rstrip('\n')+''.join(f',background_subtracted_{e}' for e in single(cut['energy']))+'\n'
+        tail=tail.rstrip('\n')
+        behind=[','+','.join(row)+'\n' for row in single(cut['spectra'])]
     line.seek(0); line.truncate(); csv.writer(line,lineterminator='').writerow([with_unit(description['varying'])])
     rows=[','.join([line.getvalue(),*single(cut['energy']),header])]
-    rows+=[','.join([repr(float(value)),*row,tail]) for value,row in zip(cut['axis_values'],single(cut['spectra']))]
+    rows+=[','.join([repr(float(value)),*row,tail])+more for value,row,more in zip(cut['axis_values'],single(cut['spectra'] if raw is None else raw),behind)]
     return ''.join(rows)
 
 
@@ -435,6 +451,8 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
             return dict(base,kind='curve',x=cut['coordinates'],values=cut['values'],x_label=label(cut['axis'],axis=True),y_label=signal_label,signal_label=signal_label,data=cut)
         return dict(base,kind='map',x=raw['X2D'],y=raw['Y2D'],z=raw['Z2D'],x_label=label(x,axis=True),y_label=label(y,axis=True),signal_label=signal_label,data=raw)
     tracked=None
+    counts=pl_background.pl_counts(dataset,p) if mode=='PL' and view not in ('ibias','resistance') else None
+    if counts is not None and counts.dark is not None: base['_dark']=counts.dark
     spectra=dataset['Intensity']; diagnostics={'background_average':p['background_average']} if mode=='Reflection' else {}
     if mode=='Reflection' and view not in ('ibias','resistance'):
         from .background_roles import inspect_background_roles
@@ -460,6 +478,7 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
             tracked=scan_peaks(dataset,bg,p,cancelled),float(scale)
         if view!='slice': spectra=a.compute_rc_spectra(spectra,bg,scale)
     _check(cancelled)
+    if '_dark' in base: diagnostics['background']=base['_dark'].about()
     if view=='slice':
         cut=finished_cut(dataset,p,(bg,scale) if mode=='Reflection' else None)
         if not len(cut['axis_values']): raise ValueError('No measured points match this slice coordinate.')
@@ -485,7 +504,13 @@ def finished_cut(dataset,p,reference=None):
     """The spectra of one cut as they are shown. Stepping through cuts needs only the spectra it shows."""
     cut=_cut(dataset,p,dataset['Intensity'])
     if reference is not None: cut['spectra']=a.compute_rc_spectra(cut['spectra'],*reference)
-    return process_spectral_slice(cut,p['derivative'],int(p['derivative_window']),is_rc=reference is not None)
+    counts=pl_background.pl_counts(dataset,p) if reference is None else None
+    if counts is not None and counts.subtracted:
+        cut['raw_spectra']=cut['spectra']
+        cut['spectra']=cut['spectra']-counts.dark.background
+    cut=process_spectral_slice(cut,p['derivative'],int(p['derivative_window']),is_rc=reference is not None)
+    if counts is not None and cut['processing']=='spectrum': cut['signal_label']=counts.label
+    return cut
 
 
 def slice_result(dataset,p,base,cut):
@@ -500,17 +525,23 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
     view=p['view']; diagnostics=dict(diagnostics); columns={}
     lo=float(p['energy_min']); hi=float(p['energy_max']); energy=dataset['energy']
     if view=='intensity':
-        baseline=p['baseline']
-        if p['auto_baseline']:
-            baseline,info=a.estimate_global_baseline(dataset['Intensity'],energy,lo,hi,return_info=True)
-            diagnostics.update(baseline=baseline,baseline_info=info)
-        diagnostics['baseline']=float(baseline)
-        values=a.compute_intensity_map(dataset,lo,hi,baseline); label='PL intensity'
+        counts=pl_background.pl_counts(dataset,p)
+        if counts.dark is not None:
+            values,raw_sum,below=pl_background.integrate(dataset,counts,lo,hi); label=counts.label
+            columns=dict(raw_counts=raw_sum,background_counts=np.full(len(values),below))
+            diagnostics['incomplete_points']=int(np.isfinite(dataset['Intensity']).any(axis=1).sum()-np.isfinite(values).sum())
+        else:
+            baseline=p['baseline']
+            if p['auto_baseline']:
+                baseline,info=pl_background.flat_baseline(dataset,lo,hi)
+                diagnostics.update(baseline=baseline,baseline_info=info)
+            diagnostics['baseline']=float(baseline)
+            values=a.compute_intensity_map(dataset,lo,hi,baseline); label='PL intensity'
     elif view=='peak' and p['peak_method']=='range':
         from .pl_peaks import peak_energy_map
-        values,window=peak_energy_map(energy,dataset['Intensity'],lo,hi,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
+        values,window=peak_energy_map(energy,pl_background.pl_counts(dataset,p).rows,lo,hi,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
         diagnostics.update(peak_method='local maximum in the energy range',sg_window_used=window,peak_points=int(np.isfinite(values).sum()))
-    elif view=='peak': values=a.compute_peak_energy_map(dataset,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
+    elif view=='peak': values=a.compute_peak_energy_map(dict(dataset,Intensity=pl_background.pl_counts(dataset,p).rows[:]),int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
     elif view in ('rc_p2p','rc_peak') and follows_peak(p):
         from .peak_maps import chosen_side, tracked_values
         from .peaks import strongest
@@ -542,7 +573,8 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
         quantity, base['export_label'] = rc_map_labels(p,diagnostics.get('tracked_side')=='dip')
         if diagnostics.get('tracked_p2p','direct')!='direct': quantity += ' · linear baseline'
     else:
-        quantity, base['export_label'] = label.removesuffix(' (eV)'), view
+        quantity, base['export_label'] = 'PL intensity' if view=='intensity' else label.removesuffix(' (eV)'), view
+        if view=='intensity': base['column_label']='PL intensity'  # The table keeps its columns.
         if view=='intensity' or view=='peak' and p['peak_method']=='range':
             window='-'.join(f'{edge:.6f}'.rstrip('0').rstrip('.') for edge in (lo,hi))
             base['export_label']=f"{'pl_intensity' if view=='intensity' else 'peak_energy'}_{window}eV"
@@ -571,6 +603,16 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
     return dict(base,kind='map',x=raw['X2D'],y=raw['Y2D'],z=raw['Z2D'],x_label=a.display_axis_name(xl),y_label=a.display_axis_name(yl),signal_label=label,diagnostics=dict(diagnostics,grid_kind=raw['grid_kind'],missing_count=raw['missing_count']),data=raw)
 
 
+def full_spectrum_map(dataset,parameters,cancelled=None):
+    """The PL intensity of the whole spectrum at every measured point, in the coordinates of the scan."""
+    energy=dataset['energy'][np.isfinite(dataset['energy'])]
+    result=analyze(dataset,dict(parameters,view='intensity',transformed=False,energy_min=float(energy.min())-1e-4,energy_max=float(energy.max())+1e-4),(),cancelled)  # Its first and last channel count.
+    quantity=result['quantity'].replace('PL intensity','PL intensity, full spectrum',1)
+    result['diagnostics']['full_spectrum']=True
+    return dict(result,quantity=quantity,title=result['title'].replace(result['quantity'],quantity,1),export_label=FULL_SPECTRUM)
+
+
+FULL_SPECTRUM='pl_intensity_full_spectrum'
 _export_lock = __import__('threading').RLock()
 
 
@@ -635,7 +677,7 @@ def _save_result_png(fig, ax, path, dpi):
 
 def save_slice_png(result,path,p,clim=None,xlim=None,ylim=None):
     """The picture of one cut, the same for a single save and for a whole series."""
-    fig,ax=a.plot_line_cut_spectrogram(result['data'],title=result['title'],z_label=result['signal_label'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None,ylim=ylim,tight_layout=False)
+    fig,ax=a.plot_line_cut_spectrogram(result['data'],title=result['title'],z_label=result['signal_label'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None,ylim=ylim,tight_layout=False,log=log_colors(result,p))
     if xlim: ax.set_xlim(xlim)
     ax.xaxis.set_inverted(p['x_reverse'])
     ax.yaxis.set_inverted(p['y_reverse'])
@@ -678,6 +720,7 @@ def export_result(result,directory,*,parameters=None,unused=()):
     elif p['view']=='rc_peak': p.pop('p2p_mode',None)
     if p['view']!='peak' or p['peak_method']!='range': p.pop('peak_method',None)
     if p['view']=='rc_p2p': unused=(*unused,'rc_feature')
+    if not log_colors(result,p): p.pop('color_log',None)
     def limits(auto,lo,hi,label):
         if auto: return None
         lo=float(lo); hi=float(hi)
@@ -689,6 +732,8 @@ def export_result(result,directory,*,parameters=None,unused=()):
     dpi=int(p['export_dpi'])
     if dpi <= 0 or dpi > 2400: raise ValueError('Export DPI must be between 1 and 2400')
     folder=Path(directory); folder.mkdir(parents=True,exist_ok=True)
+    diagnostics=result['diagnostics']
+    if result.get('_dark') is not None: diagnostics=dict(diagnostics,background=pl_background.save_table(result['_dark'],folder))
     label = str(result.get('export_label', result['title'])).replace('/', '_').replace('\\', '_')
     stem = _export_stem(folder, result['source_path'], label)
     with tempfile.TemporaryDirectory(prefix='.megasweep-export-',dir=folder) as temporary:
@@ -703,8 +748,8 @@ def export_result(result,directory,*,parameters=None,unused=()):
             else:
                 raw=result['data']
                 if 'samples' in raw: raw['samples'].to_csv(csv,index=False)
-                else: pd.DataFrame({raw.get('x_name',result['x_label']):raw['x_flat'],raw.get('y_name',result['y_label']):raw['y_flat'],result['signal_label']:raw['z_flat'],**raw.get('columns',{})}).to_csv(csv,index=False)
-                fig,ax=a.plot_map(result['x'],result['y'],result['z'],x_label=result['x_label'],y_label=result['y_label'],z_label=result['signal_label'],title=result['title'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None)
+                else: pd.DataFrame({raw.get('x_name',result['x_label']):raw['x_flat'],raw.get('y_name',result['y_label']):raw['y_flat'],result.get('column_label',result['signal_label']):raw['z_flat'],**raw.get('columns',{})}).to_csv(csv,index=False)
+                fig,ax=a.plot_map(result['x'],result['y'],result['z'],x_label=result['x_label'],y_label=result['y_label'],z_label=result['signal_label'],title=result['title'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None,log=log_colors(result,p))
                 write_empty_note(ax,result)
             if fig is not None:
                 if xlim: ax.set_xlim(xlim)
@@ -713,7 +758,7 @@ def export_result(result,directory,*,parameters=None,unused=()):
                 ax.yaxis.set_inverted(p['y_reverse'])
                 _save_result_png(fig, ax, png, dpi)
                 fig.clear()
-        metadata.write_text(json.dumps(dict(source_path=result['source_path'],mode=result['mode'],kind=result['kind'],title=result['title'],background_paths=result.get('background_paths',[]),background_role=result.get('background_role'),background_sources=result.get('background_sources',[]),units=result.get('units',{}),parameters=p,diagnostics=result['diagnostics']),default=_json_default,indent=2,ensure_ascii=False),encoding='utf8')
+        metadata.write_text(json.dumps(dict(source_path=result['source_path'],mode=result['mode'],kind=result['kind'],title=result['title'],background_paths=result.get('background_paths',[]),background_role=result.get('background_role'),background_sources=result.get('background_sources',[]),units=result.get('units',{}),parameters=p,diagnostics=diagnostics),default=_json_default,indent=2,ensure_ascii=False),encoding='utf8')
         with _export_lock:
             version_pattern = re.compile(re.escape(os.path.normcase(stem)) + r'(?:_(\d{3,}))?\.(csv|png|json)')
             versions = set()
@@ -848,6 +893,7 @@ def export_video(dataset,parameters,background_paths,directory,cancelled=None,*,
         spectra=a.compute_rc_spectra(spectra,reference['background'],reference['scale'])
     def make_cut(value):
         _check(cancelled)
+        if dataset['mode']=='PL': return finished_cut(dataset,dict(p,cut_value=value))
         cut=_cut(dataset,dict(p,cut_value=value),spectra)
         return process_spectral_slice(cut,p['derivative'],int(p['derivative_window']),is_rc=dataset['mode']=='Reflection')
     result=export_movie(make_cut,values,destination,options=options,ranges=p['movie_ranges'],
@@ -912,17 +958,22 @@ def pl_preview(dataset,parameters,frame=None,cancelled=None):
     """One spectrum of a PL scan and the highest one of all, for the page."""
     from .pl_peaks import highest_spectrum
     p=_params(parameters, dataset); energy=dataset['energy']; settings=int(p['sg_window']),int(p['sg_poly'])
-    if dataset.get('_highest',(None,))[0]!=settings:
-        dataset['_highest']=settings,*highest_spectrum(energy,dataset['Intensity'],*settings,cancelled)
-    _,highest,window=dataset['_highest']
+    counts=pl_background.pl_counts(dataset,p)
+    if dataset.get('_highest',(None,))[0]!=(settings,counts.key):
+        dataset['_highest']=(settings,counts.key),*highest_spectrum(energy,counts.rows,*settings,cancelled)
+    _,highest,smoothing=dataset['_highest']
     baseline=float(p['baseline'])
-    if p['auto_baseline']: baseline=float(a.estimate_global_baseline(dataset['Intensity'],energy,float(p['energy_min']),float(p['energy_max'])))
+    if counts.dark is not None: baseline=None  # It is subtracted already, or there is none.
+    elif p['auto_baseline']:  # Each step through the cuts asks again.
+        window=float(p['energy_min']),float(p['energy_max'])
+        if dataset.get('_baseline',(None,))[0]!=window: dataset['_baseline']=window,pl_background.flat_baseline(dataset,*window)[0]
+        baseline=dataset['_baseline'][1]
     xs,ys=np.asarray(dataset['x_data'],float),np.asarray(dataset['y_data'],float)
     if frame is None or not 0 <= frame < len(xs):
         valid=np.isfinite(xs)&np.isfinite(ys)
         if not valid.any(): raise ValueError('No finite sweep coordinates')
         frame=int(np.flatnonzero(valid)[np.argmin(xs[valid]**2+ys[valid]**2)])
-    return dict(energy=energy,highest=highest,window=window,baseline=baseline,frame=frame)
+    return dict(energy=energy,highest=highest,window=smoothing,baseline=baseline,frame=frame,counts=counts.rows,signal_label=counts.label if counts.dark is not None else 'Intensity')
 
 
 class MoviePreviewSession:
@@ -946,6 +997,7 @@ class MoviePreviewSession:
             spectra=a.compute_rc_spectra(spectra,preview['background'],preview['scale'])
         def cut(value):
             _check(self._cancelled)
+            if dataset['mode']=='PL': return finished_cut(dataset,dict(p,cut_value=value))
             result=_cut(self._dataset,dict(p,cut_value=value),spectra)
             return process_spectral_slice(result,p['derivative'],int(p['derivative_window']),is_rc=dataset['mode']=='Reflection')
         self._cache=SpectralPreviewSession(cut)

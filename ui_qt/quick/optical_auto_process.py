@@ -2,13 +2,14 @@
 
 Workers look, load and export. The GUI thread only resolves the display, on a
 detached state with the same preferences as the PL page. SHG is processed and
-exported by the functions and with the first settings of the SHG page. Status changes use
+exported by the functions and with the first settings of the SHG page. The slices and the
+full-spectrum map of a PL scan are saved with the switch of PL. Status changes use
 their own signal: nothing here redraws a page or reads its files again.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
 from time import time
@@ -20,6 +21,22 @@ _INTERVAL_MS = 5000
 _AXIS = "y_axis", "dat_choice", "dat_label", "dat_unit"
 _RETRY_AFTER = 60, 300, 1800   # Seconds until a failed file is tried again. The last one repeats.
 _BUSY = "Another DPTK window is saving this folder. Waiting for it."
+
+
+_SCANS = "scans"               # key of the two-dimensional PL scans beside the kinds
+_SCANS_SINCE = "pl/auto_save_scans_since"
+
+
+@dataclass(frozen=True)
+class _ScanState:
+    """A Survey of the scans. Its class is not used here, because a start must not load scientific modules."""
+    root: Path
+    token: object = None
+    item: object = None
+    skipped: tuple = ()
+    recheck: float | None = None
+    look: float = 0.              # when their list is taken again
+    judged: frozenset = frozenset()
 
 
 def _axis(request):
@@ -82,7 +99,7 @@ def _holds_other_samples(root, path):
     return path.parent == root and _holds_samples(str(root), empty=False)
 
 
-def _look(folders, since, known, postponed, axis=None):
+def _look(folders, since, known, postponed, axis=None, unfit=None):
     """Check the samples in use. Returns their new states and the first file to save with its data."""
     from core.measurement_review import list_folder
     from core.optical_auto import Survey, survey
@@ -98,8 +115,15 @@ def _look(folders, since, known, postponed, axis=None):
             seen.add(root)
             before = known.get(folder)
             if before is not None and before.token == listed and (before.recheck is None or time() < before.recheck):
+                found = before
+            else:
+                found = states[folder] = survey(folder, since={k: v for k, v in since.items() if k != _SCANS}, postponed=postponed, listed=listed)
+            if found.item is None and _SCANS in since and (scans := _scans(found, folder, since[_SCANS], known, postponed, unfit)) is not None:
+                states[folder, _SCANS] = scans
+                if scans.item is not None:
+                    return states, scans.item, None, ""
+            if found is before:
                 continue
-            found = survey(folder, since=since, postponed=postponed, listed=listed)
         except (OSError, ValueError) as exc:
             # The next check looks again.
             states[folder] = Survey(Path(folder), skipped=((Path(folder).name, str(exc), ""),))
@@ -114,6 +138,41 @@ def _look(folders, since, known, postponed, axis=None):
             except Exception as exc:
                 return states, found.item, None, str(exc) or type(exc).__name__
     return states, None, None, ""
+
+
+def _scans(found, folder, since, known, postponed, unfit):
+    """Look at the two-dimensional PL scans of a sample whose other files are all saved.
+
+    Their list needs every folder of the sample, so it is not taken each time. Returns the state or None."""
+    from core.megasweep.auto_export import LOOK_AGAIN, inventory, survey
+    from ui_qt.quick.drr_auto_process import _holds_samples
+    before = known.get((folder, _SCANS))
+    if before is not None and time() < before.look:
+        return None
+    root, begun = found.root, time()
+    if _holds_samples(str(root), empty=False):
+        return _ScanState(root, token=(), look=begun + LOOK_AGAIN)
+    listed = inventory(root, since)
+    if before is not None and before.token == listed and (before.recheck is None or begun < before.recheck):
+        state = replace(before)
+    else:
+        seen, judged = survey(root, since=since, postponed=postponed, unfit=unfit, listed=listed)
+        state = _ScanState(root, seen.token, seen.item, seen.skipped, seen.recheck, judged=frozenset(judged))
+    # A slow drive is asked less often.
+    return replace(state, look=0. if state.item else time() + max(LOOK_AGAIN, 20 * (time() - begun)))
+
+
+def _save_scan(item, same_scale, ranges):
+    from core.load_cancellation import current_cancellation
+    from core.megasweep.auto_export import Unfit
+    from core.optical_auto import Busy, Lease, save_scan
+    from ui_qt.quick.megasweep_auto import run
+    try:
+        return save_scan(Lease(), item, lambda: run(item, same_scale=same_scale, ranges=ranges, cancellation=current_cancellation()))
+    except Busy:
+        return _BUSY
+    except Unfit as exc:
+        return exc
 
 
 def _save(item, cube, params, display):
@@ -143,10 +202,13 @@ class OpticalAutoMixin:
                 self.settings.setValue(key, True)
                 self.settings.setValue(key + "_since", time())
             self._optical_on[kind] = self.settings.value(key, True, type=bool)
+        if not self.settings.contains(_SCANS_SINCE):
+            self.settings.setValue(_SCANS_SINCE, time())   # Earlier versions saved no scans with this switch.
         self._optical_executor = self._optical_job = None
         self._optical_states = {}      # folder -> its last Survey
         self._optical_postponed = {}   # (root, name) -> (stamp, time of the next attempt)
         self._optical_failed = {}      # (root, name) -> (stamp, reason, number of failures, kind)
+        self._optical_unfit = {}       # (root, name) -> (stamp, reason) of scans that turned out to have gaps
         self._optical_texts = dict.fromkeys(_KINDS, "")
         self._optical_logged = set()
         self._optical_shown = None
@@ -177,6 +239,8 @@ class OpticalAutoMixin:
         self.settings.setValue(key, enabled)
         if enabled:
             self.settings.setValue(key + "_since", time())
+            if kind == "PL":
+                self.settings.setValue(_SCANS_SINCE, time())
         job = self._optical_job
         if job is not None and (job.subject is None or job.subject.kind == kind):
             self._optical_cancel()  # A file of the other kind is saved to its end.
@@ -186,9 +250,9 @@ class OpticalAutoMixin:
             self._optical_timer.stop()
         self._optical_show()
 
-    def _optical_since(self, kind):
+    def _optical_since(self, kind, key=""):
         """When it was turned on. A missing or damaged value means now, never everything."""
-        key = f"{kind.lower()}/auto_save_since"
+        key = key or f"{kind.lower()}/auto_save_since"
         try:
             return float(self.settings.value(key))
         except (TypeError, ValueError):
@@ -224,11 +288,14 @@ class OpticalAutoMixin:
         if self._closed or not since or self._optical_job is not None:
             return
         folders = self._optical_folders()
-        self._optical_states = {f: s for f, s in self._optical_states.items() if f in folders}
+        if "PL" in since:
+            since[_SCANS] = max(since["PL"], self._optical_since(_SCANS, _SCANS_SINCE))
+        self._optical_states = {f: s for f, s in self._optical_states.items() if (f[0] if isinstance(f, tuple) else f) in folders}
         if folders:
             known, postponed = dict(self._optical_states), dict(self._optical_postponed)
             axis = self._pl_display.manual_axis_context
-            self._optical_submit("look", lambda: _look(folders, since, known, postponed, axis))
+            unfit = dict(self._optical_unfit)
+            self._optical_submit("look", lambda: _look(folders, since, known, postponed, axis, unfit))
 
     def _optical_finished(self, job, stage, result, error):
         if self._optical_job is not job:
@@ -252,6 +319,10 @@ class OpticalAutoMixin:
                 self._optical_texts[item.kind] = _BUSY
             elif error:
                 self._optical_fail(item, error)
+            elif isinstance(result, Exception):
+                self._optical_unfit[str(item.root), item.name] = item.stamp, str(result)
+                self._optical_texts[item.kind] = ""
+                self._optical_tick()
             else:
                 self._optical_postponed.pop((str(item.root), item.name), None)
                 self._optical_failed.pop((str(item.root), item.name), None)
@@ -263,7 +334,13 @@ class OpticalAutoMixin:
 
     def _optical_save(self, item, data, problem):
         said = "Saved PL, Linear and Log"
-        if not problem and item.kind == "SHG":
+        if item.scan:
+            said = "Saved all slices and the full-spectrum map"
+            same_scale = self.settings.value("quick/megasweep/same_color_scale", True, type=bool)
+            from ui_qt.quick.megasweep_peaks import known_ranges
+            ranges = known_ranges(self.settings)
+            save = lambda: _save_scan(item, same_scale, ranges)
+        elif not problem and item.kind == "SHG":
             said = "Saved SHG images" + ("" if data.fits[0] is not None else " without an angle")
             save = lambda: _save_sweep(item, data)
         elif not problem:
@@ -294,7 +371,7 @@ class OpticalAutoMixin:
             return
         reports, root = self._reports(), str(item.root)
         if reports.target(root) is not None or reports._linking or reports.samples.busy(root):
-            reports.outputs(root, item.kind.lower(), list(paths.values()), unattended=True)
+            reports.outputs(root, "megasweep" if item.scan else item.kind.lower(), list(paths.values()), unattended=True)
 
     def _optical_details(self, kind):
         """Every file of this kind that was not saved with its reason, then those still being measured."""
@@ -305,7 +382,10 @@ class OpticalAutoMixin:
         rows = [(name, reason) for (root, name), (_, reason, _, of) in self._optical_failed.items() if root in roots and of == kind]
         # What concerns the whole sample is listed once, under the first switch that is on.
         first = kind == next(k for k in _KINDS if self._optical_on[k])
-        rows += [(name, reason) for s in self._optical_states.values() for name, reason, of in s.skipped if of == kind or not of and first]
+        # A scan is no single gate sweep, so only the check of the scans speaks about it.
+        scans = {path for s in self._optical_states.values() for path in getattr(s, "judged", ())}
+        rows += [(name, reason) for s in self._optical_states.values() for name, reason, of in s.skipped
+                 if (of == kind or not of and first) and (isinstance(s, _ScanState) or s.root / name not in scans)]
         return [dict(file=name, reason=reason, waiting=reason in WAITING)
                 for name, reason in sorted(dict.fromkeys(rows), key=lambda x: x[1] in WAITING)]
 

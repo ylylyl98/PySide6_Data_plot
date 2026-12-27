@@ -8,15 +8,14 @@ from time import perf_counter
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from core.megasweep import display_axis_name
 from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_role
-from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, display_places, new_state, restore_display,
+from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, change_view, display_places, new_state, restore_display,
                                          restore_export_resolution, store_display)
-from ui_qt.quick.megasweep_movie import MegasweepMovieMixin
-from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin, use_known_range
+from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin, pl_point, place_decimals, use_known_range
 from ui_qt.quick.megasweep_plot import NO_VALUE, MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
 _BACKGROUND_OPTIONS = (('custom', 'Custom'), ('p', 'P'), ('n', 'N'), ('bn', 'BN'))
-_MAP_COLORMAPS = ('RdBu_r', 'RdBu')
+_MAP_COLORMAPS = {'PL': ('turbo', 'RdBu_r', 'RdBu'), 'Reflection': ('RdBu_r', 'RdBu'), 'Transport': ('RdBu_r', 'RdBu')}
 _SECOND_KEYS = tuple('second_' + key for key in COLOR_KEYS)
 
 
@@ -26,20 +25,6 @@ def _scan_snapshot(cached, path, mode, values):
     from core.megasweep.workflow import load_dataset
     return load_dataset(path, mode, values.get('x_column') or None,
                         values.get('y_column') or None, retain_tables=False)
-
-
-def _write_preview_png(png):
-    import tempfile
-    from contextlib import suppress
-    stream = tempfile.NamedTemporaryFile(prefix='dptk-megasweep-', suffix='.png', delete=False)
-    try:
-        with stream:
-            stream.write(png)
-        return QUrl.fromLocalFile(stream.name).toString()
-    except OSError:
-        with suppress(OSError):
-            Path(stream.name).unlink(missing_ok=True)
-        raise
 
 
 def _resolve_reflection_energies(data, values):
@@ -106,7 +91,7 @@ def _settle_cut(data, values, kept=False):
 
 # What changes the map beside a cut. Its own settings do not.
 _MAP_SETTINGS = ('x_column', 'y_column', 'channel', 'direction', 'pass_index', 'transformed', 'energy_min', 'energy_max',
-                 'energy_target', 'baseline', 'auto_baseline', 'sg_window', 'sg_poly', 'rc_feature', 'p2p_mode', 'track_energy', 'peak_groups', 'peak_method', 'background_role',
+                 'energy_target', 'baseline', 'auto_baseline', 'pl_background', 'sg_window', 'sg_poly', 'rc_feature', 'p2p_mode', 'track_energy', 'peak_groups', 'peak_method', 'background_role',
                  'background_average', 'background_scale', 'auto_background_scale', 'background_scale_frame',
                  'background_scale_x', 'background_scale_y', 'auto_scale_windows', 'background_scale_windows')
 
@@ -115,7 +100,7 @@ def _map_of_cut(data, values, backgrounds, view, cancelled):
     """The map on which the fixed value is chosen. Kept with the dataset, as each step asks again."""
     import numpy as np
     from core.megasweep.workflow import analyze
-    used = [values[key] for key in _MAP_SETTINGS]
+    used = [values.get(key) for key in _MAP_SETTINGS]
     if values['transformed']:
         used += [values[key] for key in ('ratio', 'convention', 'tg_is_y')]
     key = repr((view, used, backgrounds))
@@ -145,6 +130,15 @@ def _forget_transformed_limits(values):
         if key.endswith('/transformed'):
             for name in _DISPLAY_KEYS:
                 if name[0] in 'xy': display.pop(name, None)
+
+
+def effective_values(chosen, background_groups):
+    """What an analysis or an export gets from the choices of the page."""
+    values = {key: deepcopy(value) for key, value in chosen.items() if key not in PAGE_KEYS}
+    if not values['pl_background']: del values['pl_background']  # Only PL has it, and only since it subtracts a dark spectrum.
+    values['background_groups'] = deepcopy(background_groups)
+    values.update(color_min=None if values['color_auto'] else values['vmin'], color_max=None if values['color_auto'] else values['vmax'], x_limits=None if values['x_auto'] else (values['xmin'], values['xmax']), y_limits=None if values['y_auto'] else (values['ymin'], values['ymax']))
+    return values
 
 
 class _Saved(list):
@@ -183,7 +177,7 @@ def _export_maps(data, shown, other, second_colors, backgrounds, directory, canc
     return saved
 
 
-class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMixin, QObject):
+class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     snapshotChanged = Signal()
     plotBackendChanged = Signal()
     plotLimitsChanged = Signal()
@@ -195,7 +189,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
     savedFigureCloseRequested = Signal()
     ratioNeeded = Signal()
     _completed = Signal(int, str, object, str, float)
-    _movieProgress = Signal(object, float, str)
+    _exportProgress = Signal(object, float, str)
     _peaksFound = Signal(object, object)
 
     def __init__(self, *, settings, parent=None, session_directory=None):
@@ -223,16 +217,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         self._reflection_preview = None
         self._reflection_visible = False
         self._reopen_reference = False
-        self._movie_preview = ''
-        self._movie_error = ''
-        self._movie_export = False
-        self._movie_progress = -1.
-        self._preview_session = None
-        self._preview_value = None
-        self._preview_frame = 0
-        self._preview_count = 0
-        self._preview_duration = 0.0
-        self._pending_preview_frame = None
+        self._export_fraction = -1.
         self._plot_tool = ''
         self._palette = {'inset':'#ffffff', 'text':'#172b4d'}
         self._canvas = self._navigation = None
@@ -240,7 +225,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         self._pending = set()
         self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self._load)
         self._completed.connect(self._finish)
-        self._movieProgress.connect(self._show_movie_progress)
+        self._exportProgress.connect(self._show_export_progress)
         from ui_qt.quick.background_source_catalog import MegasweepBackgroundSourceCatalogBridge
         self._background = MegasweepBackgroundSourceCatalogBridge(settings=settings, parent=self, inline=True)
         self._background.selectionEdited.connect(self._background_edited)
@@ -249,7 +234,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         self._background_error = ''
         self._reference_check = None
         self._init_peaks()
-        self._init_movie()
         self._ratio_wanted = False  # Doping and E-field were asked for before the ratio was known.
         self._same_scale = settings.value('quick/megasweep/same_color_scale', True, type=bool)
 
@@ -345,15 +329,20 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             pickerSelected=[selected] if (selected := self._existing_path(state['source'] or state['recent_source'], directory=False)) else [],
             backgroundFolder=self._background_folder(),
             referenceFrame=(self._reflection_preview or {}).get('frame', 0),
-            referencePoint=self._reference_point(), peakMarks=self._show_marks, sliceExport=self._slice_export(), coordinateButtons=self._can_transform(),
+            referencePoint=self._reference_point(), pointBeside=self._point_beside() is not None, canExportSlices=self._can_export_slices(), peakMarks=self._show_marks, sliceExport=self._slice_export(), coordinateButtons=self._can_transform(),
             backgroundFiles=list(state['backgrounds']), backgroundSelectionError=self._background_error, backgroundMismatch=self._background_mismatch(),
             backgroundRole=state['values']['background_role'],
             backgroundGroups=deepcopy(state['background_groups']),
             backgroundRoleOptions=[dict(value=role, label=label) for role, label in _BACKGROUND_OPTIONS], summary=summary, plotTool=self._plot_tool,
-            movieOptions=self._movie_options(), moviePreviewUrl=self._movie_preview, moviePreviewStatus=self._status, movieError=self._movie_error, moviePreviewFrameIndex=self._preview_frame, moviePreviewFrameCount=self._preview_count, movieDuration=self._preview_duration, moviePreviewBusy=self._busy and self._operation == 'preview',
-            movieExportBusy=self._busy and self._operation == 'export' and self._movie_export,
-            movieExportProgress=self._movie_progress, exportProgress=self._movie_progress if self._busy and self._operation == 'export' else -1.,
+            exportProgress=self._export_fraction if self._busy and self._operation == 'export' else -1.,
             resultPaths=list(self._result_paths), inspectionVisible=bool(result) or former, canStepSlice=self._can_step(), workspaceMessage=self._error or self._status)
+
+    def _can_export_slices(self):
+        """Every page of a scan can export its slices, also the spectra before the first map."""
+        if self._mode == 'Transport' or self._busy or self._error: return False
+        data = self._cached_dataset(self._state['source'], self._mode)
+        if data is None or not (self._current() or self._reflection_visible): return False
+        return not self._current() or self._result.get('_plan') is not None
 
     def _can_step(self):
         return (self._state['values']['view'] == 'slice' and not (self._busy and self._operation == 'export')
@@ -445,6 +434,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if self._mode == 'Reflection' and 'auto_scale_windows' not in saved and 'background_scale_windows' in saved:
                 from core.megasweep import has_legacy_scale_windows
                 state['values']['auto_scale_windows'] = has_legacy_scale_windows(saved['background_scale_windows'])
+            if saved: state['values']['pl_background'] = ''  # An earlier result keeps its numbers until Update.
             state['kept_cut'] = saved.get('view') == 'slice' and 'cut_value' in saved
             if saved and not saved.get('ratio_typed') and not saved.get('auto_ratio'):
                 # Earlier sessions stored the default ratio 1 without anyone choosing it, and kept it from then on.
@@ -456,14 +446,20 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                         saved.get('cut_coordinates') == 'transformed' or saved.get('cut_type') in ('doping', 'efield')))
                 saved = {key: value for key, value in saved.items() if key != 'auto_ratio'}
             for key, value in saved.items():
-                if key in state['values'] or key in ('movie_first', 'movie_last', 'movie_stride'): state['values'][key] = value
+                if key in state['values']: state['values'][key] = value
             from core.megasweep.workflow import name_fixed_axis
             name_fixed_axis(state['values'], self._mode)
             restore_export_resolution(state['values'])
             for display in (state['values'], *state['values']['_display_states'].values()):
                 for key in ('cmap', 'second_cmap'):
-                    if key in display and display[key] not in _MAP_COLORMAPS:
-                        display[key] = _MAP_COLORMAPS[0]
+                    # Earlier sessions of PL hold the colors of reflection, which nobody chose.
+                    if key in display and (display[key] not in _MAP_COLORMAPS[self._mode]
+                                           or self._mode == 'PL' and 'color_log' not in saved and display[key] == 'RdBu_r'):
+                        display[key] = _MAP_COLORMAPS[self._mode][0]
+            state['opens_cut'] = self._mode == 'PL' and 'last_map_view' not in saved
+            if state['opens_cut'] and saved:
+                if saved.get('view', 'slice') != 'slice': state['values']['last_map_view'] = saved['view']
+                change_view(state['values'], 'slice', new_state('PL')['values'])
             state['background_groups'] = {role: list(data.get('background_groups', {}).get(role, [])) for role in _BACKGROUND_ROLES}
             state['backgrounds'] = list(state['background_groups'][state['values']['background_role']])
             if data.get('source_root'):
@@ -476,15 +472,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         self._timer.stop(); self._sequence += 1
         self._reopen_reference = False
         self._reflection_visible = False; self._reflection_preview = None
-        preview = self._preview_session; self._preview_session = None
-        self._preview_value = None
-        self._pending_preview_frame = None
-        self._preview_frame = self._preview_count = 0; self._preview_duration = 0.0
-        if self._movie_preview:
-            try: Path(QUrl(self._movie_preview).toLocalFile()).unlink(missing_ok=True)
-            except OSError: pass
-            self._movie_preview = ''
-        if preview is not None: self._executor.submit(preview.close)
         if self._cancel: self._cancel.set()
         self._busy = False; self._operation = ''; self._result_paths = []
 
@@ -494,11 +481,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             return self._dataset_cache.get((path, mode, values['x_column'], values['y_column']))
         return next((data for key, data in self._dataset_cache.items() if key[0] == path and key[1] == mode), None)
 
-    def _effective_values(self):
-        values = {key: deepcopy(value) for key, value in self._state['values'].items() if key not in PAGE_KEYS}
-        values['background_groups'] = deepcopy(self._state['background_groups'])
-        values.update(color_min=None if values['color_auto'] else values['vmin'], color_max=None if values['color_auto'] else values['vmax'], x_limits=None if values['x_auto'] else (values['xmin'], values['xmax']), y_limits=None if values['y_auto'] else (values['ymin'], values['ymax']))
-        return values
+    def _effective_values(self, chosen=None):
+        return effective_values(chosen or self._state['values'], self._state['background_groups'])
 
     def _export_values(self):
         values = self._effective_values()
@@ -508,7 +492,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
 
     def _can_save_both(self, data):
         from core.megasweep.workflow import is_gate_scan
-        return (self._state['values']['view'] != 'slice' and self._saved_figure is None
+        return ((self._mode == 'PL' or self._state['values']['view'] != 'slice') and self._saved_figure is None
                 and data is not None and is_gate_scan(data))
 
     def _ratio_is_unknown(self, data):
@@ -528,6 +512,28 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         for name in 'xy':
             other[name + '_limits'] = None if other[name + '_auto'] else (other[name + 'min'], other[name + 'max'])
         return other
+
+    def _map_export_values(self, beside):
+        """The export parameters of the map beside a cut: those that its own page would use."""
+        values = deepcopy(self._state['values'])
+        change_view(values, values['last_map_view'], new_state(self._mode)['values'])
+        values = self._effective_values(values)
+        values.update({key: beside['parameters'][key] for key in ('energy_min', 'energy_max', 'transformed')})
+        return undrawn_limits(values, beside)
+
+    def _slice_display(self):
+        """The colors and ranges of the slice, also while another picture is shown."""
+        values = self._state['values']
+        shown = {**new_state(self._mode)['values'], **values['_display_states'].get(display_places(dict(values, view='slice'))[0], {})}
+        if values['view'] == 'slice':
+            shown = dict(values)
+            axes = self._map_axes()
+            if axes is not None and self._current() and self._result['kind'] == 'slice' and not self._reflection_visible:
+                for name in 'xy':  # A zoomed view counts as well.
+                    if shown[name + '_auto'] and not getattr(axes, f'get_autoscale{name}_on')():
+                        low, high = sorted(map(float, getattr(axes, f'get_{name}lim')()))
+                        shown.update({name + '_auto': False, name + 'min': low, name + 'max': high})
+        return shown
 
     def open_saved_figure(self, record):
         """Open the original scan with the exported recipe in an isolated workspace."""
@@ -586,6 +592,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         values = state['values']
         params = recipe['parameters']
         values.update({key: deepcopy(params[key]) for key in values if key in params})
+        if 'pl_background' not in params: values['pl_background'] = ''
         # A reopened figure keeps its ratio and is saved alone, so that it replaces itself.
         values.update(auto_ratio=False, save_both_maps=False)
         if values.get('last_map_view') == 'rc_both': values['last_map_view'] = 'rc_p2p'
@@ -604,7 +611,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         groups = params.get('background_groups') or {}
         state['background_groups'].update({key: list(groups.get(key, [])) for key in _BACKGROUND_ROLES})
         state['background_groups'][role] = backgrounds
-        state.update(source=source, recent_source=source, source_root=str(root), reopened=True, kept_cut=True,
+        state.update(opens_cut=False, source=source, recent_source=source, source_root=str(root), reopened=True, kept_cut=True,
                      experiment_root=str(root), picker_folder=str(Path(source).parent), backgrounds=backgrounds)
         if backgrounds:
             state['background_folders'][role] = str(Path(backgrounds[0]).parent)
@@ -737,13 +744,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         if str(path) != self._state['source']:
             self._background_error = ''
             self._stop_peaks(); self._peaks = None
-            self._movie_edited = {}
             self._ratio_wanted = False
             self._save(); self._state['source'] = str(path)
             self._state['preview_frame'] = None
             root = Path(self._state['experiment_root']).resolve()
             self._state['source_root'] = str(root if path.is_relative_to(root) else path.parent)
             self._state['values'] = new_state(self._mode)['values']; self._state['backgrounds'] = []
+            self._state['opens_cut'] = self._mode == 'PL'
             self._state.update(reopened=False, earlier_ratio=False, kept_cut=False, cut_point=None)
             self._state['background_groups'] = {role: [] for role in _BACKGROUND_ROLES}
             self._restore()
@@ -799,11 +806,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             self._rebind_background()
             self._queue()
             return
-        if key == 'movie.previewFrame':
-            try: self._pending_preview_frame = max(0, int(value))
-            except (ValueError, TypeError): return
-            if not self._busy and not self._movie_timer.isActive(): self.invoke('movie-preview')
-            return
         if key.startswith('scale_window_'):
             try:
                 _, _, index, bound = key.split('_'); index, bound = int(index), int(bound)
@@ -814,10 +816,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 self._update_normalization()
             except (ValueError, IndexError, TypeError): self._message('Invalid background scaling window.', error=True)
             return
-        if key.startswith('movie.'):
-            self._set_movie_option(key[6:], value); return
         if key not in values or key in ('cut_coordinates', 'cut_axis'): return
-        if key in ('cmap', 'second_cmap') and value not in _MAP_COLORMAPS: return
+        if key in ('cmap', 'second_cmap') and value not in _MAP_COLORMAPS[self._mode]: return
         old = values[key]
         try:
             if key in ('background_scale_frame','pass_index'): value = None if value in ('', None) else int(value)
@@ -849,14 +849,16 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if key in ('view', 'transformed'):
                 store_display(values)
             if key == 'view' and old != 'slice':
-                if self._mode == 'Reflection': values['last_map_view'] = old
-                else: self._state['map_view'] = old
+                if self._mode != 'Transport': values['last_map_view'] = old
             if key == 'auto_scale_windows' and not value:
                 from core.megasweep import has_legacy_scale_windows
                 info = self._reference_scale_info()
                 if info.get('windows') and has_legacy_scale_windows(values['background_scale_windows']):
                     values['background_scale_windows'] = list(info['windows'])
             values[key] = value
+            if key == 'view': self._state['opens_cut'] = False  # Somebody chose.
+            if key == 'derivative' and self._mode == 'PL' and values['cmap'] == ('turbo' if old == 'spectrum' else 'RdBu_r'):
+                values['cmap'] = 'turbo' if value == 'spectrum' else 'RdBu_r'  # A derivative has two signs.
             if key == 'rc_feature' and old == 'track' and value in ('peak', 'dip') and values['track_energy'] is None and self._result:
                 # The same peak from its other side, also if nobody has clicked it.
                 values['track_energy'] = next((part['diagnostics']['tracked_peak_ev'] for part in maps_of(self._result) if 'tracked_side' in part['diagnostics']), None)
@@ -885,10 +887,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 from core.megasweep.workflow import match_cut_axis
                 match_cut_axis(cached, values, self._state.get('cut_point'))
             elif key in _CUT_KEYS: self._state['cut_point'] = None
-            if key in ('transformed', 'cut_type'):
-                # The fixed and the varying axis of a movie are others now.
-                for name in ('movie_first', 'movie_last'): values.pop(name, None)
-                values['movie_ranges'].pop('y', None); self._movie_edited.pop('y', None)
             if key in _CUT_KEYS or key in _CUT_SETTINGS and values['view'] == 'slice' and key != 'view':
                 self._state['kept_cut'] = False
             if key == 'cut_value': self._move_cut_line()
@@ -904,7 +902,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if key in _DISPLAY_KEYS or key in _SECOND_KEYS:
                 color_artist = None
                 prefix = 'second_' if key in _SECOND_KEYS else ''
-                if (key[len(prefix):] in ('color_auto', 'cmap') and self._current() and not self._reflection_visible
+                if (key[len(prefix):] in ('color_auto', 'cmap') and self._current() and (self._point is None or key != 'cmap') and not self._reflection_visible
                         and (axes := self._map_axes(prefix)) is not None and axes.collections):
                     color_artist = axes.collections[0]
                     if key == prefix + 'color_auto' and not value:
@@ -937,7 +935,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             else: self._queue(
                 # A map needs time, a cut is there at once. Its number and its picture never differ.
                 force=key in _CUT_KEYS and values['view'] == 'slice' and cached is not None,
-                keep_reference=self._mode == 'PL' and values['view'] != 'slice'
+                immediate=self._clicked,
+                keep_reference=self._mode == 'PL' and key not in _CUT_KEYS and (key, value) != ('view', 'slice')
                 or self._mode == 'Reflection' and values['view'] in (*RANGE_VIEWS, 'rc_energy'))
         except (ValueError, TypeError) as exc: self._message('Invalid parameter: ' + str(exc), error=True)
 
@@ -978,17 +977,17 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             self._queue(immediate=True)
 
     @Slot(object, float, str)
-    def _show_movie_progress(self, cancel, fraction, message):
+    def _show_export_progress(self, cancel, fraction, message):
         if self._closed or cancel is not self._cancel or cancel.is_set() or self._operation != 'export':
             return
-        self._movie_progress = fraction
+        self._export_fraction = fraction
         self._status = message
         self.snapshotChanged.emit()
 
     def _start(self, kind, fn):
         current = self._current()
         self._sequence += 1; sequence = self._sequence
-        if current and kind in ('export', 'preview', 'reflection-preview'): self._result_sequence = sequence
+        if current and kind in ('export', 'reflection-preview'): self._result_sequence = sequence
         self._cancel = Event(); cancel = self._cancel
         self._busy = True; self._operation = kind
         if kind == 'export': self._background.set_edit_enabled(False)
@@ -1001,9 +1000,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                 payload, error = None, str(exc) or type(exc).__name__
                 completed = getattr(exc, 'completed_paths', ())
                 if completed: error += ' Completed files remain: ' + ', '.join(map(str, completed))
-            if kind == 'preview' and payload and (self._closed or sequence != self._sequence):
-                session, _ = payload
-                session.close()
             if not self._closed: self._completed.emit(sequence, kind, payload, error, (perf_counter()-start)*1000)
         future.add_done_callback(done); self.snapshotChanged.emit()
 
@@ -1013,12 +1009,11 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
         auto_ratio = state['values']['auto_ratio']
         earlier_ratio, kept_cut, reopened = state.get('earlier_ratio'), state.get('kept_cut'), state.get('reopened')
-        map_view = ('transport_map' if mode == 'Transport' else
-                    values['last_map_view'] if mode == 'Reflection' else state.get('map_view', 'intensity'))
+        opens_cut = state.get('opens_cut')
         known_range = self._pl_ranges() if mode == 'PL' and state.get('new_scan') else None
         self._status = 'Processing Megasweep…'
         def work(cancel):
-            from core.megasweep.workflow import analyze, uses_ratio
+            from core.megasweep.workflow import analyze, match_cut_axis, uses_ratio
             cache_key = (path, mode, values.get('x_column'), values.get('y_column'))
             data = _scan_snapshot(self._dataset_cache.get(cache_key), path, mode, values)
             if cancel.is_set(): raise InterruptedError('Cancelled')
@@ -1031,6 +1026,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                     from core.megasweep.acquisition import reflection_hint
                     data['_reflection_hint'] = reflection_hint(path)
                 if known_range is not None: use_known_range(data, values, known_range)
+            map_view = 'transport_map' if mode == 'Transport' else values['last_map_view']
             before = values['ratio']
             if auto_ratio and mode != 'Transport':
                 _resolve_ratio(data, path, values)
@@ -1051,20 +1047,32 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             try:
                 unknown = _ratio_unknown(data, values, auto_ratio, earlier_ratio)
                 _settle_peak_groups(data, values, unknown, reopened)
+                if opens_cut and values['view'] == 'slice' and not values['transformed']:
+                    match_cut_axis(data, values)  # Its default is none of the axes of this map.
                 if unknown and uses_ratio(data, values):
                     raise ValueError('Enter the lever-arm ratio (r). No record of this sample states it.')
                 if values['view'] == 'slice':
                     _settle_cut(data, values, kept_cut and values['ratio'] == before)
-                result = analyze(data, values, backgrounds, cancelled=cancel.is_set); error = ''
+                try:
+                    result = analyze(data, values, backgrounds, cancelled=cancel.is_set)
+                except ValueError:
+                    # Not every scan can be cut. The page then opens with the map alone.
+                    if not opens_cut or values['view'] != 'slice': raise
+                    change_view(values, map_view, new_state(mode)['values'])
+                    result = analyze(data, values, backgrounds, cancelled=cancel.is_set)
+                error = ''
                 if values['view'] == 'slice':
                     shown = dict(values, transformed=False) if unknown else values
                     beside = result['_map_of_cut'] = _map_of_cut(data, shown, backgrounds, map_view, cancel.is_set)
-                    if mode != 'Transport':
-                        from core.megasweep.slice_export import plan
-                        result['_plan'] = plan(data, values)
+                    if mode == 'PL':
+                        result['_spectrum'] = pl_point(data, dict(values, view=map_view), None, cancel.is_set)
                     if beside is not None and 'second' in beside:
                         # Both quantities along the cut, from the values of the two maps.
-                        result['_curves'] = [(part['data']['flat'][result['data']['frames']], part['signal_label']) for part in maps_of(beside)]
+                        result['_curves'] = [(part['data']['flat'][result['data']['frames']], part['signal_label'].split(', background')[0]) for part in maps_of(beside)]
+                if mode != 'Transport':
+                    from core.megasweep.slice_export import plan
+                    slices = plan(data, values)
+                    if any(count for _, count in slices['counts']): result['_plan'] = slices
                 if result['kind'] in ('map', 'slice') and not cancel.is_set():
                     # Calculate the initial scale on the analysis worker.
                     for part in maps_of(result): auto_map_limits(part)
@@ -1076,18 +1084,12 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
     @Slot(int, str, object, str, float)
     def _finish(self, sequence, kind, payload, error, elapsed):
         if self._closed or sequence != self._sequence:
-            if kind == 'preview' and payload and payload[0] is not self._preview_session:
-                payload[0].close()
             return
         self._busy = False; self._operation = ''
         if kind == 'export': self._background.set_edit_enabled(True)
         if error:
-            if kind == 'preview' or (kind == 'export' and self._movie_export):
-                self._movie_error = error; self._status = error
-                self.statusMessage.emit(error); self.logMessage.emit(error); self.snapshotChanged.emit()
-            else: self._message(error, error=True)
+            self._message(error, error=True)
             return
-        if kind == 'preview' or (kind == 'export' and self._movie_export): self._movie_error = ''
         if kind in ('reflection-preview', 'background-preview'):
             if kind == 'background-preview':
                 values = self._state['values']
@@ -1104,27 +1106,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             self._message('Reference spectra preview ready.' if self._mode == 'Reflection' else 'Spectra ready.')
             if self._mode == 'Reflection': self._request_peaks()
             self._render_reflection_preview()
-        elif kind == 'preview':
-            session, payload = payload
-            # A held frame advances the clock without changing the QML image.
-            if session is not self._preview_session or self._preview_value != payload['value']:
-                try:
-                    url = _write_preview_png(payload['png'])
-                except OSError as exc:
-                    if session is not self._preview_session:
-                        self._executor.submit(session.close)
-                    self._movie_error = f'Could not save movie preview: {exc}'
-                    self._message(self._movie_error)
-                    return
-                if self._movie_preview:
-                    try: Path(QUrl(self._movie_preview).toLocalFile()).unlink(missing_ok=True)
-                    except OSError: pass
-                self._movie_preview = url
-                self._preview_value = payload['value']
-            self._preview_session = session
-            self._preview_frame = payload.get('frame_index', 0); self._preview_count = payload.get('frame_count', len(payload.get('values', []))); self._preview_duration = payload.get('duration', 0.)
-            self._message('Movie preview ready.')
-            if self._pending_preview_frame is not None and self._pending_preview_frame != self._preview_frame: self.invoke('movie-preview')
         elif kind == 'load':
             cache_key, data, used_values, result, analysis_error = payload
             if self._mode == 'Reflection':
@@ -1132,8 +1113,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                     self._state['values'][key] = used_values[key]
                 self._state['values']['peak_groups'] = used_values['peak_groups']
             if self._mode == 'PL' and self._state.pop('new_scan', False):
-                for key in ('energy_min', 'energy_max', 'peak_method', 'view'): self._state['values'][key] = used_values[key]
+                for key in ('energy_min', 'energy_max', 'peak_method', 'last_map_view'): self._state['values'][key] = used_values[key]
                 if used_values['peak_method'] == 'range': self._save()
+            if self._mode == 'PL' and self._state['values']['view'] != used_values['view']:
+                change_view(self._state['values'], used_values['view'], new_state('PL')['values'])
             if self._mode != 'Transport':
                 self._accept_ratio(used_values['ratio'])
                 if self._state['values']['transformed'] != used_values['transformed']:
@@ -1149,14 +1132,15 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             if analysis_error:
                 self._message(analysis_error, error=True); return
             self._result = result; self._result_sequence = sequence
+            if '_spectrum' in result: self._settle_point()
             if self._reopen_reference:
                 self._reopen_reference = False
                 self.invoke('reflection-preview')
             else:
                 self._message(self._finished_note())
                 if not self._reflection_visible: self._render()
+                if self._point is not None: self.snapshotChanged.emit()  # With the point that is drawn now.
         else:
-            self._result_sequence = sequence
             self._result_paths = [str(p) for p in (payload.values() if isinstance(payload, dict) else payload if isinstance(payload, (list, tuple)) else [payload])]
             if self._result_paths: self.exportCompleted.emit(self._export_root, list(self._result_paths))
             if getattr(payload, 'error', ''):
@@ -1181,22 +1165,22 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         if ahead: self.setParameter('cut_value', min(ahead, key=lambda value: abs(value - now)))
 
     def _reference_point(self):
-        preview = self._reflection_preview
+        preview = self._point_preview()
         if not preview or 'points' not in preview:
             return {}
         x, y = preview['x'], preview['y']
         frames = preview['points'].get((x, y), [])
         return dict(xName=display_axis_name(preview['dataset']['x_name']),
                     yName=display_axis_name(preview['dataset']['y_name']),
-                    x=x, y=y, **{axis + 'Text': axis_text(value, axis_decimals(preview['dataset'][axis + '_data']))
+                    x=x, y=y, **{axis + 'Text': axis_text(value, place_decimals(preview['dataset'])[axis])
                                  for axis, value in (('x', x), ('y', y))},
                     repeats=len(frames), repeat=frames.index(preview['frame']) + 1 if frames else 0)
 
     @Slot(str, float)
     def setReferenceCoordinate(self, axis, value):
         from math import isfinite
-        preview = self._reflection_preview
-        if not self._reflection_visible or not preview or not preview['points']:
+        preview = self._point_preview()
+        if not preview or not preview['points']:
             return
         if axis not in ('x', 'y') or not isfinite(value):
             return
@@ -1204,14 +1188,18 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         other = preview['y' if axis == 'x' else 'x']
         point = min(preview['points'], key=lambda p: (abs(p[index] - value), abs(p[1 - index] - other)))
         if point != (preview['x'], preview['y']):
-            self.setReferenceFrame(preview['points'][point][0])
+            if self._point_beside() is not None: self._go_to_point(*point)
+            else: self.setReferenceFrame(preview['points'][point][0])
 
     @Slot(float, float, int)
     def setReferencePoint(self, x, y, repeat):
-        if not self._reflection_visible:
-            return
-        frames = self._reflection_preview['points'].get((x, y), [])
-        if 1 <= repeat <= len(frames):
+        preview = self._point_preview()
+        frames = preview['points'].get((x, y), []) if preview else []
+        if not 1 <= repeat <= len(frames): return
+        if self._point_beside() is not None:
+            if (x, y) == (preview['x'], preview['y']): self._show_point(frames[repeat - 1])
+            else: self._go_to_point(x, y)
+        else:
             self.setReferenceFrame(frames[repeat - 1])
 
     def _select_reference_frame(self, frame):
@@ -1220,10 +1208,15 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         data = preview['dataset']
         raw = data['Intensity'][frame]
         if 'background' not in preview:
-            preview.update(frame=frame, raw=raw, x=float(data['x_data'][frame]), y=float(data['y_data'][frame]))
+            self._take_frame(preview, frame)
             return
         preview.update(frame=frame, raw=raw, x=float(data['x_data'][frame]), y=float(data['y_data'][frame]),
                        rc=compute_rc_spectra(raw, preview['background'], preview['scale']))
+
+    @staticmethod
+    def _take_frame(preview, frame):
+        data = preview['dataset']
+        preview.update(frame=frame, raw=preview['counts'][frame], x=float(data['x_data'][frame]), y=float(data['y_data'][frame]))
 
     @Slot(bool)
     def setPeakMarks(self, shown):
@@ -1241,7 +1234,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
     def _finished_note(self):
         """A map without the peak that it follows says so."""
         from core.megasweep.figure_text import empty_note
-        return next(filter(None, map(empty_note, maps_of(self._result))), 'Megasweep analysis complete.')
+        dark = self._result.get('_dark')
+        return next(filter(None, (*map(empty_note, maps_of(self._result)), dark and dark.note())), 'Megasweep analysis complete.')
 
     @Slot(str)
     def invoke(self, action):
@@ -1253,16 +1247,18 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             self.statusMessage.emit('Wait for export to finish or cancel it first.'); return
         if action in ('return-to-map', 'show-spectral-cut'):
             self._reopen_reference = False
+            seen = self._reflection_preview if self._mode == 'PL' and self._reflection_visible else None
             self._reflection_visible = False; self._reflection_preview = None
             values = self._state['values']
             if action == 'show-spectral-cut' and values['view'] != 'slice':
                 self.setParameter('view', 'slice')
                 return
             if action == 'return-to-map' and self._mode != 'Transport' and values['view'] == 'slice':
-                self.setParameter('view', values['last_map_view'] if self._mode == 'Reflection' else self._state.get('map_view', 'intensity'))
+                self.setParameter('view', values['last_map_view'])
                 return
             if self._current():
-                self._render(); self._message(self._finished_note()); self.snapshotChanged.emit()
+                if seen and 'x' in seen and self._go_to_point(seen['x'], seen['y'], seen['frame']): return  # The cut through the point that was looked at.
+                self._render(); self._message(self._finished_note())
             else:
                 if self._canvas:
                     self._clear_figure(); self._canvas.draw_idle()
@@ -1283,15 +1279,14 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             self._rebind_background(); self._queue()
         elif action in ('update', 'reload'):
             if action == 'reload': self._dataset_cache.clear()
+            elif self._mode == 'PL': self._state['values']['pl_background'] = 'dark_spectrum'
             self._queue(immediate=True, force=True)
-        elif action in ('cancel', 'movie-cancel-preview'):
+        elif action == 'cancel':
             if self._busy and self._operation == 'export':
                 if self._cancel: self._cancel.set()
                 self._message('Cancelling export; completed files will be retained.')
                 return
-            preserve = action == 'movie-cancel-preview' and self._current()
             self._invalidate()
-            if preserve: self._result_sequence = self._sequence
             self._message('Megasweep operation cancelled.')
         elif action in ('slice-previous', 'slice-next'):
             self._step_slice(1 if action == 'slice-next' else -1)
@@ -1318,36 +1313,21 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                                points=points)
                 return preview
             self._start(action, reflection_preview if mode == 'Reflection' else self._pl_preview(cached, path, values))
-        elif action in ('movie-open', 'movie-close'): self._show_movie(action == 'movie-open')
-        elif action == 'movie-preview':
-            self._movie_timer.stop()
-            if not self._current():
-                self._movie_error = 'Update the current analysis before previewing.'; self.snapshotChanged.emit(); return
-            state = self._state; path = state['source']; mode = self._mode; values = self._effective_values(); backgrounds = tuple(state['backgrounds'])
-            frame_index = self._pending_preview_frame; self._pending_preview_frame = None
-            existing = self._preview_session; cached = self._cached_dataset(path, mode)
-            def preview(cancel):
-                from core.megasweep.workflow import MoviePreviewSession
-                session = existing
-                if session is None:
-                    data = _scan_snapshot(cached, path, mode, values)
-                    session = MoviePreviewSession(data, values, backgrounds, cancelled=cancel.is_set)
-                try:
-                    frame = session.frame_of(values['cut_value']) if frame_index is None else min(frame_index, session.frame_count - 1)
-                    return session, session.frame(frame, cancelled=cancel.is_set)
-                except Exception:
-                    if session is not existing: session.close()
-                    raise
-            self._start('preview', preview)
         elif action in ('home', 'back', 'forward', 'pan', 'zoom'): self.plotAction(action)
-        elif action in ('export', 'save', 'export-batch', 'export-video'):
-            if not self.snapshot['canExport']:
+        elif action in ('export', 'save', 'export-batch'):
+            slices = action == 'export-batch' and self._mode != 'Transport'
+            if not (self._can_export_slices() if slices else self.snapshot['canExport']):
                 self.statusMessage.emit('Return to the current processed map before exporting.'); return
             state = self._state; path = state['source']; mode = self._mode; values = self._effective_values(); backgrounds = tuple(state['backgrounds']); result = self._result
             cached = self._cached_dataset(path, mode)
             if action in ('export', 'save'):
                 values = self._export_values()
-            other = (self._other_coordinates(values) if action in ('export', 'save')
+            values.pop('last_map_view', None) if mode == 'PL' else None
+            # A map beside its cut is saved with it.
+            beside = result.get('_map_of_cut') if action in ('export', 'save') and self._point is not None and self._saved_figure is None else None
+            map_values = values if beside is None else self._map_export_values(beside)
+            map_values.pop('last_map_view', None) if mode == 'PL' else None
+            other = (self._other_coordinates(map_values) if action in ('export', 'save')
                      and state['values']['save_both_maps'] and self._can_save_both(cached) else None)
             # Without a record nobody has chosen the ratio yet, unless its map is on the screen.
             unknown_ratio = other is not None and self._ratio_is_unknown(cached)
@@ -1358,15 +1338,17 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             # The page names the fixed axis itself now, so these no longer tell two results apart.
             unused = ('_display_states', 'cut_axis', 'cut_coordinates', *(('cut_type', 'last_map_view') if values['view'] != 'slice' else ('transformed',)))
             def work(cancel):
-                from core.megasweep.workflow import export_result, export_batch, export_video
-                if other is not None or action in ('export', 'save') and 'second' in result:
-                    saved = _export_maps(cached, (result, values), None if unknown_ratio else other, second_colors, backgrounds, directory, cancel.is_set)
+                from core.megasweep.workflow import export_result, export_batch
+                if other is not None or beside is not None or action in ('export', 'save') and 'second' in result:
+                    cut = [] if beside is None else export_result(result, directory, parameters=values, unused=unused)
+                    saved = _export_maps(cached, (beside or result, map_values), None if unknown_ratio else other, second_colors, backgrounds, directory, cancel.is_set)
                     if unknown_ratio and not saved.error:
                         saved.notice = 'Saved the BG–TG map. Enter the lever-arm ratio to save the D–E map too.'
+                    saved[:0] = cut
                     return saved
                 if action in ('export', 'save'): return export_result(result, directory, parameters=values, unused=unused)
                 data = _scan_snapshot(cached, path, mode, values)
-                if action == 'export-batch' and mode == 'Transport':
+                if not slices:
                     return export_batch(data, values, backgrounds, directory, cancelled=cancel.is_set)
                 last_update = 0.
                 def progress(current, total, message):
@@ -1375,24 +1357,20 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                     if current != total and now - last_update < .15:
                         return
                     last_update = now
-                    self._movieProgress.emit(cancel, current / total if total else -1., message)
-                if action == 'export-batch':
-                    from core.megasweep.slice_export import SeriesCancelled, export_slices
-                    try:
-                        paths, notices = export_slices(data, values, backgrounds, directory, same_scale=same_scale,
-                                                       cancelled=cancel.is_set, progress=progress)
-                    except SeriesCancelled as exc: paths, notices = [], [str(exc)]
-                    saved = _Saved(paths)
-                    saved.notice = ' '.join(notices)
-                    return saved
-                return export_video(data, values, backgrounds, directory,
-                                    cancelled=cancel.is_set, progress=progress)
+                    self._exportProgress.emit(cancel, current / total if total else -1., message)
+                from core.megasweep.slice_export import SeriesCancelled, export_slices
+                try:
+                    paths, notices = export_slices(data, values, backgrounds, directory, same_scale=same_scale,
+                                                   cancelled=cancel.is_set, progress=progress)
+                except SeriesCancelled as exc: paths, notices = [], [str(exc)]
+                saved = _Saved(paths)
+                saved.notice = ' '.join(notices)
+                return saved
             same_scale = self._same_scale
-            if action == 'export-batch' and mode != 'Transport':
+            if slices:
                 shown = self._slice_display()
                 values.update({key: shown[key] for key in _DISPLAY_KEYS})
-            self._movie_export = action == 'export-video'
-            self._movie_progress = -1.
+            self._export_fraction = -1.
             self._start('export', work); self._message('Exporting Megasweep…')
 
     @Slot('QVariantMap')
@@ -1436,7 +1414,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
                      low=float(min(limits)), high=float(max(limits)), **self._limit_decimals(axis, limits))
                 for key, axis, label, limits in bounds]
         for row in rows[2:]:
-            row.update(cmap=values[row['key'].replace('color_auto', 'cmap')], colormaps=list(_MAP_COLORMAPS))
+            row.update(cmap=values[row['key'].replace('color_auto', 'cmap')], colormaps=list(_MAP_COLORMAPS[self._mode]))
+        if len(rows) > 2 and self._mode == 'PL' and self._can_log(self._result): rows[2]['log'] = values['color_log']
         self._drawn_limits = rows
         return rows
 
@@ -1503,9 +1482,6 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             future.cancel()
         self._executor.shutdown(wait=False)
         if self._canvas: self._canvas.close()
-        if self._movie_preview:
-            try: Path(QUrl(self._movie_preview).toLocalFile()).unlink(missing_ok=True)
-            except OSError: pass
 
     def _reference_scale_info(self):
         if self._reflection_visible and self._reflection_preview:
@@ -1513,6 +1489,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         if self._current():
             return self._result.get('diagnostics', {}).get('background_scale_info', {})
         return {}
+
+    def _can_log(self, result):
+        from core.megasweep.workflow import log_colors
+        return log_colors(result, dict(self._state['values'], color_log=True, view=result['parameters']['view'] if 'parameters' in result else ''))
 
     @staticmethod
     def _fixed_axes(data, values):
@@ -1534,6 +1514,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         from core.megasweep.peak_maps import follows_position
         values = self._state['values']; enabled = not (self._busy and self._operation == 'export')
         view = values['view']; mode = self._mode
+        # What a PL page with a cut shows beside it. Its settings stand on that page, too.
+        shown_map = values['last_map_view'] if mode == 'PL' and view == 'slice' else view
         choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),*(() if self._saved_figure else (('pl_both','Intensity + peak energy'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),*(() if self._saved_figure else (('rc_both','RC peak-to-peak + position'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
             'convention':[('TG+rBG', 'D = TG + r × BG\nE = TG − r × BG'),
                           ('rTG+BG', 'D = r × TG + BG\nE = r × TG − BG')],
@@ -1543,6 +1525,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             'rc_feature':[('track','Tracked peak'),('auto','Automatic'),('peak','Peak'),('dip','Dip')]}
         cache = next((data for key,data in self._dataset_cache.items() if key[0] == self._state['source'] and key[1] == mode), None)
         current_data = self._dataset_cache.get((self._state['source'], mode, values['x_column'], values['y_column']))
+        if mode == 'PL' and current_data:
+            absent = [name for name, needed in (('ibias', ('ibias_data',)), ('resistance', ('ibias_data', 'vbias_data'))) if any(current_data.get(key) is None for key in needed)]
+            choices['view'] = [choice for choice in choices['view'] if choice[0] not in absent or choice[0] in (view, shown_map)]
         axes = {}
         for axis in ('x', 'y'):
             name = values[axis + '_column'] or (current_data or {}).get(axis + '_name', '')
@@ -1609,10 +1594,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
         if mode != 'Transport':
             if mode == 'Reflection' and view in RANGE_VIEWS:
                 processing.append('auto_energy_window')
-            if view in ('intensity', 'pl_both', *RANGE_VIEWS) or view == 'peak' and values['peak_method'] == 'range': processing += ['energy_min','energy_max']
+            if shown_map in ('intensity', 'pl_both', *RANGE_VIEWS) or shown_map == 'peak' and values['peak_method'] == 'range': processing += ['energy_min','energy_max']
             if view == 'rc_energy': processing += ['auto_energy_target', 'energy_target']
-            if view in ('intensity', 'pl_both'): processing += ['auto_baseline','baseline']
-            if view in ('peak', 'pl_both'): processing += ['sg_window','sg_poly']
+            if shown_map in ('intensity', 'pl_both'): processing += ['auto_baseline','baseline']
+            if shown_map in ('peak', 'pl_both'): processing += ['sg_window','sg_poly']
         groups = [dict(key='data', title='Scan axes and signal' if mode == 'Transport' else 'Scan axes',
                        fields=[field(k) for k in data])]
         if mode != 'Transport':
@@ -1645,7 +1630,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, MegasweepMovieMix
             groups.insert(0, group)
         if processing:
             title = {**dict.fromkeys(RANGE_VIEWS, 'Energy window'), 'rc_energy': 'Target energy'}.get(view, 'Processing')
-            groups.append(dict(key='processing', title=title, fields=[field(k) for k in processing]))
+            group = dict(key='processing', title=title, fields=[field(k) for k in processing])
+            if mode == 'PL' and 'energy_min' in processing:
+                folded = processing[2:]
+                defaults = new_state(mode)['values']
+                group.update(title='Energy range', foldTitle='Baseline and smoothing', foldChanged=' · '.join(
+                    field(k)['label'] for k in folded if values[k] != defaults[k]), fields=[dict(field(k), fold=k in folded) for k in processing])
+            groups.insert(1 if mode == 'PL' and view == 'slice' else len(groups), group)
         if view in ('rc_p2p', 'rc_both'):
             groups.append(dict(key='peak_to_peak', title='Peak-to-peak', fields=[field('p2p_mode')]))
         if view in ('rc_peak', 'rc_both'):

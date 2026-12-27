@@ -134,6 +134,18 @@ ColumnLayout {
                     onActivated: index => panel.bridge.setParameter(row.info.key.replace("color_auto", "cmap"), model[index])
                 }
                 Basic.CheckBox {
+                    objectName: "megasweep_log_" + (row.info.key || "")
+                    visible: row.isColor && row.info.log !== undefined
+                    text: "Log"
+                    checked: row.info.log === true
+                    spacing: 3
+                    leftPadding: 0
+                    rightPadding: 0
+                    implicitHeight: 22
+                    Accessible.name: "Logarithmic colors"
+                    onClicked: panel.bridge.setParameter("color_log", checked)
+                }
+                Basic.CheckBox {
                     id: automatic
                     objectName: "megasweep_limit_auto_" + row.info.key
                     text: "Auto"

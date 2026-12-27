@@ -177,6 +177,32 @@ def display_extrema(finite):
     return low, high
 
 
+def log_color_limits(low, high):
+    """Limits for logarithmic colors. Without a positive lower one they show three decades."""
+    return (low, high) if low > 0 else (high / 1000, high)
+
+
+LOG_NOT_POSITIVE = "#b4b8bf"   # Counts at or below zero have no logarithm.
+
+
+class PositiveLogNorm(mpl.colors.LogNorm):
+    """Counts at or below zero are left to the ``bad`` color. Low positive ones take the lowest color."""
+
+    def __call__(self, value, clip=None):
+        return super().__call__(np.ma.masked_less_equal(np.ma.masked_invalid(value), 0), clip)
+
+
+def color_map(name, log=False):
+    return mpl.colormaps[name].with_extremes(bad=LOG_NOT_POSITIVE) if log else mpl.colormaps[name]
+
+
+def color_norm(low, high, log=False):
+    """Linear or logarithmic colors."""
+    if log and high > 0:
+        return PositiveLogNorm(*log_color_limits(low, high), clip=True)
+    return mpl.colors.Normalize(low, high)
+
+
 def resolve_color_limits(values, vmin=None, vmax=None, *, spectral_slice=False):
     """Return the color limits used by both the live view and exported plots."""
     if vmin is None or vmax is None:
@@ -469,6 +495,19 @@ def load_spectral_csv(csv_path):
     }
 
 
+_ONE_SETTING = {'backend': 'detectors', 'detector': 'detectors', **dict.fromkeys(('exposure', 'exposurems', 'exposures', 'expms', 'exposuretime', 'exposuretimems',
+                'integrationtime', 'integrationtimems'), 'exposure times'), **dict.fromkeys(('frames', 'accumulations'), 'numbers of frames')}
+
+
+def _mixed_conditions(df, columns):
+    """What differs between the rows of one table although their counts are compared, or ""."""
+    for column in columns:
+        what = _ONE_SETTING.get(re.sub('[^a-z]', '', str(column).casefold()))
+        if what and df[column].dropna().nunique() > 1:
+            return what
+    return ''
+
+
 def load_megasweep_csv(csv_path, x_col=None, y_col=None, *, retain_tables=True):
     """
     Load a megasweep CSV file.
@@ -591,6 +630,7 @@ def load_megasweep_csv(csv_path, x_col=None, y_col=None, *, retain_tables=True):
         'ibias_data': ibias_data,
         'vbias_name': vbias_name,
         'vbias_data': vbias_data,
+        'mixed_conditions': _mixed_conditions(df, metadata_cols),
         'source_name': source_name,
         'source_path': os.path.abspath(csv_path),
     }
@@ -1626,7 +1666,7 @@ def plot_map(X2D, Y2D, Z2D,
              x_label='x', y_label='y', z_label='quantity',
              title='', cmap='jet', n_levels=200,
              vmin=None, vmax=None,
-             figsize=(6, 4.8)):
+             figsize=(6, 4.8), log=False):
     """
     Plot a 2-D map without interpolating between measured samples.
 
@@ -1639,9 +1679,9 @@ def plot_map(X2D, Y2D, Z2D,
     x_arr = np.asarray(X2D, dtype=float)
     y_arr = np.asarray(Y2D, dtype=float)
     z_arr = np.asarray(Z2D, dtype=float)
-    v0, v1 = resolve_color_limits(z_arr, vmin=vmin, vmax=vmax)
+    norm = color_norm(*resolve_color_limits(z_arr, vmin=vmin, vmax=vmax), log)
     map_cmap = mpl.colormaps.get_cmap(cmap).copy()
-    map_cmap.set_bad("#e5e7eb")
+    map_cmap.set_bad(LOG_NOT_POSITIVE if log else "#e5e7eb")
 
     if x_arr.ndim == 1 and y_arr.ndim == 1 and z_arr.ndim == 1:
         finite = np.isfinite(x_arr) & np.isfinite(y_arr) & np.isfinite(z_arr)
@@ -1654,8 +1694,7 @@ def plot_map(X2D, Y2D, Z2D,
             yf,
             c=zf,
             cmap=map_cmap,
-            vmin=v0,
-            vmax=v1,
+            norm=norm,
             marker='s',
             s=point_size,
             linewidths=0,
@@ -1670,8 +1709,7 @@ def plot_map(X2D, Y2D, Z2D,
             np.ma.masked_invalid(z_arr),
             cmap=map_cmap,
             shading='nearest',
-            vmin=v0,
-            vmax=v1,
+            norm=norm,
             linewidth=0,
             edgecolors='none',
             antialiased=False,
@@ -1684,8 +1722,7 @@ def plot_map(X2D, Y2D, Z2D,
             np.ma.masked_invalid(z_arr),
             cmap=map_cmap,
             shading='nearest',
-            vmin=v0,
-            vmax=v1,
+            norm=norm,
             linewidth=0,
             edgecolors='none',
             antialiased=False,
@@ -1751,7 +1788,7 @@ def plot_line_cut_spectrogram(line_cut: dict,
                                z_label: str = 'Intensity',
                                figsize: tuple = (7, 4.8),
                                vmin=None, vmax=None,
-                               ylim=None, *, tight_layout=True) -> tuple:
+                               ylim=None, *, tight_layout=True, log=False) -> tuple:
     """
     Plot a line-cut spectrogram (energy vs. axis value, colour = intensity).
 
@@ -1775,12 +1812,11 @@ def plot_line_cut_spectrogram(line_cut: dict,
     fig = Figure(figsize=figsize)
     ax = fig.add_subplot(111)
 
-    v0, v1 = resolve_color_limits(spectra, vmin=vmin, vmax=vmax, spectral_slice=True)
+    norm = color_norm(*resolve_color_limits(spectra, vmin=vmin, vmax=vmax, spectral_slice=True), log)
 
     E_grid, Y_grid = np.meshgrid(energy, axis_values)
     artist = ax.pcolormesh(E_grid, Y_grid, spectra,
-                           cmap=cmap, shading='auto',
-                           vmin=v0, vmax=v1)
+                           cmap=color_map(cmap, log), shading='auto', norm=norm)
     fig.colorbar(artist, ax=ax, label=z_label)
     ax.set_xlabel('Energy (eV)')
     ax.set_ylabel(display_axis_name(line_cut.get('axis_label', 'Axis')))

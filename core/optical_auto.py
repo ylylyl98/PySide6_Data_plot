@@ -56,6 +56,8 @@ class Item:
     excitation_nm: float | None = None
     kind: str = kinds.PL
     written: float = 0.   # results made later than this hold the complete file
+    scan: bool = False    # a two-dimensional scan, see core.megasweep.auto_export
+    points: int | None = None   # that its record counted
 
     @property
     def name(self):
@@ -242,13 +244,19 @@ def _keep(lease, item, export):
     if not lease.hold(item.root, create=True):
         raise Busy
     try:
-        if _saved(read(item.root).get(item.name), item) or _newer_result(item.root, [item]):
+        if _saved(read(item.root).get(item.name), item) or not item.scan and _newer_result(item.root, [item]):
             return None  # Another window or a person was faster.
         paths = export()
         _remember(item, paths.values())
         return paths
     finally:
         lease.release()
+
+
+def save_scan(lease, item, export):
+    """Save the slices and the map of one two-dimensional scan. ``export`` returns the paths of what was missing."""
+    from core.megasweep.auto_export import missing
+    return _keep(lease, item, lambda: {str(p): p for p in export()} if missing(item) else {})
 
 
 def save_shg(lease, item, export):

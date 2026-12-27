@@ -11,8 +11,8 @@ import re
 FIELDS = ("map_quantity", "map_coordinates", "energy_ev", "energy_range_ev", "lever_arm_ratio", "lever_arm_convention",
           "map_background")
 # What later versions state in addition. Figures imported before keep what they have.
-NEW_FIELDS = ("acquisition_id", "map_method", "map_feature", "map_baseline", "peak_energy_ev", "slice_fixed_axis", "slice_fixed_value", "slice_fixed_unit", "slice_varying_axis", "slice_varying_unit",
-              "slice_quantity", "cmap", "vmin", "vmax", "slice_count", "slice_color_scale", "slice_batch_id", "slice_batch_utc",
+NEW_FIELDS = ("acquisition_id", "map_method", "map_feature", "map_baseline", "background_method", "background_version", "background_spectra", "background_floor", "background_confidence", "full_spectrum", "peak_energy_ev", "slice_fixed_axis", "slice_fixed_value", "slice_fixed_unit", "slice_varying_axis", "slice_varying_unit",
+              "slice_quantity", "cmap", "log_scale", "vmin", "vmax", "slice_count", "slice_color_scale", "slice_batch_id", "slice_batch_utc",
               "slice_movie", "slice_movie_sha256")
 SERIES = "dptk-megasweep-slices"
 _AT_ENERGY = {"rc_energy"}
@@ -94,6 +94,8 @@ def _colors(values, limits=None):
     found = {}
     if values.get("cmap") and values["cmap"] != "RdBu_r":
         found["cmap"] = values["cmap"]
+    if values.get("color_log"):
+        found["log_scale"] = True
     if values.get("color_auto") is False:
         found.update(cmap=values.get("cmap"), vmin=_number(values.get("vmin")), vmax=_number(values.get("vmax")))
     elif limits:
@@ -124,6 +126,9 @@ def _slices(png, payload, values):
         found.update(_ratio(values))
     if reflection:
         found["map_background"] = _ROLES.get(payload.get("background_role"))
+    else:
+        from core.megasweep.baseline import stated
+        found.update(stated(payload))
     return found
 
 
@@ -166,6 +171,11 @@ def fields(png, payload, root=None):
     elif view in _IN_RANGE or view == "peak" and values.get("peak_method") == "range":
         bounds = [_number(values.get(key)) for key in ("energy_min", "energy_max")]
         found["energy_range_ev"] = None if None in bounds else sorted(bounds)
+    if view == "intensity" and isinstance(diagnostics := payload.get("diagnostics"), dict):
+        found["full_spectrum"] = diagnostics.get("full_spectrum") is True
+    if payload.get("mode") == "PL" and view in ("intensity", "peak"):
+        from core.megasweep.baseline import stated
+        found.update(stated(payload))
     if view == "rc_p2p":
         found["map_method"] = "tracked_peak" if values.get("p2p_mode") == "peak" else "fixed_range"
     elif view == "rc_peak":

@@ -37,7 +37,10 @@ def write_scan(root, light=""):
     with path.open("w", newline="") as stream:
         rows = csv.writer(stream)
         rows.writerow(["Vbg_axis_a_set", "Vtg_axis_b_set", *(f"{w:.5f}" for w in 1239.841984 / ENERGY)])
-        rows.writerows([bg, tg, *np.round(row, 2)] for bg, tg, row in zip(BG, TG, counts()))
+        measured = counts()
+        dark = TG < -5  # Points without PL, as a real scan has. The background is taken from them.
+        measured[dark] = np.random.default_rng(4).normal(600, 9, (dark.sum(), ENERGY.size))
+        rows.writerows([bg, tg, *np.round(row, 2)] for bg, tg, row in zip(BG, TG, measured))
     return path
 
 
@@ -182,7 +185,7 @@ def main(temp):
     bridge.setSourcePath(str(root))
     page.selectFiles([str(table)])
     settle()
-    assert values("view", "peak_method") == ["intensity", "spectrum"]
+    assert values("view", "last_map_view", "peak_method") == ["slice", "intensity", "spectrum"]
     before = values("energy_min", "energy_max")
 
     # The marks tell the energies. A click on one changes nothing.
@@ -209,7 +212,7 @@ def main(temp):
     page.setParameter("energy_max", 1.64)
     page.setParameter("energy_min", 1.60)
     settle()
-    assert values("view", "peak_method") == ["pl_both", "range"] and page.snapshot["reflectionPreviewVisible"]
+    assert values("view", "last_map_view", "peak_method") == ["slice", "pl_both", "range"] and page.snapshot["reflectionPreviewVisible"]
     page.invoke("return-to-map")
     settle()
     place = page._result["second"]["data"]["z_flat"]
@@ -233,7 +236,7 @@ def main(temp):
     # The next scan of the same sample and detector starts with this range, which can be changed as before.
     page.selectFiles([str(other)])
     settle()
-    assert values("energy_min", "energy_max", "view", "peak_method") == [1.60, 1.64, "pl_both", "range"]
+    assert values("energy_min", "energy_max", "view", "last_map_view", "peak_method") == [1.60, 1.64, "slice", "pl_both", "range"]
     page.setParameter("energy_max", 1.65)
     settle()
     page.selectFiles([str(table)])

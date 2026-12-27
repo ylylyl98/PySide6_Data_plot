@@ -71,7 +71,11 @@ BG–TG 扫描的地图上方有 **BG–TG** 和 **Doping–E-field** 两个按�
 
 **Gate coordinates** 根据当前列名识别顶栅和背栅。两列都无法识别时，可用 **Top gate (TG)** 指定顶栅，仅限以前启用过栅压变换的扫描。在 **Doping (D) and E-field (E)** 中选择一组定义：D = TG + r × BG、E = TG − r × BG，或 D = r × TG + BG、E = r × TG − BG。两式共用一个杠杆臂比值 r。地图和光谱切片使用同一组定义。
 
-**PL：**点 **Spectra** 查看当前点的光谱和整张扫描的最高值，峰用竖线标出当前光谱上的能量，存疑的峰和只在其他点出现的峰用浅色虚线，竖线不改变能量范围。在 **Energy** 两个框里输入范围后，积分强度和峰能并排显示并一起保存，文件名和标题都写明范围，例如 `pl_intensity_1.62-1.66eV` 和 `peak_energy_1.62-1.66eV`。峰能只取范围内真正的局部最高点：最高点落在范围边缘，或高出两侧不到噪声的 5 倍时留空。宇宙射线先被去掉，平滑窗口比峰宽时自动缩短。同一样品和探测器的下一张扫描沿用上次输入的范围。没有激光波长、却有匹配的反射背景时，会提示这可能是反射扫描，不会自动更改。
+**PL：**打开扫描即同时显示二维图、切片和单点光谱。在二维图上点一下，切片和光谱随之更新；点切片可换到同一条切片上的另一点。切片位置和测点也可以直接输入或上下加减，自动取最近的实测值，与 Reflection 相同。图上方的 **Map quantity** 切换二维图。配色与 PL 页相同，Color 区的 **Log** 为计数使用对数色阶，零和负值显示为灰色。点 **Spectra** 单独查看当前点的光谱和整张扫描的最高值，峰用竖线标出当前光谱上的能量，存疑的峰和只在其他点出现的峰用浅色虚线，竖线不改变能量范围。在 **Energy** 两个框里输入范围后，积分强度和峰能并排显示并一起保存，文件名和标题都写明范围，例如 `pl_intensity_1.62-1.66eV` 和 `peak_energy_1.62-1.66eV`。峰能只取范围内真正的局部最高点：最高点落在范围边缘，或高出两侧不到噪声的 5 倍时留空。宇宙射线先被去掉，平滑窗口比峰宽时自动缩短。同一样品和探测器的下一张扫描沿用上次输入的范围。没有激光波长、却有匹配的反射背景时，会提示这可能是反射扫描，不会自动更改。
+
+**PL 本底：**整张 PL 扫描的每条谱都减去同一条暗光谱。取最暗的 5%（至少 20 条），逐通道求中位数，再去掉其中高于最低水平的平滑部分。这样扣掉探测器的固定起伏，保留宽的发光。如果连最暗的谱里都有同一个窄峰，它无法与固定起伏区分，也会被扣掉。页面、全部导出和报告使用同一套数，负值保留。CSV 同时保存原始计数：切片原有的列不变，扣后的计数在后面的 `background_subtracted_…` 列；二维图另有 `raw_counts` 和 `background_counts` 两列。暗光谱存为结果旁边的 `pl_background_….csv`。有效通道少于 32 个，或一张表混有多个探测器或积分时间时不扣，页面写明原因；完整的谱不足 20 条时标为低置信度。手动填写 **Baseline** 时改用所填的数。以前保存的会话和图打开后数值不变，点 **Update** 后才使用新办法。
+
+**PL Auto Save** 也处理 PL 二维扫描：测完后自动保存全部切片，与 **Export all slices** 的结果相同，另加一张全谱总强度的 BG–TG 图 `pl_intensity_full_spectrum`。单个峰的图等您填写能量范围。反射扫描不自动保存。
 
 **Peak-to-peak** 有两种取法。**Fixed range**（默认）取能窗内最高点减最低点。**Tracked peak** 只取跟踪到的那个峰：强峰直接用峰处的 RC 减谷处的 RC；弱峰先平滑，再在峰谷两侧各 8 meV 处连直线扣掉本底，标题注明 `linear baseline`。峰位在 **Rc Feature** 选 **Tracked peak** 时用同一次跟踪的结果。跟踪某个峰后，**Rc Feature** 的 **Peak** 和 **Dip** 直接切换显示它的峰或谷，不重新找峰，标题写明是哪一个，Peak-to-Peak 不受影响。跟踪峰位的 CSV 在每个找到峰的点都有 `peak_energy_ev` 和 `dip_energy_ev` 两列（能窗外的点也有），`shown` 列写明图上用的是哪一个。没有跟踪到峰，或峰不在能窗内的点留空，显示为浅灰。整个能窗都没有这个峰时，图上会写明，不用别的峰代替。跟踪需要比值 r，未知时只比较相邻的点，跳开的峰会分成几条线。
 
@@ -120,15 +124,7 @@ JSON 记录处理参数、当前背景角色及实际使用的测量／背景来
 
 在已连接的 DeckCraft 演示文稿中双击 Megasweep 图片，可以按导出时的背景和分析设置重新打开原始扫描。编辑后点击右上角的保存按钮，即可保存新版并替换幻灯片中选中的图片。在 DeckCraft 按 **Ctrl+S** 保存演示文稿。请将 PNG、CSV 和 JSON 保存在实验的同一 Megasweep 导出目录中，并保留原始测量文件。
 
-光学切片的 **Export video…** 提供坐标区间、步距、播放方向、帧率、尺寸、
-色阶和坐标范围设置。支持生成预览、播放／暂停和时间轴定位。
-视频的切片与 **Export all slices** 相同，不含栅压图四角点数很少的切片；填了 **First** 或 **Last coordinate**
-时，取该区间内全部实测值。
-窗口打开时沿用当前切片的色标、上下限、能量范围和扫描范围；自动色阶则在所选能量范围内
-为全部帧取同一套上下限。修改后预览自动更新，并保留到换扫描为止。
-FFmpeg 由 `imageio-ffmpeg` 提供，已纳入应用打包配置。视频窗口会显示切片检查、
-后台编码、MP4 解码验证和保存进度。点击 **Cancel export** 可停止导出并清除未完成的
-视频和设置文件。取消批量任务时会保留已经完成的文件。
+全部切片的视频随 **Export all slices** 一起保存。FFmpeg 由 `imageio-ffmpeg` 提供，已纳入应用打包配置。取消时会保留已经完成的文件。
 
 ## 会话和开发
 
@@ -151,14 +147,18 @@ FFmpeg 由 `imageio-ffmpeg` 提供，已纳入应用打包配置。视频窗口�
 生成截图和报告，不操作实验源文件。
 
 `check_megasweep_scan.py` 用真实扫描离屏走一遍页面：标峰、点标线填范围、两种坐标的图、切片、
-**Export all slices** 和视频，或 PL 强度和峰能。
+**Export all slices**，或 PL 的本底、强度、峰能和自动保存。
 
 ```powershell
 .venv\Scripts\python.exe scripts\check_megasweep_scan.py "扫描.csv" --background "背景.csv" --role n --output D:\check
 .venv\Scripts\python.exe scripts\check_megasweep_scan.py "扫描.csv" --mode PL --range 1.62 1.66 --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "扫描.csv" --mode PL --range 1.62 1.66 --only-clicks --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "扫描.csv" --mode PL --only-auto --output D:\check
+.venv\Scripts\python.exe scripts\check_megasweep_scan.py "扫描.csv" --mode PL --only-background --window 1.62 1.66 --output D:\check
 ```
 
 每次运行在 `--output` 下新建一个文件夹，存放截图、导出文件和 `report.json`（每步的耗时和报错）。
 这个路径要短。源扫描和正式结果目录只读不写。扫描没有比值记录时用 `--ratio` 给出，`--peak`、`--point`
-指定要点的峰和要看的点，`--no-series` 跳过全部切片和视频。退出码 0 为全部通过，1 为有步骤失败，3 为这个文件
+指定要点的峰和要看的点，`--no-series` 跳过全部切片。`--only-clicks` 只测每次点击到画面更新的时间，`--only-auto` 在扫描的副本上运行
+PL Auto Save，`--only-background` 输出本底的 F 值，以及全谱和每个 `--window` 的最小、最大积分。退出码 0 为全部通过，1 为有步骤失败，3 为这个文件
 不能这样用，最后一行写明原因，例如反射扫描缺少背景，或列名是像素编号、没有波长。

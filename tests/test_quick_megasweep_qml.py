@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 class MegasweepQmlTest(unittest.TestCase):
-    def test_workspace_controls_and_movie(self):
+    def test_workspace_controls(self):
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", PYTHONIOENCODING="utf-8")
         run = subprocess.run([sys.executable, __file__, "--qml-child"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=45)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -38,8 +38,7 @@ def child():
             super().__init__()
             self.bg = BackgroundSourceCatalogBridge(settings=QSettings("DPTK tests", "Megasweep QML"), parent=self)
             self.data = dict(mode="PL", values=dict(view="slice"), parameterGroups=[], busy=False,
-                sourceFile="example.csv", sourcePath="", inspectionVisible=True, canExport=True, summary="Loaded", error="", status="Ready",
-                movieOptions=dict(fps=30), moviePreviewFrameCount=4, moviePreviewFrameIndex=0, movieDuration=4/30,
+                sourceFile="example.csv", sourcePath="", inspectionVisible=True, canExport=True, canExportSlices=True, summary="Loaded", error="", status="Ready",
                 backgroundRole="custom", backgroundGroups=dict(custom=["c.csv"], p=["p1.csv", "p2.csv"], n=[], bn=["bn.csv"]),
                 referenceParameterGroups=[dict(key="normalization", title="Reference scaling", fields=[
                     dict(key="auto_background_scale", label="Auto background scale", type="flag", value=True)])],
@@ -68,8 +67,6 @@ def child():
                 self.color_auto = value
                 self.plotLimitsChanged.emit()
             elif key == "background_role": self.data["backgroundRole"] = value
-            elif key == "movie.previewFrame": self.data["moviePreviewFrameIndex"] = value
-            elif key.startswith("movie."): self.data["movieOptions"][key[6:]] = value
             self.actions.append((key, value)); self.changed.emit()
         @Slot(result="QVariantList")
         def mapLimits(self):
@@ -295,7 +292,6 @@ MegasweepWorkspace { bridge: win.bridge; colors: win.colors; Layout.fillWidth: t
     assert "Custom (1)" in find("megasweep_background").property("text")
     click("megasweep_mode_transport")
     assert bridge.data["mode"] == "Transport"
-    assert not find("megasweep_export_video").isVisible()
     assert not find("megasweep_background_browser").isVisible()
     click("megasweep_mode_reflection")
     assert not find("megasweep_background_browser").isVisible()
@@ -306,45 +302,7 @@ MegasweepWorkspace { bridge: win.bridge; colors: win.colors; Layout.fillWidth: t
         click(name)
     for action in ("select-files", "update", "slice-previous", "slice-next", "export-batch"):
         assert (action, None) in bridge.actions, action
-    click("megasweep_export_video")
-    assert find("megasweep_movie_dialog").property("visible")
-    for width in (640, 800, 1000, 1440):
-        window.setWidth(width); window.setHeight(560); app.processEvents()
-        for name in ("megasweep_movie_first", "megasweep_movie_preview", "megasweep_movie_seek", "megasweep_movie_export"):
-            item = find(name); point = item.mapToScene(item.boundingRect().center())
-            assert 0 <= point.x() < width and 0 <= point.y() < 560, (width, name, point)
-    window.setWidth(1100); window.setHeight(760); app.processEvents()
-    for name in ("megasweep_movie_first", "megasweep_movie_last", "megasweep_movie_stride", "megasweep_movie_fps", "megasweep_movie_width", "megasweep_movie_height", "megasweep_movie_direction", "megasweep_movie_preview", "megasweep_movie_seek", "megasweep_movie_play", "megasweep_movie_export"):
-        assert find(name).isVisible(), name
-    first = find("megasweep_movie_first")
-    first.forceActiveFocus(); app.processEvents()
-    for key in (Qt.Key.Key_1, Qt.Key.Key_Period, Qt.Key.Key_2, Qt.Key.Key_5): QTest.keyClick(window, key)
-    QTest.keyClick(window, Qt.Key.Key_Tab); app.processEvents()
-    assert ("movie.first", 1.25) in bridge.actions
-    first.forceActiveFocus(); QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier); QTest.keyClick(window, Qt.Key.Key_Backspace); QTest.keyClick(window, Qt.Key.Key_Tab); app.processEvents()
-    assert ("movie.first", None) in bridge.actions
-    fps = find("megasweep_movie_fps"); fps.forceActiveFocus(); QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
-    for key in (Qt.Key.Key_2, Qt.Key.Key_Period, Qt.Key.Key_5): QTest.keyClick(window, key)
-    QTest.keyClick(window, Qt.Key.Key_Tab); app.processEvents()
-    assert ("movie.fps", 25) in bridge.actions, (fps.property("text"), bridge.actions)
-    bridge.data["busy"] = True; bridge.changed.emit(); app.processEvents()
-    assert not first.isEnabled()
-    bridge.data.update(movieExportBusy=True, movieExportProgress=.5)
-    bridge.changed.emit(); app.processEvents()
-    progress = find("megasweep_movie_progress")
-    assert progress.isVisible() and progress.property("value") == .5
-    click("megasweep_movie_cancel_export")
-    assert ("cancel", None) in bridge.actions
-    bridge.data["movieExportBusy"] = False
-    bridge.data["busy"] = False; bridge.changed.emit(); app.processEvents()
-    click("megasweep_movie_preview")
-    assert ("movie-preview", None) in bridge.actions
-    click("megasweep_movie_seek")
-    assert any(key == "movie.previewFrame" for key, value in bridge.actions)
-    bridge.actions.clear()
-    click("megasweep_movie_play")
-    QTest.qWait(100)
-    assert any(key == "movie.previewFrame" for key, value in bridge.actions)
+    assert window.findChild(QObject, "megasweep_export_video") is None and window.findChild(QObject, "megasweep_movie_dialog") is None
     assert not errors, errors
     window.close()
 

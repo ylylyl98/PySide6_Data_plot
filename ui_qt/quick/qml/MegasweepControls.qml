@@ -127,7 +127,7 @@ Basic.Control {
                 objectName: "megasweep_select_files"
                 colors: panel.colors
                 compact: true
-                text: panel.state.mode === "Reflection" ? "Open scan…" : "Open file…"
+                text: panel.state.mode === "Transport" ? "Open file…" : "Open scan…"
                 enabled: !panel.state.busy
                 onClicked: panel.bridge.invoke("select-files")
             }
@@ -175,7 +175,7 @@ Basic.Control {
             colors: panel.colors
             groups: (panel.state.parameterGroups || []).map(group => Object.assign({}, group,
                 {fields: (group.fields || []).filter(field => field.key !== "mode"
-                    && !(panel.state.mode === "Reflection" && field.key === "view"))}))
+                    && !(panel.state.mode !== "Transport" && field.key === "view"))}))
             message: panel.state.error || ""
         }
     }
