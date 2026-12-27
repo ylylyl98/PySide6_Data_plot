@@ -207,6 +207,7 @@ def _folder(item, places=RESULTS):
 
 def missing(item):
     """What of ``SLICES`` and ``MAP`` nobody has saved since this scan was measured."""
+    from .axis_names import report_axis
     from .slice_export import SETTINGS, series_settings
     from .workflow import FULL_SPECTRUM
     axes, wanted = set(), {SLICES, MAP}
@@ -221,7 +222,7 @@ def missing(item):
                 wanted.discard(MAP)
             elif entry.is_dir() and (settings := series_settings(entry)) and settings.get("mode") == "PL" \
                     and settings.get("status") == "complete" and (entry / SETTINGS).stat().st_mtime >= item.written:
-                axes.add((settings.get("fixed") or {}).get("name"))
+                axes.add(report_axis((settings.get("fixed") or {}).get("name")))
     if len(axes) >= 2:   # Always both axes of a map.
         wanted.discard(SLICES)
     return wanted

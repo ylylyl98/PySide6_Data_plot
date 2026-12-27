@@ -8,7 +8,7 @@ from time import perf_counter
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from core.megasweep import display_axis_name
 from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_role
-from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, change_view, display_places, new_state, restore_display,
+from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, change_view, display_places, forget_automatic_heights, has_whole_heights, new_state, restore_display,
                                          restore_export_resolution, store_display)
 from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin, pl_point, place_decimals, rc_point, scan_points, take_frame, use_known_range
 from ui_qt.quick.megasweep_plot import NO_VALUE, MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
@@ -31,8 +31,8 @@ def _resolve_reflection_energies(data, values):
     if not (values['auto_energy_window'] or values['auto_energy_target']):
         return
     import numpy as np
-    energy = data['energy']
-    measured = energy[np.isfinite(energy)]
+    from core.megasweep.workflow import measured_channels
+    measured = data['energy'][measured_channels(data)]
     if not measured.size:
         raise ValueError('No finite energies in the reflection scan.')
     lo, hi = float(measured.min()), float(measured.max())
@@ -135,6 +135,7 @@ def _forget_transformed_limits(values):
 def effective_values(chosen, background_groups):
     """What an analysis or an export gets from the choices of the page."""
     values = {key: deepcopy(value) for key, value in chosen.items() if key not in PAGE_KEYS}
+    for display in values['_display_states'].values(): display.pop('y_typed', None)
     if not values['pl_background']: del values['pl_background']  # Only PL has it, and only since it subtracts a dark spectrum.
     values['background_groups'] = deepcopy(background_groups)
     values.update(color_min=None if values['color_auto'] else values['vmin'], color_max=None if values['color_auto'] else values['vmax'], x_limits=None if values['x_auto'] else (values['xmin'], values['xmax']), y_limits=None if values['y_auto'] else (values['ymin'], values['ymax']))
@@ -236,6 +237,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._reference_check = None
         self._init_peaks()
         self._show_spectrum = settings.value('quick/megasweep/point_spectrum', True, type=bool)
+        self._former_point = {}
         self._ratio_wanted = False  # Doping and E-field were asked for before the ratio was known.
         self._same_scale = settings.value('quick/megasweep/same_color_scale', True, type=bool)
 
@@ -321,6 +323,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 if key in diagnostics and isinstance(diagnostics[key], (str, int, float)):
                     summary += ' · ' + label + ': ' + str(diagnostics[key])
         result = self._result if self._current() else None
+        # The point stays with the former cut, so that its fields keep their place on the page.
+        beside = self._point_beside() is not None
+        point = self._reference_point() if beside or self._reflection_visible or not former or self._point is None else self._former_point
+        if beside: self._former_point = point
         groups, reference_groups = self._groups()
         picker_folder = self._picker_folder()
         return dict(workflow='megasweep', title='Megasweep', mode=self._mode, values=deepcopy(state['values']),
@@ -333,7 +339,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             pickerSelected=[selected] if (selected := self._existing_path(state['source'] or state['recent_source'], directory=False)) else [],
             backgroundFolder=self._background_folder(),
             referenceFrame=(self._reflection_preview or {}).get('frame', 0),
-            referencePoint=self._reference_point(), pointBeside=self._point_beside() is not None, spectrumShown=self._show_spectrum, canExportSlices=self._can_export_slices(), peakMarks=self._show_marks, sliceExport=self._slice_export(), coordinateButtons=self._can_transform(),
+            referencePoint=point, pointBeside=beside or bool(former and self._point is not None and self._former_point), spectrumShown=self._show_spectrum, canExportSlices=self._can_export_slices(), peakMarks=self._show_marks, sliceExport=self._slice_export(), coordinateButtons=self._can_transform(), ratioMissing=self._ratio_is_missing(),
             backgroundFiles=list(state['backgrounds']), backgroundSelectionError=self._background_error, backgroundMismatch=self._background_mismatch(),
             backgroundRole=state['values']['background_role'],
             backgroundGroups=deepcopy(state['background_groups']),
@@ -370,6 +376,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if data is None or self._mode == 'Transport': return False
         from core.megasweep.workflow import is_gate_scan
         return is_gate_scan(data) or self._state['values']['transformed'] and data.get('top_gate_axis') is not None
+
+    def _ratio_is_missing(self):
+        return self._can_transform() and self._ratio_is_unknown(self._cached_dataset(self._state['source'], self._mode))
 
     def _slice_export(self):
         plan = self._result.get('_plan') if self._result and self._mode != 'Transport' else None
@@ -454,6 +463,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             from core.megasweep.workflow import name_fixed_axis
             name_fixed_axis(state['values'], self._mode)
             restore_export_resolution(state['values'])
+            if saved and 'y_typed' not in saved and self._mode != 'Transport': forget_automatic_heights(state['values'])
             for display in (state['values'], *state['values']['_display_states'].values()):
                 for key in ('cmap', 'second_cmap'):
                     # Earlier sessions of PL hold the colors of reflection, which nobody chose.
@@ -491,7 +501,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     def _export_values(self):
         values = self._effective_values()
         if self._canvas and self._canvas.figure.axes:
-            values = shown_limits(values, self._canvas.figure.axes[0])
+            axes = self._canvas.figure.axes[0]
+            values = shown_limits(values, axes)
+            if self._result['kind'] == 'slice' and axes.get_autoscaley_on() and (whole := self._whole_heights()):
+                values.update(ymin=whole[0], ymax=whole[1])  # Saved cuts have the same heights, whatever the page shows.
         return values
 
     def _can_save_both(self, data):
@@ -511,7 +524,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         defaults = new_state(self._mode)['values']
         saved = values['_display_states'].get(display_places(other)[0], {})
         for name in _DISPLAY_KEYS:
-            if name[0] in 'xy':  # Both maps show the same colors.
+            if name[0] in 'xy' and name in other:  # Both maps show the same colors.
                 other[name] = saved.get(name, defaults[name])
         for name in 'xy':
             other[name + '_limits'] = None if other[name + '_auto'] else (other[name + 'min'], other[name + 'max'])
@@ -528,15 +541,14 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     def _slice_display(self):
         """The colors and ranges of the slice, also while another picture is shown."""
         values = self._state['values']
-        shown = {**new_state(self._mode)['values'], **values['_display_states'].get(display_places(dict(values, view='slice'))[0], {})}
-        if values['view'] == 'slice':
-            shown = dict(values)
+        shown = dict(deepcopy(values), view='slice')
+        if values['view'] != 'slice': restore_display(shown, new_state(self._mode)['values'])
+        else:
             axes = self._map_axes()
             if axes is not None and self._current() and self._result['kind'] == 'slice' and not self._reflection_visible:
-                for name in 'xy':  # A zoomed view counts as well.
-                    if shown[name + '_auto'] and not getattr(axes, f'get_autoscale{name}_on')():
-                        low, high = sorted(map(float, getattr(axes, f'get_{name}lim')()))
-                        shown.update({name + '_auto': False, name + 'min': low, name + 'max': high})
+                if shown['x_auto'] and not axes.get_autoscalex_on():  # Zoomed energies count as well. The heights are always those of all cuts.
+                    low, high = sorted(map(float, axes.get_xlim()))
+                    shown.update(x_auto=False, xmin=low, xmax=high)
         return shown
 
     def open_saved_figure(self, record):
@@ -602,6 +614,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if values.get('last_map_view') == 'rc_both': values['last_map_view'] = 'rc_p2p'
         from core.megasweep.workflow import name_fixed_axis
         name_fixed_axis(values, mode)
+        if values['view'] == 'slice': values['y_typed'] = values['cut_type']
         if values['view'] == 'slice' and mode != 'Transport':
             values['transformed'] = values['cut_type'] in ('doping', 'efield')  # The map follows the saved cut.
         restore_export_resolution(values)
@@ -860,6 +873,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 if info.get('windows') and has_legacy_scale_windows(values['background_scale_windows']):
                     values['background_scale_windows'] = list(info['windows'])
             values[key] = value
+            if key in ('ymin', 'ymax') and values['view'] == 'slice': values['y_typed'] = values['cut_type']
             if key == 'view': self._state['opens_cut'] = False  # Somebody chose.
             if key == 'derivative' and self._mode == 'PL' and values['cmap'] == ('turbo' if old == 'spectrum' else 'RdBu_r'):
                 values['cmap'] = 'turbo' if value == 'spectrum' else 'RdBu_r'  # A derivative has two signs.
@@ -1017,7 +1031,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         known_range = self._pl_ranges() if mode == 'PL' and state.get('new_scan') else None
         self._status = 'Processing Megasweep…'
         def work(cancel):
-            from core.megasweep.workflow import analyze, match_cut_axis, uses_ratio
+            from core.megasweep.workflow import analyze, match_cut_axis, slice_range, uses_ratio
             cache_key = (path, mode, values.get('x_column'), values.get('y_column'))
             data = _scan_snapshot(self._dataset_cache.get(cache_key), path, mode, values)
             if cancel.is_set(): raise InterruptedError('Cancelled')
@@ -1065,6 +1079,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                     change_view(values, map_view, new_state(mode)['values'])
                     result = analyze(data, values, backgrounds, cancelled=cancel.is_set)
                 error = ''
+                if values['view'] == 'slice' and mode != 'Transport': result['_whole'] = slice_range(data, values)
                 if values['view'] == 'slice':
                     shown = dict(values, transformed=False) if unknown else values
                     beside = result['_map_of_cut'] = _map_of_cut(data, shown, backgrounds, map_view, cancel.is_set)
@@ -1136,6 +1151,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if analysis_error:
                 self._message(analysis_error, error=True); return
             self._result = result; self._result_sequence = sequence
+            self._use_whole_heights()
             if '_spectrum' in result:
                 self._settle_point()
                 if self._mode == 'Reflection': self._request_peaks(result['_spectrum'])
@@ -1154,6 +1170,14 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             else:
                 self._message(getattr(payload, 'notice', '') or 'Megasweep export complete.')
         self.operationCompleted.emit(kind, elapsed)
+
+    def _whole_heights(self):
+        return (self._result.get('_whole') or {}).get('y') if self._result else None
+
+    def _use_whole_heights(self):
+        """Fill in the range of all cuts of this scan along this axis, unless others were chosen for it."""
+        values, whole = self._state['values'], self._whole_heights()
+        if whole and has_whole_heights(values): values.update(ymin=whole[0], ymax=whole[1], y_typed='')
 
     def _accept_ratio(self, ratio):
         values = self._state['values']
@@ -1175,11 +1199,14 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if not preview or 'points' not in preview:
             return {}
         x, y = preview['x'], preview['y']
-        frames = preview['points'].get((x, y), [])
-        return dict(xName=display_axis_name(preview['dataset']['x_name']),
-                    yName=display_axis_name(preview['dataset']['y_name']),
-                    x=x, y=y, **{axis + 'Text': axis_text(value, place_decimals(preview['dataset'])[axis])
-                                 for axis, value in (('x', x), ('y', y))},
+        frames, data = preview['points'].get((x, y), []), preview['dataset']
+        from core.megasweep.workflow import cut_axes, map_places
+        shown, decimals, names = (x, y), place_decimals(data), [display_axis_name(data[axis + '_name']) for axis in 'xy']
+        if self._state['values']['transformed'] and self._can_transform():
+            shown = tuple(map(float, map_places(data, self._state['values'], x, y)))
+            decimals, names = dict(x=3, y=3), [axis['name'] for axis in cut_axes(data, self._state['values'])]
+        return dict(xName=names[0], yName=names[1], x=shown[0], y=shown[1], scanX=x, scanY=y,
+                    xText=axis_text(shown[0], decimals['x']), yText=axis_text(shown[1], decimals['y']),
                     repeats=len(frames), repeat=frames.index(preview['frame']) + 1 if frames else 0)
 
     @Slot(str, float)
@@ -1190,9 +1217,17 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             return
         if axis not in ('x', 'y') or not isfinite(value):
             return
-        index = 0 if axis == 'x' else 1
-        other = preview['y' if axis == 'x' else 'x']
-        point = min(preview['points'], key=lambda p: (abs(p[index] - value), abs(p[1 - index] - other)))
+        import numpy as np
+        points = list(preview['points'])
+        shown = self._reference_point()
+        places = np.array(points, float).T
+        if self._state['values']['transformed'] and self._can_transform():
+            from core.megasweep.workflow import map_places
+            places = np.array(map_places(preview['dataset'], self._state['values'], *places))
+        along, across = (places if axis == 'x' else places[::-1])
+        # Sums of two gates differ in their last digits.
+        nearest = np.lexsort((np.abs(across - shown['y' if axis == 'x' else 'x']), np.round(np.abs(along - value), 9)))[0]
+        point = points[nearest]
         if point != (preview['x'], preview['y']):
             if self._point_beside() is not None: self._go_to_point(*point)
             else: self.setReferenceFrame(preview['points'][point][0])
@@ -1371,7 +1406,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             same_scale = self._same_scale
             if slices:
                 shown = self._slice_display()
-                values.update({key: shown[key] for key in _DISPLAY_KEYS})
+                values.update({key: shown[key] for key in _DISPLAY_KEYS if key != 'y_typed'})
             self._export_fraction = -1.
             self._start('export', work); self._message('Exporting Megasweep…')
 
@@ -1451,6 +1486,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                     changes.update({low: left, high: right})
         except (ValueError, TypeError, KeyError):
             return 'Enter two finite numbers with Min below Max.'
+        if 'y_auto' in changes and self._result.get('kind') == 'slice':
+            typed = changes.get('ymin'), changes.get('ymax')
+            drawn = tuple(sorted(map(float, self._canvas.figure.axes[0].get_ylim())))
+            # Without Auto each cut has the heights of all, until others are typed.
+            left = whole if (whole := self._whole_heights()) and typed == drawn and (values['y_auto'] or has_whole_heights(values)) else None
+            if left: changes.update(ymin=left[0], ymax=left[1])
+            changes['y_typed'] = '' if changes['y_auto'] or left else values['cut_type']
         values.update(changes)
         self._keep_limits(tell=False)
         ax = self._canvas.figure.axes[0]
@@ -1610,7 +1652,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                        fields=[field(k) for k in data])]
         if mode != 'Transport':
             top_gate = current_data.get('top_gate_axis') if current_data else None
-            uses_gate_transform = values['transformed'] or self._ratio_wanted
+            uses_gate_transform = values['transformed']
             gate_fields = []
             both = self._can_save_both(current_data)
             if both:
@@ -1619,7 +1661,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if uses_gate_transform and top_gate is not None:
                 if top_gate == 'manual':
                     gate_fields.append(field('tg_is_y'))
-                gate_fields.extend([field('convention'), field('ratio')])
+                gate_fields.append(field('convention'))
+                if not self._ratio_is_missing(): gate_fields.append(field('ratio'))  # Its field stands under the coordinates.
             if gate_fields:
                 groups.append(dict(key='coordinates', title='Gate coordinates', fields=gate_fields))
         if view == 'slice':

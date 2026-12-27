@@ -120,10 +120,15 @@ def axis_quantity(column):
     return text, unit
 
 
+def report_axis(name):
+    """An axis as every file for other programs names it: the report, the tables and the settings of cuts."""
+    return {"Doping": "doping", "E-field": "efield"}.get(name, name)
+
+
 def file_token(name):
     """A quantity as it is written in folder and file names."""
-    known = {"Doping": "doping", "E-field": "Efield"}
-    return known.get(name) or re.sub(r"[^\w.-]+", "-", name).strip("-.")[:24] or "axis"
+    known = report_axis(name)
+    return known if known != name else re.sub(r"[^\w.-]+", "-", name).strip("-.")[:24] or "axis"
 
 
 def axis_decimals(values):

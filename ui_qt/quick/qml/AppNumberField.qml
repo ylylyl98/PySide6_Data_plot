@@ -32,6 +32,7 @@ Item {
         if (!dirty && !committing)
             input.text = idleText(numericValue)
     }
+    function takeFocus() { input.forceActiveFocus() }
     function resetDraft() { dirty = false; invalid = false; refreshText() }
     function parsedDraft() {
         let number = NumericFormat.parse(input.text)

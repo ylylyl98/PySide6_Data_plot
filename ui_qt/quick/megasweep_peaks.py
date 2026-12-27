@@ -25,12 +25,16 @@ def known_ranges(settings):
 def use_known_range(data, values, ranges):
     """Fill in the range that was typed last for this sample and detector, if this scan has these energies."""
     import numpy as np
+    from core.megasweep.workflow import measured_channels
     found = ranges.get(_range_key(data))
-    energy = data['energy'][np.isfinite(data['energy'])]
+    energy = data['energy'][measured_channels(data)]
     if not energy.size: return
     if found is None or found[0] >= energy.max() or found[1] <= energy.min():
         if values['energy_min'] >= energy.max() or values['energy_max'] <= energy.min():  # Nobody chose the default range.
             values.update(energy_min=float(energy.min()), energy_max=float(energy.max()))
+        # Not beyond the energies of this detector. Their first and last channel still count.
+        low, high = float(np.nextafter(energy.min(), 0)), float(np.nextafter(energy.max(), np.inf))
+        values.update(energy_min=max(values['energy_min'], low), energy_max=min(values['energy_max'], high))
         return
     values.update(energy_min=found[0], energy_max=found[1], peak_method='range')
     if values['last_map_view'] == 'intensity': values['last_map_view'] = 'pl_both'

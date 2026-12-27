@@ -1,6 +1,9 @@
 """Agg-only plot presentation for Megasweep Quick."""
+from contextlib import contextmanager
+
 from ui_qt.quick.megasweep_colors import ColorCorner
 from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, place_decimals, take_frame
+from ui_qt.quick.megasweep_state import has_whole_heights
 
 
 def auto_map_limits(result):
@@ -35,7 +38,20 @@ def draw_map(ax, result, *, log=False, **colors):
         colors['norm'] = color_norm(colors.pop('vmin'), colors.pop('vmax'), True)
     if z.ndim == 1:
         return ax.scatter(result['x'], result['y'], c=z, **colors)
-    return ax.pcolormesh(result['x'], result['y'], z, shading='auto', **colors)
+    mesh = ax.pcolormesh(result['x'], result['y'], z, shading='auto', **colors)
+    if whole := (result.get('_whole') or {}).get('x'):
+        ax.dataLim.intervalx = whole  # Automatic energies are those with values.
+        mesh.sticky_edges.x[:] = whole
+        ax.autoscale_view()
+    return mesh
+
+
+@contextmanager
+def kept_range(ax):
+    """What marks an energy says nothing about where the spectrum has values."""
+    before = ax.dataLim.get_points().copy()
+    try: yield
+    finally: ax.dataLim.set_points(before)
 
 
 def shown_limits(values, axis):
@@ -624,7 +640,7 @@ class MegasweepPlotMixin:
             if pair: self._draw_second(fig, ax, places[1])
             if '_spectrum' in result: self._add_point(fig, ax)
             if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
-            if not values['y_auto']: ax.set_ylim(values['ymin'], values['ymax'])
+            if not values['y_auto'] and not (has_whole_heights(values) and self._whole_heights() is None): ax.set_ylim(values['ymin'], values['ymax'])
             ax.xaxis.set_inverted(values['x_reverse'])
             ax.yaxis.set_inverted(values['y_reverse'])
             if self._point is not None:
@@ -754,7 +770,8 @@ class MegasweepPlotMixin:
         else: ax.axhline(data['baseline'], color='gray', linestyle='--', linewidth=.8, label='Baseline')
         if params['view'] in ('intensity', 'pl_both') or params['peak_method'] == 'range':
             from ui_qt.quick.megasweep_range_text import RangeNumbers
-            ax.add_artist(RangeNumbers(ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)))
+            with kept_range(ax): span = ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)
+            ax.add_artist(RangeNumbers(span))
         ax.set_ylabel(data['signal_label'])
         if alone: ax.legend()
         return line
@@ -771,7 +788,7 @@ class MegasweepPlotMixin:
         derived = preview['shown'] is not rc  # The values are those of RC, not of its derivative.
         if view == 'rc_energy':
             target = params['energy_target']
-            ax.axvline(target, linestyle='--', color='gray')
+            with kept_range(ax): ax.axvline(target, linestyle='--', color='gray')
             if derived: return
             if energy.min() <= target <= energy.max() and np.isfinite(energy).sum() >= 2:
                 value = compute_rc_at_energy_map(rc[None, :], energy, target)[0]
@@ -783,7 +800,7 @@ class MegasweepPlotMixin:
         if view not in RANGE_VIEWS:
             return
         lo, hi = sorted((params['energy_min'], params['energy_max']))
-        self._range_span = ax.axvspan(lo, hi, alpha=0.10)
+        with kept_range(ax): self._range_span = ax.axvspan(lo, hi, alpha=0.10)
         from ui_qt.quick.megasweep_range_text import RangeNumbers
         ax.add_artist(RangeNumbers(self._range_span))
         if derived: return

@@ -158,7 +158,10 @@ class SliceExportTests(unittest.TestCase):
         alone = video("alone")
         np.testing.assert_allclose(alone["values"], choices)
         self.assertEqual(alone["skipped"], [])
-        for key in ("xlim", "ylim", "clim"): self.assertEqual(alone["view"][key], record["view"][key], key)
+        self.assertEqual(alone["view"]["clim"], record["view"]["clim"])
+        for key in ("xlim", "ylim"):   # The series also shows the outer half of the first and last cells.
+            (low, high), (first, last) = record["view"][key], alone["view"][key]
+            self.assertTrue(low < first < last < high, key)
         self.assertEqual((frames(folder / record["movie"]), frames(next((self.root / "alone").glob("*.mp4")))), (len(choices),) * 2)
         session = MoviePreviewSession(data, p, background)
         self.addCleanup(session.close)
@@ -259,12 +262,13 @@ class SliceExportTests(unittest.TestCase):
                 export_slices(data, p, [str(background)], out)
                 self.assertEqual({path.name for path in out.iterdir()}, {f"fixed_{file_token(name)}_DRR_N" for name, _ in expected})
                 name, unit = expected[1]
+                written = {"Doping": "doping", "E-field": "efield"}   # As the report names them.
                 row = table(out / f"fixed_{file_token(name)}_DRR_N" / "index.csv")[0]
-                self.assertEqual((row["fixed_axis"], row["unit"]), (name, unit))
+                self.assertEqual((row["fixed_axis"], row["unit"]), (written.get(name, name), unit))
                 self.assertIn(f"{ {'Doping': 'D', 'E-field': 'E'}.get(name, name)} = ", row["title"])
                 self.assertTrue(row["csv"].endswith(unit + "_DRR.csv"), row["csv"])
                 with (out / f"fixed_{file_token(name)}_DRR_N" / row["csv"]).open(encoding="utf-8") as stream:
-                    self.assertEqual(next(csv.reader(stream))[0], f"{expected[0][0]} ({expected[0][1]})")
+                    self.assertEqual(next(csv.reader(stream))[0], f"{written.get(expected[0][0], expected[0][0])} ({expected[0][1]})")
 
     def test_a_picture_of_a_series_opens_again(self):
         from core.pptx_figure_index import FigureIndex

@@ -362,9 +362,8 @@ def more(temp):
     change(bridge, "view", "rc_energy")
     change(bridge, "energy_target", 1.65)
     assert save(bridge) == ["rc_at_1.65eV.png"] and "ratio" in bridge.snapshot["status"], bridge.snapshot["status"]
-    ratio, = (f for g in bridge.snapshot["parameterGroups"] for f in g["fields"] if f["key"] == "ratio")
-    assert ratio["unset"]
-    type_number(app, bridge, ratio, "1")
+    assert bridge.snapshot["ratioMissing"] and "ratio" not in [f["key"] for g in bridge.snapshot["parameterGroups"] for f in g["fields"]]
+    type_number(app, bridge, dict(key="ratio", type="number", value=1, unset=True), "1")   # As under the coordinates.
     wait(bridge)
     pair = ["rc_at_1.65eV.png", "rc_at_1.65eV_D-E.png"]
     assert save(bridge) == pair

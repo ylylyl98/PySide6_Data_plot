@@ -21,7 +21,7 @@ Basic.Control {
     Connections {
         target: panel.bridge
         ignoreUnknownSignals: true
-        function onRatioNeeded() { Qt.callLater(() => scanParameters.focusField("ratio")) }
+        function onRatioNeeded() { Qt.callLater(() => ratioField.takeFocus()) }
         function onOperationCompleted(kind, elapsed) {
             if (kind === "background-preview" && panel.state.reflectionPreviewVisible)
                 panel.backgroundOpen = false
@@ -164,6 +164,43 @@ Basic.Control {
             color: panel.colors.error
             wrapMode: Text.Wrap
             font.pixelSize: 11
+        }
+        ColumnLayout {
+            id: coordinateChoice
+            objectName: "megasweep_coordinates"
+            visible: panel.state.coordinateButtons === true
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            Layout.bottomMargin: 6
+            spacing: 4
+            Basic.Label { text: "Coordinates"; color: panel.colors.text; font.bold: true }
+            Basic.TabBar {
+                objectName: "megasweep_coordinate_tabs"
+                Layout.fillWidth: true
+                enabled: !panel.state.busy
+                currentIndex: panel.state.values?.transformed === true ? 1 : 0
+                background: Rectangle { color: panel.colors.border }
+                Accessible.name: "Coordinates of the map and the cut"
+                AppTabButton { objectName: "megasweep_coordinates_gates"; colors: panel.colors; text: "BG–TG"; onClicked: panel.bridge.setCoordinates(false) }
+                AppTabButton { objectName: "megasweep_coordinates_doping"; colors: panel.colors; text: "Doping–E-field"; onClicked: panel.bridge.setCoordinates(true) }
+            }
+            RowLayout {
+                objectName: "megasweep_missing_ratio"
+                visible: panel.state.ratioMissing === true
+                Layout.fillWidth: true
+                spacing: 6
+                Basic.Label { text: "r ="; color: panel.colors.text }
+                AppNumberField {
+                    id: ratioField
+                    objectName: "megasweep_ratio"
+                    colors: panel.colors
+                    bridge: panel.bridge
+                    descriptor: ({key: "ratio", label: "Lever-arm ratio (r)", value: 1, unset: true, decimals: 6, enabled: !panel.state.busy})
+                    Layout.preferredWidth: 90
+                }
+                Basic.Label { Layout.fillWidth: true; text: "Not recorded. Doping and E-field need it."; color: panel.colors.muted; wrapMode: Text.Wrap; font.pixelSize: 11 }
+            }
         }
         AppParameterPane {
             id: scanParameters

@@ -114,7 +114,7 @@ with TemporaryDirectory() as directory:
         assert definitions['value'] == 'rTG+BG' and len(definitions['options']) == 2
         assert [item['label'].splitlines() for item in definitions['options']] == [
             ['D = TG + r × BG', 'E = TG − r × BG'], ['D = r × TG + BG', 'E = r × TG − BG']]
-        assert set(gate_fields()) == {'tg_is_y', 'convention', 'ratio'}
+        assert set(gate_fields()) == {'tg_is_y', 'convention'} and bridge.snapshot['ratioMissing']
         bridge.setParameter('transformed', False)
         bridge.setParameter('convention', 'TG+rBG')
         assert groups['processing']['title'] == 'Energy window'

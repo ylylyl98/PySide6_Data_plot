@@ -72,7 +72,8 @@ def _axis(text):
     """Name and unit of a heading such as "BG (V)", with the names of the report."""
     match = re.fullmatch(r"(.*?)\s*\(([^()]*)\)\s*", text or "")
     name, unit = (match[1], match[2]) if match else ((text or "").strip(), "")
-    return {"Doping": "doping", "E-field": "efield"}.get(name, name), unit
+    from core.megasweep.axis_names import report_axis
+    return report_axis(name), unit
 
 
 def _cut(table):

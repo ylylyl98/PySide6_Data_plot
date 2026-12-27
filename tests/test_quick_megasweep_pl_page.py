@@ -116,7 +116,7 @@ def main(temp):
         row, = (page._result["data"]["frames"] == data["frame"]).nonzero()[0]
         assert np.array_equal(data["raw"], page._result["data"]["spectra"][row]), "Cut and spectrum show the same counts"
         assert " ".join(page._point["ax"].get_ylabel().split()) == page._result["signal_label"] == "PL counts, background subtracted"
-        assert page.snapshot["referencePoint"]["x"] == data["x"] and page.snapshot["referencePoint"]["y"] == data["y"]
+        assert page.snapshot["referencePoint"]["scanX"] == data["x"] and page.snapshot["referencePoint"]["scanY"] == data["y"]
         assert np.allclose(page._cut_map._dots[0].get_xydata(), [data["x"], data["y"]]) or page.snapshot["values"]["transformed"]
         return page.snapshot["values"]["cut_value"], data["x"], data["y"]
 
@@ -179,6 +179,15 @@ def main(temp):
     page.setParameter("ratio", 1.); settle()
     page.setCoordinates(True); settle()
     assert shown()[1:] == (-1.5, 3.5) and np.isclose(shown()[0], 5.), shown()
+    # The fields of the point have the names and the numbers of the map: D = TG + BG and E = TG - BG.
+    point = page.snapshot["referencePoint"]
+    assert (point["xName"], point["yName"], point["xText"], point["yText"]) == ("Doping", "E-field", "2", "5"), point
+    page.setReferenceCoordinate("x", 5.6); settle()
+    assert shown()[1:] == (2., 3.5), shown()
+    page.setReferenceCoordinate("y", 5.); settle()
+    assert shown()[1:] == (0., 5.) or np.isclose(shown()[2] - shown()[1], 5.), shown()
+    page.setReferenceCoordinate("x", 2.); settle()
+    assert shown()[1:] == (-1.5, 3.5), shown()
     page.setCoordinates(False); settle()
 
     # The page of the spectra goes on with this point, and the cut goes on with the one chosen there.

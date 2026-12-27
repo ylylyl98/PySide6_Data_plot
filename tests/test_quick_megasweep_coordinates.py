@@ -26,7 +26,7 @@ class CoordinateTests(unittest.TestCase):
 
 def main(temp):
     import time
-    from PySide6.QtCore import Q_ARG, QSettings
+    from PySide6.QtCore import QSettings
     from PySide6.QtGui import QGuiApplication
     from core.megasweep_store import save_session
     from ui_qt.quick.megasweep_bridge import MegasweepBridge
@@ -90,25 +90,9 @@ def main(temp):
     bridge.ratioNeeded.connect(lambda: asked.append(1))
     bridge.setCoordinates(True)
     assert asked and not bridge.snapshot["values"]["transformed"] and cut(bridge) == ("x", 1.)
-    assert "ratio" in [f["key"] for g in bridge.snapshot["parameterGroups"] for f in g["fields"]]
-    from PySide6.QtCore import QUrl
-    from PySide6.QtQuick import QQuickView
-    colors = dict.fromkeys(("control", "error", "accent", "focus", "border", "text", "disabled", "selectedText", "surface", "divider",
-                            "muted", "pressed", "hover"), "#444")
-    view = QQuickView()
-    view.setInitialProperties(dict(groups=bridge.snapshot["parameterGroups"], bridge=bridge, colors=colors))
-    view.setSource(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1] / "ui_qt/quick/qml/AppParameterPane.qml")))
-    view.resize(320, 200)
-    view.show(); view.requestActivate()
-    for _ in range(10): app.processEvents(); time.sleep(.01)
-    view.rootObject().metaObject().invokeMethod(view.rootObject(), "focusField", Q_ARG("QVariant", "ratio"))
-    for _ in range(10): app.processEvents(); time.sleep(.01)
-    focused, names = view.activeFocusItem(), []
-    while focused: names.append(focused.objectName()); focused = focused.parentItem()
-    assert "app_parameter_ratio" in names, names
-    view.close()
+    assert bridge.snapshot["ratioMissing"] and "ratio" not in [f["key"] for g in bridge.snapshot["parameterGroups"] for f in g["fields"]]
     change(bridge, ratio=.5)
-    assert bridge.snapshot["values"]["transformed"] and buttons(bridge) == ["Doping", "E-field"], buttons(bridge)
+    assert not bridge.snapshot["ratioMissing"] and bridge.snapshot["values"]["transformed"] and buttons(bridge) == ["Doping", "E-field"], buttons(bridge)
     # The cut goes on through its middle point, which is BG = 1, TG = 0.
     assert cut(bridge) == ("doping", .5) and bridge._result["data"]["cut_type"] == "doping", cut(bridge)
     bridge.setCoordinates(False); settle(bridge)
@@ -121,7 +105,7 @@ def main(temp):
 
     # One click changes what is exported.
     names = {path.parent.name for path in export(bridge)}
-    assert names == {"fixed_doping_DRR_bg", "fixed_Efield_DRR_bg"}, names
+    assert names == {"fixed_doping_DRR_bg", "fixed_efield_DRR_bg"}, names
     bridge.setCoordinates(False); settle(bridge)
     # The page stays usable while a series is made: it counts the slices, leaves the settings alone and can stop.
     shown, longest, until_all = [], 0., time.monotonic() + 40

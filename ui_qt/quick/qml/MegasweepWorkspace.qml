@@ -108,19 +108,11 @@ Rectangle {
                 id: referencePicker
                 readonly property var point: page.state.referencePoint || ({})
                 readonly property bool picks: page.state.reflectionPreviewVisible === true || page.state.pointBeside === true
-                readonly property bool turns: page.state.coordinateButtons === true && !page.state.reflectionPreviewVisible
-                visible: picks || turns
+                visible: picks
                 x: limitsRow.together ? plotLimits.x + plotLimits.width + 8 : 8
                 y: limitsRow.together ? Math.max(0, (limitsRow.height - height) / 2) : limitsRow.limitsHeight + 4
                 width: limitsRow.width - x - (limitsRow.together ? 8 : 0)
                 spacing: 6
-                RowLayout {
-                    objectName: "megasweep_coordinates"
-                    visible: referencePicker.turns
-                    spacing: 3
-                    ToolbarButton { objectName: "megasweep_coordinates_gates"; text: "BG–TG"; checked: page.state.values?.transformed !== true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(false) }
-                    ToolbarButton { objectName: "megasweep_coordinates_doping"; text: "Doping–E-field"; checked: page.state.values?.transformed === true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(true) }
-                }
                 Repeater {
                     model: ["x", "y"]
                     delegate: RowLayout {
@@ -163,7 +155,7 @@ Rectangle {
                         from: 1
                         to: Math.max(1, referencePicker.point.repeats || 0)
                         value: referencePicker.point.repeat || 1
-                        onValueModified: page.bridge.setReferencePoint(referencePicker.point.x, referencePicker.point.y, value)
+                        onValueModified: page.bridge.setReferencePoint(referencePicker.point.scanX, referencePicker.point.scanY, value)
                     }
                 }
             }

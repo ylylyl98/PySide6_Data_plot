@@ -22,7 +22,7 @@ import numpy as np
 from core.provenance import sha256_file
 from . import baseline as pl_background
 from . import workflow as w
-from .axis_names import file_token
+from .axis_names import file_token, report_axis
 from .spectral_movie import MovieCancelled, MovieOptions, export_movie, frame_limits, resolve_sequence_view
 
 FORMAT, INDEX, SETTINGS = 'dptk-megasweep-slices', 'index.csv', 'settings.json'
@@ -50,7 +50,7 @@ def _axes(dataset, parameters):
     for axis in w.cut_axes(dataset, p):
         q = dict(p, view='slice', cut_type=axis['key'])
         if axis['key'] != p['cut_type']:  # Limits of the other axis say nothing about this one.
-            q.update(y_auto=True, y_reverse=False)
+            q.update(y_reverse=False)
         found.append((axis, q, w.slice_choices(dataset, q)))
     return found
 
@@ -117,6 +117,10 @@ def _folder(parent, name, recipe):
     return parent / (name if number == 1 else f'{name}_{number:03d}')
 
 
+def recorded_axis(axis):
+    return dict(axis, name=report_axis(axis['name']))
+
+
 def folder_name(dataset, axis, p, same_scale=True):
     parts = ['fixed', file_token(axis['name']), w.cut_kind(dataset, p)]
     if dataset['mode'] == 'Reflection':
@@ -171,7 +175,13 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
 
     for axis, q, values in series:
         q['background_scale_windows'] = p['background_scale_windows']
+        whole = w.slice_range(dataset, q)
+        if q['x_auto'] and whole['x']: q.update(x_auto=False, xmin=whole['x'][0], xmax=whole['x'][1])
+        # Every picture and frame has the range of all cuts along this axis, whatever the page shows.
+        q['y_auto'] = not whole['y']
+        if whole['y']: q.update(ymin=whole['y'][0], ymax=whole['y'][1])
         ranges = {name: dict(auto=False, min=q[name + 'min'], max=q[name + 'max']) for name in 'xy' if not q[name + '_auto']}
+        q.update({name + '_limits': (ranges[name]['min'], ranges[name]['max']) if name in ranges else None for name in 'xy' if name + '_limits' in q})
         colors = dict(min=q['vmin'], max=q['vmax']) if manual else {}
         mode = 'manual' if manual else 'global' if same_scale else 'frame'
         log = w.log_colors(dict(mode=dataset['mode'], kind='slice'), q)
@@ -200,7 +210,7 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
         conditions = w.measured_under(dataset)
         settings = dict(format=FORMAT, version=VERSION, status='incomplete', created_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'),
                         kind='slice', **base, sample=conditions.get('sample', ''), point=conditions.get('point', ''), source_sha256=digests['source'],
-                        fixed=description['fixed'], varying=description['varying'], definition=description['definition'],
+                        fixed=recorded_axis(description['fixed']), varying=recorded_axis(description['varying']), definition=description['definition'],
                         lever_arm_ratio=description['ratio'], lever_arm_convention=q['convention'] if gates else None,
                         same_scale=same_scale, view={key: view[key] for key in ('xlim', 'ylim', 'clim', 'color_mode')},
                         index=INDEX, movie=None, count=len(values), parameters={k: v for k, v in q.items() if k not in _UNSTATED}, recipe=recipe)
@@ -233,7 +243,7 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                 clim = frame_limits(cut, view) if value in shown else view['clim']
                 with undisturbed_render(): picture = pictures.png(result, q, clim, view['xlim'], view['ylim'])
                 _write(png, picture)
-            return dict(fixed_axis=axis['name'], fixed_value=repr(float(value)), unit=axis['unit'], points=len(cut['axis_values']),
+            return dict(fixed_axis=report_axis(axis['name']), fixed_value=repr(float(value)), unit=axis['unit'], points=len(cut['axis_values']),
                         csv=table.name, png=png.name, csv_sha256=sha256_file(table), title=result['title'])
 
         movie = folder / f"fixed_{file_token(axis['name'])}_{kind}.mp4"

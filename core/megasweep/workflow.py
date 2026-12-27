@@ -6,7 +6,7 @@ from . import megasweep_analysis as a
 from . import transport_analysis as t
 from . import baseline as pl_background
 from .peak_maps import TRACK_KEYS, follows_peak, follows_position
-from .axis_names import axis_decimals, axis_quantity, axis_text, classify_axis_role, file_token
+from .axis_names import axis_decimals, axis_quantity, axis_text, classify_axis_role, file_token, report_axis
 from .spectral_processing import process_spectral_slice
 
 
@@ -188,6 +188,13 @@ def scan_point(dataset,parameters,x,y,transformed):
     return tuple(map(float,np.linalg.solve(np.asarray(axes,float),[x,y])))
 
 
+def map_places(dataset,parameters,x,y):
+    """Points of the scan in the coordinates of the map."""
+    p=_params(parameters, dataset); x,y=np.asarray(x,float),np.asarray(y,float)
+    if not p['transformed'] or dataset.get('top_gate_axis') is None: return x,y
+    return a.compute_transformed_coords(x,y,float(p['ratio']),bool(p['tg_is_y']),p['convention'])
+
+
 def cut_point(dataset,parameters):
     """The measured point in the middle of a cut, in the coordinates of the scan."""
     p=_params(parameters, dataset); spectra=np.empty((len(dataset['x_data']),0))
@@ -255,6 +262,46 @@ def slice_choices(dataset,parameters):
     if dataset['mode']=='Transport' or not values: return values
     counts=slice_point_counts(dataset,parameters,values)
     return [v for v,n in zip(values,counts) if n >= .2*counts.max()]
+
+
+def cell_span(places):
+    """From the first to the last edge of the cells that a picture draws around these places."""
+    places=np.sort(places)
+    return float(places[0]-(places[1]-places[0])/2),float(places[-1]+(places[-1]-places[-2])/2)
+
+
+def measured_channels(dataset):
+    """The channels with an energy and with values. A detector can report others, which are empty, or 0 in every spectrum."""
+    if '_measured_channels' not in dataset:
+        energy,values=dataset['energy'],dataset['Intensity']
+        real=np.isfinite(energy)&(energy>0)
+        filled=np.zeros(len(energy),bool)
+        for start in range(0,len(values),256):   # Most channels are found in the first rows.
+            rest=np.flatnonzero(real&~filled)
+            if not rest.size: break
+            part=values[start:start+256] if rest.size==len(energy) else values[start:start+256][:,rest]
+            filled[rest]=(np.isfinite(part)&(part!=0)).any(axis=0)
+        dataset['_measured_channels']=filled if filled.any() else real
+    return dataset['_measured_channels']
+
+
+def slice_range(dataset,parameters):
+    """The energies of the scan, and the range that all its cuts along this axis take together. Every picture of them can have these axes.
+
+    Kept with the dataset, as each step asks again. None stands for an axis without a range.
+    """
+    p=_params(parameters,dataset)
+    key=tuple(p[k] for k in ('cut_type','ratio','epsilon','min_points','tg_is_y','convention','exact_coordinates'))
+    known=dataset.setdefault('_slice_range',{})
+    if key not in known:
+        energy=np.unique(dataset['energy'][measured_channels(dataset)])
+        nothing=np.empty((len(dataset['x_data']),0))
+        spans=[cell_span(places) for value in slice_choices(dataset,p)
+               if len(places:=_cut(dataset,dict(p,cut_value=value),nothing)['axis_values'])>1]
+        spans=[(low,high) for low,high in spans if low<high]
+        known[key]=dict(x=cell_span(energy) if len(energy)>1 else None,
+                        y=(min(low for low,_ in spans),max(high for _,high in spans)) if spans else None)
+    return known[key]
 
 
 def movie_values(dataset,p):
@@ -370,7 +417,7 @@ def slice_table(cut,description):
     """
     import csv, io
     from .number_text import text_rows
-    with_unit=lambda axis: f"{axis['name']} ({axis['unit']})" if axis['unit'] else axis['name']
+    with_unit=lambda axis: report_axis(axis['name'])+(f" ({axis['unit']})" if axis['unit'] else '')
     energies,=text_rows(np.asarray(cut['energy'])[None])
     extra={'fixed_axis':with_unit(description['fixed']),'fixed_value':repr(float(cut['c_value_used']))}
     if description['definition']:
@@ -607,13 +654,14 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
 def full_spectrum_map(dataset,parameters,cancelled=None):
     """The PL intensity of the whole spectrum at every measured point, in the coordinates of the scan."""
     energy=dataset['energy'][np.isfinite(dataset['energy'])]
-    result=analyze(dataset,dict(parameters,view='intensity',transformed=False,energy_min=float(energy.min())-1e-4,energy_max=float(energy.max())+1e-4),(),cancelled)  # Its first and last channel count.
+    result=analyze(dataset,dict(parameters,view='intensity',transformed=False,**_WHOLE_MAP,energy_min=float(energy.min())-1e-4,energy_max=float(energy.max())+1e-4),(),cancelled)  # Its first and last channel count.
     quantity='Total PL, full spectrum'
     result['diagnostics']['full_spectrum']=True
     return dict(result,quantity=quantity,title=result['title'].replace(result['quantity'],quantity,1),export_label=FULL_SPECTRUM)
 
 
 FULL_SPECTRUM='pl_intensity_full_spectrum'
+_WHOLE_MAP=dict(x_auto=True,y_auto=True)   # Ranges are those of the cuts.
 _export_lock = __import__('threading').RLock()
 
 

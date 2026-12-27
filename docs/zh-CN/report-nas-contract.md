@@ -121,6 +121,7 @@ Megasweep 图的数据是 CSV，SHG 分析的数据是 Excel 工作簿，都不�
 - CSV 为 UTF-8，第一行是列名。`megasweep_map` 的前两列是坐标，其余列是数值。
 - `megasweep_slice` 每行一条光谱。第一列是变化轴，列名带单位，如 `TG (V)`。随后每个能量一列，列名为能量（eV）。最后是说明列，每行相同：`fixed_axis`、`fixed_value`、`definition` 和 `ratio`（仅掺杂、电场切片）、`background_files`、`signal`、`derivative_window`（仅二阶导数）。光谱是能还原同一单精度值的最短数字。较早的切片 CSV 列名不同，没有 `fixed_axis` 列。
 - `megasweep_slices` 每行一条切片：`fixed_axis`、`fixed_value`、`unit`、`points`、`csv`、`png`、`csv_sha256`、`title`。`csv` 和 `png` 是同一文件夹里的文件名，用 `csv_sha256` 匹配文件。
+- `fixed_axis`、`settings.json` 的 `fixed.name` 和 `varying.name`、切片的第一列列名，以及文件夹和文件名，都用报告 `slice_fixed_axis` 的写法：`BG`、`TG`、`doping`、`efield`。3d2407a 及更早导出的文件写作 `Doping`、`E-field`，文件夹名写作 `Efield`。
 - SHG 的 `Angular` 和 `Polar` 是同一次分析的两种画法，`data_file` 相同。
 - `data_file` 以后可能增加键，读取端忽略不认识的键。
 

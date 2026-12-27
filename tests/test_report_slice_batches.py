@@ -1,4 +1,5 @@
 """Megasweep cuts and exported series in the report: one entry for a series, and what each entry states. All data is made up."""
+import csv
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -72,6 +73,35 @@ class SliceBatchReportTests(unittest.TestCase):
         batches = [f for f in public_report(report)["figures"] if f["slice_fixed_axis"] == "BG"]
         self.assertEqual({f["title"]: f["slice_batch_latest"] for f in batches}, {"fixed_BG_DRR_N": False, "fixed_BG_DRR_N_002": True})
         self.assertEqual(len({f["acquisition_id"] for f in public_report(report)["figures"]}), 1)
+
+    def test_every_file_names_the_axes_alike(self):
+        """The report, the tables, the settings and the folders. A reader compares them."""
+        from core.megasweep.workflow import load_dataset
+        pl = load_dataset(self.data["source_path"], "PL")
+        for data, backgrounds in ((self.data, self.background), (pl, [])):
+            for more, names in ((dict(cut_type="x"), {"BG": "TG", "TG": "BG"}),
+                                (dict(cut_type="doping", transformed=True, ratio=.5), {"doping": "efield", "efield": "doping"})):
+                with self.subTest(mode=data["mode"], names=names):
+                    out = self.root / "Processed Data" / "Megasweep" / f"{data['mode']} {len(more)}"
+                    paths, _ = export_slices(data, dict(settings(), **more), backgrounds, out)
+                    report = self.report(f"report {data['mode']} {len(more)}")
+                    report.ingest(self.root, collect(self.root, [Path(p) for p in paths], "megasweep"))
+                    stated = {f["title"]: (f["slice_fixed_axis"], f["slice_varying_axis"]) for f in public_report(report)["figures"]}
+                    self.assertEqual({fixed for fixed, _ in stated.values()}, set(names))
+                    for folder in out.iterdir():
+                        if not folder.is_dir(): continue
+                        fixed, varying = stated[folder.name]
+                        self.assertEqual(varying, names[fixed])
+                        self.assertEqual(folder.name.split("_")[1], fixed)
+                        record = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+                        self.assertEqual((record["fixed"]["name"], record["varying"]["name"]), (fixed, varying))
+                        self.assertEqual(record["movie"].split("_")[1], fixed)
+                        with (folder / "index.csv").open(encoding="utf-8", newline="") as stream: rows = list(csv.DictReader(stream))
+                        self.assertEqual({row["fixed_axis"] for row in rows}, {fixed})
+                        for row in rows:
+                            self.assertEqual({row[key].split("_")[1] for key in ("csv", "png")}, {fixed})
+                            with (folder / row["csv"]).open(encoding="utf-8", newline="") as stream: cells = list(csv.reader(stream))
+                            self.assertEqual((cells[1][cells[0].index("fixed_axis")], cells[0][0]), (f"{fixed} (V)", f"{varying} (V)"))
 
     def test_maps_and_cuts_of_one_scan_belong_together(self):
         for values in (dict(view="rc_p2p"), dict(view="rc_peak"), dict(cut_value=0.), dict(cut_type="efield", cut_value=0., ratio=1., transformed=True),
