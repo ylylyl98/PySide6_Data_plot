@@ -1,5 +1,6 @@
 """The fast ways to write numbers and pictures give what the plain ones give, byte for byte. All data is made up."""
 from io import BytesIO
+from time import sleep
 import unittest
 from unittest.mock import patch
 
@@ -66,6 +67,37 @@ class FastExportTests(unittest.TestCase):
                 if not plain_cells: self.assertTrue(renderer.cells.works)
                 renderer.close()
             for fast, usual in zip(*frames): np.testing.assert_array_equal(fast, usual)
+
+    def test_pictures_and_frames_at_the_same_time(self):
+        """Logarithmic scales have powers of ten, which Matplotlib cannot read in two threads at once."""
+        from concurrent.futures import ThreadPoolExecutor
+        from matplotlib.mathtext import MathTextParser
+        from core.typography import undisturbed_render
+        rng = np.random.default_rng(7)
+        data = cut(rng, rows=6, columns=30)
+        x, y = np.meshgrid(data["energy"], data["axis_values"])
+        result = dict(mode="PL", kind="slice", title="A cut", signal_label="PL counts", data=data, x=x, y=y, z=data["spectra"])
+        p = dict(w.default_parameters(), view="slice", cmap="turbo", color_log=True)
+
+        parse, inside, clashes = MathTextParser._parse_cached.__wrapped__, [], []
+        def watched(parser, *args):
+            inside.append(1)
+            try:
+                sleep(.0005)
+                if len(inside) > 1: clashes.append(args[0])
+                return parse(parser, *args)
+            finally: inside.pop()
+
+        def picture(number):
+            with undisturbed_render(): w.save_slice_png(result, BytesIO(), p, (3, 900 + number), (1.4, 1.9), (-6, 6))
+
+        def frame(number):
+            spectral_movie.render_frame(data, dict(clim=(3, 900 + number), xlim=(1.4, 1.9), ylim=(-6, 6)),
+                                        spectral_movie.MovieOptions(cmap="turbo", width=700, height=480, color_log=True))
+        with patch.object(MathTextParser, "_parse_cached", watched), ThreadPoolExecutor(2) as threads:
+            made = [threads.submit(make, number) for number in range(6) for make in (picture, frame)]
+        self.assertEqual(clashes, [])
+        for one in made: one.result()
 
 
 if __name__ == "__main__":

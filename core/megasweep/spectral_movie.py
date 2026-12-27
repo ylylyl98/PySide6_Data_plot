@@ -1,6 +1,7 @@
 """Stream Megasweep slice plots to silent MP4s with bounded rendering reuse."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -18,6 +19,7 @@ import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from core.display_recommendations import select_grid
+from core.typography import undisturbed_render
 from .megasweep_analysis import color_map, display_extrema, plot_line_cut_spectrogram, spectral_slice_title, spectral_title_precision
 from .slice_picture import CellPainter
 from .spectral_cache import SpectralSliceCache
@@ -329,7 +331,9 @@ class MovieFrameRenderer:
                   view.get('title_reference', title), cut.get('axis_label'), label, cmap,
                   options.x_reverse, options.y_reverse, options.color_log, tuple(clim))
         energy, axis = np.asarray(cut['energy']), np.asarray(cut['axis_values'])
-        with _render_lock:
+        # Axes and numbers are drawn while nothing else draws them: Matplotlib reads powers of ten one at a time only.
+        whole = layout != self.layout or self.background is None
+        with undisturbed_render() if whole else nullcontext(), _render_lock:
             if layout != self.layout:
                 self.close()
                 self._setup(cut, view, options, title, label, cmap, clim)
