@@ -16,6 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReflectionPointTests(unittest.TestCase):
+    def test_a_large_cut_is_counted_from_evenly_spread_values(self):
+        from ui_qt.quick.megasweep_colors import spread_values
+        x, y = np.arange(1000.), np.arange(400.)
+        cut = dict(z=np.tile(x, (400, 1)), x=x, y=y)
+        few = spread_values(cut, (0, 999), (0, 399), most=10_000)
+        assert 5_000 < few.size <= 10_000 and np.unique(few).size == 1000, "Every energy is counted"
+        cut["z"][0, 0] = np.nan
+        assert spread_values(cut, (10, 0), (0, 1)).tolist() == [*range(1, 11), *range(11)]
+        cut["x"], cut["y"] = np.meshgrid(x, y)
+        assert spread_values(cut, (10, 0), (0, 1)).tolist() == [*range(1, 11), *range(11)]
+        cut["x"] = cut["x"] + cut["y"]  # Each row has its own places.
+        assert spread_values(cut, (0, 3), (1, 2), most=400_000).tolist() == [0, 1, 2, 0, 1]
+
     def test_map_cut_and_spectrum_together(self):
         with TemporaryDirectory() as folder:
             environment = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1",
@@ -184,15 +197,19 @@ def main(temp):
         assert abs(cut.x0 - below.x0) < 1e-6 and abs(cut.x1 - below.x1) < 1e-6 and spectrum().get_xlim() == page._map_axes().get_xlim()
         assert curves[0].x0 - cut.x1 < .03 and curves[-1].x1 > .97 and all(abs(curve.y0 - cut.y0) < 1e-6 and abs(curve.y1 - cut.y1) < 1e-6 for curve in curves)
         assert all(line.get_ydata()[0] == shown()[1] for line in page._point["rows"]) and len(page._point["rows"]) == 1 + len(curves)
-        bar, surface = page._point["level"].get_position(), find("megasweep_plot_surface")
-        assert page._point["level"].get_visible() and not page._point["upright"].get_visible()
-        assert bar.x0 >= curves[0].x0 and bar.x1 <= curves[-1].x1 and abs(bar.y1 - below.y1) < 1e-6
+        colors, surface = page._point["colors"], find("megasweep_plot_surface")
+        bar, top = colors.level.get_position(), (colors.counts if colors.room else colors.level).get_position()
+        assert colors.level.get_visible() and colors.counts.get_visible() == colors.room == (window.height() > 1000) and not page._point["upright"].get_visible()
+        assert bar.x0 >= curves[0].x0 and bar.x1 <= curves[-1].x1 and abs(top.y1 - below.y1) < 1e-6
         fields = find("megasweep_color_limits_bar")
         assert fields.isVisible() and fields.parentItem() is find("megasweep_color_corner")
         place = fields.mapToItem(surface, QPointF(0, 0))
         assert place.x() >= curves[0].x0 * surface.width() - 1 and place.y() > (1 - bar.y0) * surface.height()
         assert place.x() + fields.width() <= surface.width() and place.y() + fields.implicitHeight() <= surface.height(), (place, fields.implicitHeight())
         assert not find("megasweep_limit_title_color_auto").isVisible()
+        if colors.room:  # The corner is filled down to the lower edge of the spectrum.
+            assert abs(place.y() + fields.implicitHeight() - (1 - below.y0) * surface.height()) < 6, (place, below)
+            assert abs(colors.counts.get_position().y0 - bar.y1) < 1e-6 and colors.counts.get_position().height > .5 * below.height
         return cut.height, below.height
 
     for size in ((1366, 768), (1920, 1080)):
@@ -216,7 +233,38 @@ def main(temp):
     assert spectrum().get_xlim() == (1.76, 1.8)
     # The fields work there, and stand above the plot again where it has no corner.
     page.applyMapLimits([dict(key="color_auto", automatic=False, low="-0.2", high="0.2")])
-    assert page._map_axes().collections[0].get_clim() == (-.2, .2) == page._point["level"].get_xlim()
+    assert page._map_axes().collections[0].get_clim() == (-.2, .2) == tuple(line.get_xdata()[0] for line in page._point["colors"].lines)
+
+    # The lines over the distribution are the limits. To drag one changes its field and leaves Auto.
+    page.applyMapLimits([dict(key="color_auto", automatic=True, low=0, high=0)])
+    page._canvas.draw()
+    colors, usual, before = page._point["colors"], page._map_axes().collections[0].get_clim(), page._result
+    scale = colors.level.get_xlim()
+    assert scale[0] < usual[0] < usual[1] < scale[1] and page.snapshot["values"]["color_auto"]
+    def drag(start, *stops):
+        mouse("button_press_event", colors.counts, start, .5)
+        for stop in stops: mouse("motion_notify_event", colors.counts, stop, .5, buttons={MouseButton.LEFT})
+    wanted = usual[1] - .3 * (usual[1] - usual[0])
+    drag(usual[1], usual[1] - .1 * (usual[1] - usual[0]), wanted)
+    low, high = page._map_axes().collections[0].get_clim()
+    assert low == usual[0] and abs(high - wanted) < .005 * (scale[1] - scale[0]) and colors.level.get_xlim() == scale
+    mouse("button_release_event", colors.counts, wanted, .5); settle()
+    values = page.snapshot["values"]
+    assert not values["color_auto"] and (values["vmin"], values["vmax"]) == (low, high) and page._result is before
+    assert float(find("megasweep_limit_max_color_auto").property("text")) == high and not find("megasweep_limit_auto_color_auto").property("checked")
+    # A line does not pass the other one, and a click beside the lines moves nothing.
+    drag(low, high + .05); mouse("button_release_event", colors.counts, high, .5); settle()
+    assert low < page._map_axes().collections[0].get_clim()[0] < high == page._map_axes().collections[0].get_clim()[1]
+    kept = page._map_axes().collections[0].get_clim()
+    drag(sum(kept) / 2, kept[1]) if abs(np.diff(colors.level.transData.transform([(kept[0], 0), (kept[1], 0)])[:, 0])[0]) > 30 else None
+    mouse("button_release_event", colors.counts, kept[1], .5); settle()
+    assert page._map_axes().collections[0].get_clim() == kept
+    page.applyMapLimits([dict(key="color_auto", automatic=True, low=0, high=0)])
+    assert page._map_axes().collections[0].get_clim() == usual
+    # The distribution is that of the shown energies.
+    counted = colors._bars.get_data().values.copy()
+    page._map_axes().set_xlim(1.8, 1.82)
+    assert not np.array_equal(colors._bars.get_data().values, counted)
     page.setSpectrumShown(False); page._canvas.draw(); settle()
     assert not page.colorCorner and find("megasweep_color_limits_bar").parentItem() is not find("megasweep_color_corner")
     assert find("megasweep_color_limits_bar").isVisible() and find("megasweep_limit_title_color_auto").isVisible() and page._point["upright"].get_visible()

@@ -1,4 +1,5 @@
 """Agg-only plot presentation for Megasweep Quick."""
+from ui_qt.quick.megasweep_colors import ColorCorner
 from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, place_decimals, take_frame
 
 
@@ -207,6 +208,8 @@ class MegasweepPlotMixin:
     _cut_curves = ()
     _cut_drag = False
     _point = None  # The spectrum of one point beside its cut, with what moves when another point is chosen.
+    _color_hand = False
+    _color_room = False  # The next cut most likely has the same room for the distribution.
     _corner = {}  # The room for the fields of the colors.
     _show_spectrum = True  # Under the cut. Folded away, the cut has its room.
     _cut_hand = False
@@ -224,10 +227,13 @@ class MegasweepPlotMixin:
         for name, act in (('button_press_event', self._press_cut), ('motion_notify_event', self._drag_cut),
                           ('button_release_event', self._release_cut), ('resize_event', self._place_cut),
                           ('button_press_event', self._press_range), ('motion_notify_event', self._move_range),
-                          ('button_release_event', self._release_range), ('draw_event', self._tell_corner)):
+                          ('button_release_event', self._release_range), ('draw_event', self._tell_corner), ('draw_event', self._place_colors),
+                          ('button_press_event', self._press_colors), ('motion_notify_event', self._move_colors),
+                          ('button_release_event', self._release_colors)):
             self._canvas.mpl_connect(name, act)
 
     def _clear_figure(self):
+        if self._point is not None: self._point['colors'].close()
         self._cut_map, self._pair_axes, self._cut_curves, self._point = None, (), (), None
         self._mark_artists, self._range_span = [], None
         if self._pointer is not None: self._pointer.close()
@@ -391,32 +397,77 @@ class MegasweepPlotMixin:
             if place is not None: ax.set_subplotspec(place)
         if shown: point['ax'].set_subplotspec(below)
         if upright is not None: point['upright'].set_subplotspec(upright)
-        for ax, visible in ((point['ax'], shown), *((side, bool(sides)) for side in curves), (point['upright'], not corner), (point['level'], corner)):
+        for ax, visible in ((point['ax'], shown), *((side, bool(sides)) for side in curves), (point['upright'], not corner)):
             ax.set_visible(visible)
-            ax.set_in_layout(visible and ax is not point['level'])
+            ax.set_in_layout(visible)
+        point['colors'].show(corner, corner and self._color_room)
         figure.axes[0].xaxis.label.set_visible(not shown)
         name = point['ax'].yaxis.label
         name.set(text=getattr(name, '_before_fit', (None,))[0] or name.get_text(), fontsize=10 if figure.get_size_inches()[1] >= 5 else 8)
         name._before_fit = None, None, None  # Fitted again from this size.
         figure.axes[0].tick_params(labelbottom=not shown)  # The same energies stand under the spectrum.
 
-    def _level_place(self, ax, renderer):
-        """The color scale in the corner: under the curves and as high as the top of the spectrum."""
+    def _corner_places(self):
+        """The color scale, the distribution above it and the top of the fields below it, in parts of the figure.
+
+        Together they are as high as the spectrum. Without room for the distribution, the scale begins at its top.
+        """
         from matplotlib.transforms import Bbox
-        left, right, spectrum = self._cut_curves[0].get_position(), self._cut_curves[-1].get_position(), self._point['ax'].get_position()
-        width, height = ax.figure.get_size_inches()
+        left, right, spectrum = self._cut_curves[0].get_position().x0, self._cut_curves[-1].get_position().x1, self._point['ax'].get_position()
+        width, height = self._canvas.figure.get_size_inches()
+        numbers, fields = .3 / height, .52 / height
         high = min(.25, max(.13, .1 * spectrum.height * height)) / height
-        return Bbox.from_extents(left.x0 + .1 / width, spectrum.y1 - high, right.x1 - .12 / width, spectrum.y1)  # Room for half of the outer numbers.
+        low = spectrum.y0 + fields + numbers
+        room = spectrum.y1 - low - high >= .45 / height
+        if not room: low = spectrum.y1 - high
+        sides = left + .1 / width, right - .12 / width  # Room for half of the outer numbers.
+        return (Bbox.from_extents(sides[0], low, sides[1], low + high),
+                Bbox.from_extents(sides[0], low + high, sides[1], spectrum.y1) if room else None, low - numbers)
+
+    def _place_colors(self, _=None):
+        """The distribution comes and goes with the height that the layout leaves. Then the plot is drawn once more."""
+        colors = self._point and self._point['colors']
+        if not colors or not colors.level.get_visible(): return
+        room = self._corner_places()[1] is not None
+        if room != colors.room:
+            self._color_room = room
+            colors.show(True, room)
+            self._canvas.draw_idle()
+
+    def _press_colors(self, event):
+        colors = self._point and self._point['colors']
+        if colors and event.button == 1 and not self._navigation.mode and not self._busy and self._current(): colors.held = colors.line_at(event)
+
+    def _move_colors(self, event):
+        from matplotlib.backend_tools import Cursors
+        colors = self._point and self._point['colors']
+        if colors and colors.held is not None:
+            if 1 not in (getattr(event, 'buttons', None) or ()): self._release_colors()  # Released outside the window.
+            else:
+                low, high = colors.moved(event)
+                self._state['values'].update(color_auto=False, vmin=low, vmax=high)
+                self._map_axes().collections[0].set_clim(low, high)
+                self._canvas.draw_idle()
+                self.plotLimitsChanged.emit()
+        hand = bool(colors) and not self._navigation.mode and (colors.held is not None or colors.line_at(event) is not None)
+        if hand != self._color_hand:
+            self._color_hand = hand
+            self._canvas.set_cursor(Cursors.RESIZE_HORIZONTAL if hand else Cursors.POINTER)
+
+    def _release_colors(self, event=None):
+        colors = self._point and self._point['colors']
+        if not colors or colors.held is None or event is not None and event.button != 1: return
+        colors.let_go()  # The scale leaves room beyond the new limits, too.
+        self._keep_limits()
+        self._canvas.draw_idle()
 
     def _free_corner(self):
         """Where the page puts the fields of the colors, as parts of the plot. Empty without such a corner."""
         point = self._point
-        if point is None or not point['level'].get_visible(): return {}
-        figure = self._canvas.figure
-        bar, spectrum = self._level_place(point['level'], None), point['ax'].get_position()
-        left = self._cut_curves[0].get_position().x0
-        top = bar.y0 - .3 / figure.get_size_inches()[1]  # Below the numbers of the scale.
-        return dict(x=float(left), y=float(1 - top), width=float(self._cut_curves[-1].get_position().x1 - left), height=float(top - .04 / figure.get_size_inches()[1]))
+        if point is None or not point['colors'].level.get_visible(): return {}
+        left, right = self._cut_curves[0].get_position().x0, self._cut_curves[-1].get_position().x1
+        top = self._corner_places()[2]
+        return dict(x=float(left), y=float(1 - top), width=float(right - left), height=float(top - .04 / self._canvas.figure.get_size_inches()[1]))
 
     def _tell_corner(self, _=None):
         corner = self._free_corner()
@@ -429,16 +480,14 @@ class MegasweepPlotMixin:
         data = self._result['_spectrum']
         ax = fig.add_subplot(212, sharex=cut_axes)
         rows = [part.axhline(0, color=CUT_COLOR, linestyle='--', linewidth=1.2) for part in (cut_axes, *self._cut_curves)]
-        upright, level = fig.add_subplot(212), fig.add_axes((0, 0, 1, 1))
-        level.set_axes_locator(self._level_place)
-        image = cut_axes.collections[0]
+        upright, image = fig.add_subplot(212), cut_axes.collections[0]
         fig.colorbar(image, cax=upright, label=self._result.get('signal_label', ''))
-        fig.colorbar(image, cax=level, orientation='horizontal')
-        level.tick_params(labelsize=8)
-        if not self._logs(self._result): level.locator_params(axis='x', nbins=5)
-        self._point = dict(ax=ax, line=None, measured=[], rows=rows, upright=upright, level=level)
+        colors = ColorCorner(fig, image, self._result, self._logs(self._result), self._palette.get('text', '#172b4d'))
+        colors.level.set_axes_locator(lambda ax, renderer: self._corner_places()[0])
+        colors.counts.set_axes_locator(lambda ax, renderer: self._corner_places()[1] or self._corner_places()[0])
+        self._point = dict(ax=ax, line=None, measured=[], rows=rows, upright=upright, colors=colors)
         self._place_point(fig)
-        _title_in_gap(ax, level.get_visible)
+        _title_in_gap(ax, colors.level.get_visible)
         if 'background' in data:
             self._point['line'], = ax.plot(data['energy'], data['shown'], linewidth=1.2)
             ax.set_ylabel(data['signal_label'])
@@ -578,7 +627,9 @@ class MegasweepPlotMixin:
             if not values['y_auto']: ax.set_ylim(values['ymin'], values['ymax'])
             ax.xaxis.set_inverted(values['x_reverse'])
             ax.yaxis.set_inverted(values['y_reverse'])
-            if self._point is not None: self._draw_marks()
+            if self._point is not None:
+                self._draw_marks()
+                self._point['colors'].begin()
             self._style_axes(fig)
             self._fit_labels(fig)
             self._drawn = result, ax

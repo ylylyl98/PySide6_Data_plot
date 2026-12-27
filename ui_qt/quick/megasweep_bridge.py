@@ -1418,6 +1418,13 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._drawn_limits = rows
         return rows
 
+    def _keep_limits(self, tell=True):
+        store_display(self._state['values'])
+        self._save()
+        if tell:
+            self.plotLimitsChanged.emit()
+            self.snapshotChanged.emit()
+
     @Slot('QVariantList', result=str)
     def applyMapLimits(self, rows):
         from math import isfinite
@@ -1442,8 +1449,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         except (ValueError, TypeError, KeyError):
             return 'Enter two finite numbers with Min below Max.'
         values.update(changes)
-        store_display(values)
-        self._save()
+        self._keep_limits(tell=False)
         ax = self._canvas.figure.axes[0]
         for key, low, high in keys:
             if key.endswith('color_auto'):
