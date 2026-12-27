@@ -22,7 +22,10 @@ def _noise(rows):
     """Noise of one channel in each spectrum. Lines much wider than a channel do not count."""
     if rows.shape[1] < 8:
         return np.full(len(rows), np.nan)
-    return np.nanmedian(np.abs(np.diff(rows, n=3, axis=1)), axis=1) / (.67448975 * np.sqrt(20))
+    steps = np.abs(np.diff(rows, n=3, axis=1))
+    # The same number either way, but several times faster where nothing is missing.
+    middle = np.median(steps, axis=1, overwrite_input=True) if np.isfinite(rows).all() else np.nanmedian(steps, axis=1)
+    return middle / (.67448975 * np.sqrt(20))
 
 
 def _ordered(energy):
@@ -30,9 +33,31 @@ def _ordered(energy):
     return order[np.isfinite(np.asarray(energy, float)[order])]
 
 
-def without_spikes(counts, first=0, last=None):
-    """Spectra ``first`` to ``last`` of a scan without cosmic rays: what one frame shows and neither of its neighbours."""
+def without_spikes(counts, first=0, last=None, kept=None, cancelled=None):
+    """Spectra ``first`` to ``last`` of a scan without cosmic rays: what one frame shows and neither of its neighbours.
+
+    ``kept`` is a dictionary that belongs to these counts. The rays of the scan are searched once and stay in it.
+    """
     last = len(counts) if last is None else last
+    if kept is None:
+        rows, places, values = _search_spikes(counts, first, last)
+    else:
+        if 'rays' not in kept:
+            found = []
+            for start in range(0, len(counts), _BLOCK):
+                _check(cancelled)
+                _, places, values = _search_spikes(counts, start, min(start + _BLOCK, len(counts)))
+                found.append((places + (start, 0), values))
+            kept['rays'] = tuple(map(np.concatenate, zip(*found))) if found else (np.empty((0, 2), int), np.empty(0))
+        rows, (places, values) = np.array(counts[first:last], float), kept['rays']
+        here = slice(*np.searchsorted(places[:, 0], (first, last)))
+        places, values = places[here] - (first, 0), values[here]
+    rows[places[:, 0], places[:, 1]] = values
+    return rows
+
+
+def _search_spikes(counts, first, last):
+    """(the spectra as they are, frame and channel of each ray, the counts without it)"""
     start, stop = max(0, first - 1), min(len(counts), last + 1)
     rows = np.array(counts[start:stop], float)
     if rows.shape[1] >= 8:
@@ -47,18 +72,29 @@ def without_spikes(counts, first=0, last=None):
         with np.errstate(invalid='ignore'):
             limit = np.maximum(_SPIKE * _noise(rows)[:, None], 3 * beside)
             found = np.argwhere((bend > limit) & (steep > limit))
-        original = rows.copy()
-        for i, j in found:
-            rows[i, j] = .5 * (min(original[i, j - 2:j]) + min(original[i, j + 1:j + 3]))
-    return rows[first - start:last - start]
+        found = found[(found[:, 0] >= first - start) & (found[:, 0] < last - start)]
+        values = np.array([.5 * (min(rows[i, j - 2:j]) + min(rows[i, j + 1:j + 3])) for i, j in found], float)
+    else:
+        found, values = np.empty((0, 2), int), np.empty(0)
+    return rows[first - start:last - start], found - (first - start, 0), values
 
 
 def _maxima(values):
     return np.flatnonzero((values[1:-1] > values[:-2]) & (values[1:-1] >= values[2:])) + 1
 
 
-def filter_window(energy, counts, window, polynomial):
+def filter_window(energy, counts, window, polynomial, kept=None, cancelled=None):
     """The length of the filter: the chosen one, or a shorter one if a peak of the scan is narrower."""
+    if kept is not None:
+        key = 'window', int(window), int(polynomial)
+        if key not in kept:
+            without_spikes(counts, 0, 0, kept, cancelled)
+            kept[key] = _filter_window(energy, counts, window, polynomial, kept)
+        return kept[key]
+    return _filter_window(energy, counts, window, polynomial)
+
+
+def _filter_window(energy, counts, window, polynomial, kept=None):
     from scipy.signal import find_peaks, peak_widths, savgol_filter
     order, frames = _ordered(energy), np.unique(np.linspace(0, len(counts) - 1, min(len(counts), 200)).astype(int))
     least = polynomial + 2 - polynomial % 2
@@ -66,7 +102,7 @@ def filter_window(energy, counts, window, polynomial):
     window = max(least, min(int(window), order.size - 1 + order.size % 2))
     widths = []
     for i in frames:
-        row = without_spikes(counts, i, i + 1)[0, order]
+        row = without_spikes(counts, i, i + 1, kept)[0, order]
         if not np.isfinite(row).all() or row.size < 16:
             continue
         light = savgol_filter(row, 5, 2)
@@ -80,7 +116,7 @@ def filter_window(energy, counts, window, polynomial):
     return max(least, min(window, narrow - 1 + narrow % 2))
 
 
-def peak_energy_map(energy, counts, low, high, window, polynomial, cancelled=None):
+def peak_energy_map(energy, counts, low, high, window, polynomial, cancelled=None, kept=None):
     """(peak energy of each spectrum within the range, length of the filter that was used).
 
     Empty where the spectrum is highest at an end of the range, as the peak is outside then, or where the top is
@@ -96,13 +132,13 @@ def peak_energy_map(energy, counts, low, high, window, polynomial, cancelled=Non
     result = np.full(len(counts), np.nan)
     if last - first < 2:
         return result, int(window)
-    window = filter_window(energy, counts, window, polynomial)
+    window = filter_window(energy, counts, window, polynomial, kept, cancelled)
     piece = slice(max(0, first - max(window, 24)), min(x.size, last + 1 + max(window, 24)))
     a, b, places = first - piece.start, last - piece.start, x[piece]
     channels = order[piece]
     for start in range(0, len(counts), _BLOCK):
         _check(cancelled)
-        rows = without_spikes(counts, start, min(start + _BLOCK, len(counts)))[:, channels]
+        rows = without_spikes(counts, start, min(start + _BLOCK, len(counts)), kept)[:, channels]
         usable = np.isfinite(rows).all(axis=1)
         if not usable.any() or rows.shape[1] < window:
             continue
@@ -123,14 +159,14 @@ def peak_energy_map(energy, counts, low, high, window, polynomial, cancelled=Non
     return result, window
 
 
-def highest_spectrum(energy, counts, window, polynomial, cancelled=None):
+def highest_spectrum(energy, counts, window, polynomial, cancelled=None, kept=None):
     """The highest smoothed value of each channel over the scan. It shows also a peak that only a few points have."""
     from scipy.signal import savgol_filter
-    window = filter_window(energy, counts, window, polynomial)
+    window = filter_window(energy, counts, window, polynomial, kept, cancelled)
     order, best = _ordered(energy), np.full(np.size(energy), np.nan)
     for start in range(0, len(counts), _BLOCK):
         _check(cancelled)
-        rows = without_spikes(counts, start, min(start + _BLOCK, len(counts)))[:, order]
+        rows = without_spikes(counts, start, min(start + _BLOCK, len(counts)), kept)[:, order]
         rows = rows[np.isfinite(rows).all(axis=1)]
         if len(rows) and rows.shape[1] >= window:
             best[order] = np.fmax(best[order], savgol_filter(rows, window, polynomial, axis=1, mode='interp').max(axis=0))

@@ -7,11 +7,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import matplotlib
 import numpy as np
 
-from core.megasweep import pl_peaks
+from core.megasweep import baseline as pl_background, pl_peaks
 
 ROOT = Path(__file__).resolve().parents[1]
 GATES = np.round(np.linspace(-6, 6, 17), 3)
@@ -84,6 +85,28 @@ class PlPeakTests(unittest.TestCase):
                 self.assertLess(np.abs(found - center)[there > .5].max(initial=0), .0003)  # Finer than a channel, .0006.
         self.assertTrue(np.isnan(pl_peaks.peak_energy_map(ENERGY, spectra, 1.626, 1.64, 31, 3)[0]).all(), "The flank of a peak outside")
         self.assertTrue(np.isnan(pl_peaks.peak_energy_map(ENERGY, spectra, ENERGY[RAY[1] - 9], ENERGY[RAY[1] + 9], 31, 3)[0][RAY[0]]))
+
+    def test_results_that_are_kept_are_the_same(self):
+        spectra, others, kept = counts(), counts(), {}
+        rows = len(spectra)
+        for frame, channel in ((0, 50), (1, 51), (rows // 2, 200), (rows - 1, 70)):
+            spectra[frame, channel] += 40000
+        spectra[3, 90] = np.nan
+        with patch.object(pl_peaks, "_BLOCK", 7):
+            for low, high in ((1.56, 1.6), (1.57, 1.62)):
+                for made, again in zip(pl_peaks.peak_energy_map(ENERGY, spectra, low, high, 31, 3, kept=kept),
+                                       pl_peaks.peak_energy_map(ENERGY, spectra, low, high, 31, 3)):
+                    np.testing.assert_array_equal(made, again)
+            for first, last in ((0, 1), (0, rows), (5, 9), (rows - 1, rows)):
+                np.testing.assert_array_equal(pl_peaks.without_spikes(spectra, first, last, kept), pl_peaks.without_spikes(spectra, first, last))
+            np.testing.assert_array_equal(pl_peaks.highest_spectrum(ENERGY, spectra, 31, 3, None, kept)[0], pl_peaks.highest_spectrum(ENERGY, spectra, 31, 3)[0])
+            self.assertEqual(len(kept["rays"][1]), 3, "Two side by side in neighbouring frames are no rays")
+            with patch.object(pl_peaks, "_search_spikes", side_effect=AssertionError("Searched again")):
+                pl_peaks.peak_energy_map(ENERGY, spectra, 1.58, 1.61, 31, 3, kept=kept)
+        scan = dict(mode="PL", Intensity=spectra)
+        first = pl_background.pl_counts(scan, {}).kept
+        self.assertIs(pl_background.pl_counts(scan, {}).kept, first)
+        self.assertIsNot(pl_background.pl_counts(dict(scan, Intensity=others), {}).kept, first, "Other spectra of the same scan")
 
     def test_the_filter_is_no_wider_than_the_peaks(self):
         coarse = np.linspace(1.55, 1.80, 90)

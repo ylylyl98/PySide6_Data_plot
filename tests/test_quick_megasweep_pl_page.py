@@ -164,8 +164,10 @@ def main(temp):
     assert page._point["ax"].get_xlim() == (1.75, 1.79) and page._point["ax"].get_ylim()[1] < heights[1], "The spectrum follows the energies of the cut"
 
     # Steps keep the other coordinate. A typed place goes to the nearest measured one.
+    draws = page._canvas.draw_count
     page.invoke("slice-next"); settle()
     assert shown() == (5., 5., 0.)
+    assert page._canvas.draw_count == draws + 1, "A step draws the page once"
     page.setParameter("cut_value", -3.7); settle()
     assert shown() == (-4., -4., 0.)
     page.setReferenceCoordinate("x", -1.); settle()

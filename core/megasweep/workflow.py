@@ -254,7 +254,26 @@ def slice_point_counts(dataset,parameters,values):
 
 
 def slice_choices(dataset,parameters):
-    """The fixed values worth a picture. Lines through the corners of a gate map hold only a few points."""
+    """The fixed values worth a picture. Lines through the corners of a gate map hold only a few points.
+
+    The page asks for them with every change of its fields, so those of a loaded scan are kept with it.
+    """
+    if dataset['mode']=='Transport': return _slice_choices(dataset,parameters)
+    p=_params(parameters,dataset)
+    key=_cut_key(p)
+    known=dataset.setdefault('_slice_choices',{})
+    if key not in known:
+        if len(known) >= 8: known.pop(next(iter(known)))
+        known[key]=tuple(_slice_choices(dataset,p))
+    return list(known[key])
+
+
+def _cut_key(p):
+    """What decides where the cuts of a scan are and which points belong to them."""
+    return tuple(p[k] for k in ('cut_type','ratio','epsilon','min_points','tg_is_y','convention','exact_coordinates'))
+
+
+def _slice_choices(dataset,parameters):
     try:
         values=slice_values(dataset,parameters)
     except ValueError:
@@ -291,7 +310,7 @@ def slice_range(dataset,parameters):
     Kept with the dataset, as each step asks again. None stands for an axis without a range.
     """
     p=_params(parameters,dataset)
-    key=tuple(p[k] for k in ('cut_type','ratio','epsilon','min_points','tg_is_y','convention','exact_coordinates'))
+    key=_cut_key(p)
     known=dataset.setdefault('_slice_range',{})
     if key not in known:
         energy=np.unique(dataset['energy'][measured_channels(dataset)])
@@ -588,7 +607,8 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
             values=a.compute_intensity_map(dataset,lo,hi,baseline); label='Total PL'
     elif view=='peak' and p['peak_method']=='range':
         from .pl_peaks import peak_energy_map
-        values,window=peak_energy_map(energy,pl_background.pl_counts(dataset,p).rows,lo,hi,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
+        counts=pl_background.pl_counts(dataset,p)
+        values,window=peak_energy_map(energy,counts.rows,lo,hi,int(p['sg_window']),int(p['sg_poly']),kept=counts.kept); label='Peak energy (eV)'
         diagnostics.update(peak_method='local maximum in the energy range',sg_window_used=window,peak_points=int(np.isfinite(values).sum()))
     elif view=='peak': values=a.compute_peak_energy_map(dict(dataset,Intensity=pl_background.pl_counts(dataset,p).rows[:]),int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
     elif view in ('rc_p2p','rc_peak') and follows_peak(p):
@@ -1029,7 +1049,7 @@ def pl_preview(dataset,parameters,frame=None,cancelled=None):
     p=_params(parameters, dataset); energy=dataset['energy']; settings=int(p['sg_window']),int(p['sg_poly'])
     counts=pl_background.pl_counts(dataset,p)
     if dataset.get('_highest',(None,))[0]!=(settings,counts.key):
-        dataset['_highest']=(settings,counts.key),*highest_spectrum(energy,counts.rows,*settings,cancelled)
+        dataset['_highest']=(settings,counts.key),*highest_spectrum(energy,counts.rows,*settings,cancelled,counts.kept)
     _,highest,smoothing=dataset['_highest']
     baseline=float(p['baseline'])
     if counts.dark is not None: baseline=None  # It is subtracted already, or there is none.

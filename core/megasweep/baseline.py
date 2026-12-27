@@ -134,6 +134,7 @@ class Counts:
     """The spectra that a result shows, and what was subtracted from them."""
     rows: object
     dark: DarkSpectrum | None = None   # None: earlier methods, which leave the spectra as they are
+    kept: dict | None = None  # What was found in these spectra once, see pl_peaks.
 
     @property
     def subtracted(self):
@@ -156,9 +157,19 @@ def pl_counts(dataset, parameters):
     """The spectra of a PL scan as these parameters show them, on the page and in every export."""
     counts = dataset["Intensity"]
     if dataset["mode"] != "PL" or not uses_dark(parameters):
-        return Counts(counts)
+        return Counts(counts, kept=_kept(dataset, "raw"))
     dark = dark_spectrum(dataset)
-    return Counts(counts if dark.problem else _Subtracted(counts, dark.background), dark)
+    if dark.problem:
+        return Counts(counts, dark, _kept(dataset, "raw"))
+    return Counts(_Subtracted(counts, dark.background), dark, _kept(dataset, (DARK, VERSION)))
+
+
+def _kept(dataset, key):
+    """A place for results that hold for all spectra of this scan. Other spectra never get them."""
+    whole = dataset.get("_kept_of_counts")
+    if whole is None or whole[0] is not dataset["Intensity"]:
+        whole = dataset["_kept_of_counts"] = dataset["Intensity"], {}
+    return whole[1].setdefault(key, {})
 
 
 def flat_baseline(dataset, low, high):

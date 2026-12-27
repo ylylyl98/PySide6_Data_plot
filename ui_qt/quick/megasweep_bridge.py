@@ -201,6 +201,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._session_directory = Path(session_directory) if session_directory else settings_storage_dir(settings) / 'megasweep-sessions'
         self._legacy_directory = None if session_directory else Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)) / 'MegasweepAnalysis' / 'sessions'
         self._dataset_cache = {}
+        self._known_paths = {}
         self._states = {mode: new_state(mode) for mode in ('PL', 'Reflection', 'Transport')}
         self._restore_locations()
         self._mode = 'PL'
@@ -241,13 +242,19 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._ratio_wanted = False  # Doping and E-field were asked for before the ratio was known.
         self._same_scale = settings.value('quick/megasweep/same_color_scale', True, type=bool)
 
-    @staticmethod
-    def _existing_path(value, *, directory):
+    def _existing_path(self, value, *, directory):
+        """The snapshot asks several times for each action, and on a network drive every answer takes time."""
         if not value: return ''
+        key, now = (str(value), directory), perf_counter()
+        known = self._known_paths.get(key)
+        if known and now - known[1] < 1: return known[0]
         try:
             path = Path(str(value)).expanduser().resolve()
-            return str(path) if (path.is_dir() if directory else path.is_file()) else ''
-        except (OSError, ValueError, TypeError): return ''
+            found = str(path) if (path.is_dir() if directory else path.is_file()) else ''
+        except (OSError, ValueError, TypeError): found = ''
+        if found: self._known_paths[key] = found, now
+        else: self._known_paths.pop(key, None)
+        return found
 
     def _restore_locations(self):
         for mode, state in self._states.items():
@@ -1192,7 +1199,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         from core.megasweep.workflow import slice_choices
         now = values['cut_value']
         ahead = [value for value in slice_choices(data, values) if (value - now) * direction > 1e-9 * max(1e-3, abs(now))]
-        if ahead: self.setParameter('cut_value', min(ahead, key=lambda value: abs(value - now)))
+        if ahead:
+            self._clicked = True  # Answered at once, and the page is drawn once.
+            try: self.setParameter('cut_value', min(ahead, key=lambda value: abs(value - now)))
+            finally: self._clicked = False
 
     def _reference_point(self):
         preview = self._point_preview()

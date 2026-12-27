@@ -114,7 +114,7 @@ def _point_places(figure, maps, curves, spectrum):
     corner = bool(curves and spectrum)
     # The curves are as wide as the colors under them need it.
     beside = min(.45, max(.3, 2.6 / room)) * 5 / (1 - min(.45, max(.3, 2.6 / room))) if curves else 0
-    ratios = [5, *[beside / curves] * curves, *([] if corner else [.16])]
+    ratios = [5, *[beside / max(1, curves)] * curves, *([] if corner else [.16])]
     grid = right.subgridspec(1 + spectrum, len(ratios), width_ratios=ratios, **(dict(height_ratios=heights) if spectrum else {}))
     return (places, grid[0, 0], [grid[0, 1 + i] for i in range(curves)], grid[1, 0] if spectrum else None,
             None if corner else grid[0, len(ratios) - 1], corner)
@@ -229,7 +229,7 @@ class MegasweepPlotMixin:
     _corner = {}  # The room for the fields of the colors.
     _show_spectrum = True  # Under the cut. Folded away, the cut has its room.
     _cut_hand = False
-    _clicked = False  # A click is answered at once. Steps and a drag wait for the last value.
+    _clicked = False  # A click or a step is answered at once. A drag waits for the last value.
     _spectra_zoom = None, None  # The scan and the energies that are shown of its spectra, if not all.
 
     def _need_canvas(self):
