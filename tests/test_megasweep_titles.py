@@ -62,6 +62,14 @@ class TitleTests(unittest.TestCase):
         self.assertEqual(name_conditions(SCAN)[0].sample, name_conditions(REFERENCE)[0].sample)
         self.assertIsNone(name_conditions("YZ900MEGASWEEPS_p6.csv")[0].sample)
 
+    def test_the_light_and_the_time_are_no_point(self):
+        for name, point, temperature in (("$YZ900$~bg-6to6x9_tg-6to6x9~$PL633nm2uw1s$~$6Kp2$_PIXIS.csv", "p2", "6 K"), ("YZ900~1.6Kpa~pl532nm5uW.csv", "pa", "1.6 K"),
+                                         ("YZ900_1p6Kp12_PIXIS.csv", "p12", "1.6 K"), ("YZ900~pl633nm2uW1s.csv", "", ""), ("YZ900~power2uW~pl0.5sx20~6K.csv", "", "6 K"),
+                                         ("YZ900_pump633nm_p4_4K.csv", "p4", "4 K"), ("YZ900_4KPL_p3.csv", "p3", "4 K"), ("YZ900~p6~p1p5uW.csv", "p6", "")):
+            with self.subTest(name=name):
+                found = scan_conditions(name)
+                self.assertEqual((found["point"], found["temperature"]), (point, temperature))
+
     def test_lines_break_between_conditions(self):
         self.assertEqual(in_lines("YZ900 · p6 · RC at 1.6 eV · PIXIS · N background", 2), "YZ900 · p6 · RC at 1.6 eV\nPIXIS · N background")
         self.assertEqual(len(in_lines("one two three four", 2).splitlines()), 2)

@@ -69,7 +69,7 @@ class RuleTests(unittest.TestCase):
                            (dataset(counts, mixed_conditions="exposure times"), "mixes exposure times")):
             result = workflow.analyze(data, dict(view="intensity", energy_min=1.5, energy_max=1.6, pl_background=DARK))
             self.assertIn(text, result["diagnostics"]["background"]["reason"])
-            self.assertEqual(result["signal_label"], "PL counts, background not subtracted")
+            self.assertEqual(result["signal_label"], "Total PL (counts, background not subtracted)")
             self.assertEqual(np.nanmin(result["z"]) % 600, 0)
 
 

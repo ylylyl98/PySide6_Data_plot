@@ -144,7 +144,8 @@ def _scans(found, folder, since, known, postponed, unfit):
     """Look at the two-dimensional PL scans of a sample whose other files are all saved.
 
     Their list needs every folder of the sample, so it is not taken each time. Returns the state or None."""
-    from core.megasweep.auto_export import LOOK_AGAIN, inventory, survey
+    from core.megasweep.auto_export import LOOK_AGAIN, STAGING, clean, inventory, survey
+    from core.optical_auto import Lease
     from ui_qt.quick.drr_auto_process import _holds_samples
     before = known.get((folder, _SCANS))
     if before is not None and time() < before.look:
@@ -158,6 +159,9 @@ def _scans(found, folder, since, known, postponed, unfit):
     else:
         seen, judged = survey(root, since=since, postponed=postponed, unfit=unfit, listed=listed)
         state = _ScanState(root, seen.token, seen.item, seen.skipped, seen.recheck, judged=frozenset(judged))
+    if state.item is None and root.joinpath(*STAGING).is_dir() and (lease := Lease()).hold(root, create=False):
+        try: clean(root)   # The scan was saved by hand meanwhile, or is gone.
+        finally: lease.release()
     # A slow drive is asked less often.
     return replace(state, look=0. if state.item else time() + max(LOOK_AGAIN, 20 * (time() - begun)))
 

@@ -1,5 +1,5 @@
 """Agg-only plot presentation for Megasweep Quick."""
-from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, place_decimals
+from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, place_decimals, take_frame
 
 
 def auto_map_limits(result):
@@ -78,18 +78,50 @@ def _cut_places(figure, pair=False):
     return [maps[0], maps[1]], [cut[0], cut[1], cut[2]]
 
 
-def _point_places(figure, pair):
-    """The same with the spectrum of one point under the cut. The curves need a wide window."""
+def _point_places(figure, maps, curves, spectrum):
+    """The maps, the cut with its curves close beside it, and the spectrum of one point under the cut in the same column.
+
+    Returns the places, that of an upright color scale, and whether the corner under the curves is free for the colors.
+    """
     width, height = figure.get_size_inches()
-    if width < height:
-        rows = figure.add_gridspec(3, 1, height_ratios=(3, 4, 3))
-        maps, right = rows[0].subgridspec(1, 2 if pair else 1), rows[1:].subgridspec(2, 1, height_ratios=(4, 3))
-        return [maps[0, i] for i in range(1 + pair)], [right[0]], right[1]
-    columns = figure.add_gridspec(1, 2, width_ratios=(2, 3))
-    maps = columns[0].subgridspec(1 + pair, 1)
-    curves = pair and width >= 11
-    right = columns[1].subgridspec(2, 3 if curves else 1, height_ratios=(4, 3), **(dict(width_ratios=(5, 1.3, 1.3)) if curves else {}))
-    return [maps[i] for i in range(1 + pair)], [right[0, i] for i in range(3 if curves else 1)], right[1, 0]
+    heights = (4, 3) if height >= 5 else (3, 2)  # On a small screen the cut needs the room.
+    if maps and width < height:
+        rows = figure.add_gridspec(2, 1, height_ratios=(3, 7 if spectrum else 4))
+        places, right, curves, room = rows[0].subgridspec(1, maps), rows[1], 0, width
+        places = [places[0, i] for i in range(maps)]
+    elif maps:
+        columns = figure.add_gridspec(1, 2, width_ratios=(2, 3.4))
+        places, right, room = columns[0].subgridspec(maps, 1), columns[1], .63 * width
+        places = [places[i] for i in range(maps)]
+    else: places, right, room = [], figure.add_gridspec(1, 1)[0], width
+    corner = bool(curves and spectrum)
+    # The curves are as wide as the colors under them need it.
+    beside = min(.45, max(.3, 2.6 / room)) * 5 / (1 - min(.45, max(.3, 2.6 / room))) if curves else 0
+    ratios = [5, *[beside / curves] * curves, *([] if corner else [.16])]
+    grid = right.subgridspec(1 + spectrum, len(ratios), width_ratios=ratios, **(dict(height_ratios=heights) if spectrum else {}))
+    return (places, grid[0, 0], [grid[0, 1 + i] for i in range(curves)], grid[1, 0] if spectrum else None,
+            None if corner else grid[0, len(ratios) - 1], corner)
+
+
+def _short_numbers(axis, values, label):
+    """Sums of counts are long numbers. Their power of ten stands in the name, where it covers nothing."""
+    import numpy as np
+    largest = np.nanmax(np.abs(values)) if np.isfinite(values).any() else 0
+    power = int(np.floor(np.log10(largest))) if largest else 0
+    if abs(power) < 4: return label
+    axis.set_major_formatter(lambda value, _: f'{value / 10. ** power:g}')
+    name, comma, rest = label.partition(',')
+    return f"{name} (×10{str(power).translate(str.maketrans('-0123456789', '⁻⁰¹²³⁴⁵⁶⁷⁸⁹'))}){comma}{rest}"
+
+
+def _title_in_gap(ax, free):
+    """The title takes no room of its own while the names of the curves leave a gap for it."""
+    def tightbbox(*args, measure=ax.get_tightbbox, **more):
+        shown = ax.title.get_visible()
+        ax.title.set_visible(shown and not free())
+        try: return measure(*args, **more)
+        finally: ax.title.set_visible(shown)
+    ax.get_tightbbox = tightbbox
 
 
 def _pair_places(figure):
@@ -139,7 +171,8 @@ class _CutMap:
             low, high = auto_map_limits(part)
             draw_map(ax, part, cmap=cmap, vmin=low, vmax=high, log=log)
             ax.set(xlabel=part['x_label'], ylabel=part['y_label'])
-            if len(axes) > 1: ax.set_title(part['signal_label'], fontsize=10)
+            if part['mode'] == 'PL': ax.set_title(part.get('quantity', part['signal_label']), fontsize=10)
+            elif len(axes) > 1: ax.set_title(part['signal_label'], fontsize=10)
             ax.set_navigate(False)
             self._limits = ax.get_xlim(), ax.get_ylim()
             self._lines += ax.plot([], [], color=CUT_COLOR, linewidth=2, scalex=False, scaley=False,
@@ -174,6 +207,8 @@ class MegasweepPlotMixin:
     _cut_curves = ()
     _cut_drag = False
     _point = None  # The spectrum of one point beside its cut, with what moves when another point is chosen.
+    _corner = {}  # The room for the fields of the colors.
+    _show_spectrum = True  # Under the cut. Folded away, the cut has its room.
     _cut_hand = False
     _clicked = False  # A click is answered at once. Steps and a drag wait for the last value.
     _spectra_zoom = None, None  # The scan and the energies that are shown of its spectra, if not all.
@@ -189,12 +224,12 @@ class MegasweepPlotMixin:
         for name, act in (('button_press_event', self._press_cut), ('motion_notify_event', self._drag_cut),
                           ('button_release_event', self._release_cut), ('resize_event', self._place_cut),
                           ('button_press_event', self._press_range), ('motion_notify_event', self._move_range),
-                          ('button_release_event', self._release_range)):
+                          ('button_release_event', self._release_range), ('draw_event', self._tell_corner)):
             self._canvas.mpl_connect(name, act)
 
     def _clear_figure(self):
         self._cut_map, self._pair_axes, self._cut_curves, self._point = None, (), (), None
-        self._mark_artists = []
+        self._mark_artists, self._range_span = [], None
         if self._pointer is not None: self._pointer.close()
         self._pointer = None
         zoom = self._spectra_zoom
@@ -335,40 +370,103 @@ class MegasweepPlotMixin:
         self._pointer = _LinkedPointer(self._canvas, (ax, other))
 
     def _draw_curves(self, fig, ax, places):
-        """What both maps say along the cut, each on its own axis."""
+        """What the maps say along the cut, each on its own axis."""
         curves = []
         for place, (values, label) in zip(places, self._result['_curves']):
             side = fig.add_subplot(place, sharey=ax)
             side.plot(values, self._result['data']['axis_values'], '.-', color=CUT_COLOR, markersize=3, linewidth=1)
-            side.set_xlabel(label.replace('Tracked RC ', 'Tracked RC\n').replace(' (', '\n('), fontsize=9)
+            label = label.replace('Tracked RC ', 'Tracked RC\n').replace(' (', '\n(').replace(', ', ',\n')
+            side.set_xlabel(_short_numbers(side.xaxis, values, label), fontsize=9)
             side.tick_params(labelleft=False, labelsize=8)
             side.locator_params(axis='x', nbins=2)
-            side.ticklabel_format(axis='x', style='sci', scilimits=(-5, 5))  # Sums of counts are long numbers.
             curves.append(side)
         self._cut_curves = curves
 
     def _place_point(self, figure):
-        """Put the maps, the cut, its curves and the spectrum where this window has room for them."""
-        axes, curves = self._cut_map.axes if self._cut_map is not None else (), self._cut_curves
-        places, cut_places, below = _point_places(figure, len(axes) > 1)
-        for ax, place in zip((*axes, figure.axes[0], *curves, self._point['ax']), (*places, *(cut_places + cut_places[:1] * 2)[:1 + len(curves)], below)):
-            ax.set_subplotspec(place)
-        for ax in curves:
-            ax.set_visible(len(cut_places) > 1); ax.set_in_layout(len(cut_places) > 1)
+        """Put the maps, the cut, its curves, the spectrum and the colors where this window has room for them."""
+        axes, curves, point = self._cut_map.axes if self._cut_map is not None else (), self._cut_curves, self._point
+        shown = self._show_spectrum and figure.get_size_inches()[1] >= 2.6
+        maps, cut, sides, below, upright, corner = _point_places(figure, len(axes), len(curves), shown)
+        for ax, place in zip((*axes, figure.axes[0], *curves), (*maps, cut, *(sides or [None] * len(curves)))):
+            if place is not None: ax.set_subplotspec(place)
+        if shown: point['ax'].set_subplotspec(below)
+        if upright is not None: point['upright'].set_subplotspec(upright)
+        for ax, visible in ((point['ax'], shown), *((side, bool(sides)) for side in curves), (point['upright'], not corner), (point['level'], corner)):
+            ax.set_visible(visible)
+            ax.set_in_layout(visible and ax is not point['level'])
+        figure.axes[0].xaxis.label.set_visible(not shown)
+        name = point['ax'].yaxis.label
+        name.set(text=getattr(name, '_before_fit', (None,))[0] or name.get_text(), fontsize=10 if figure.get_size_inches()[1] >= 5 else 8)
+        name._before_fit = None, None, None  # Fitted again from this size.
+        figure.axes[0].tick_params(labelbottom=not shown)  # The same energies stand under the spectrum.
+
+    def _level_place(self, ax, renderer):
+        """The color scale in the corner: under the curves and as high as the top of the spectrum."""
+        from matplotlib.transforms import Bbox
+        left, right, spectrum = self._cut_curves[0].get_position(), self._cut_curves[-1].get_position(), self._point['ax'].get_position()
+        width, height = ax.figure.get_size_inches()
+        high = min(.25, max(.13, .1 * spectrum.height * height)) / height
+        return Bbox.from_extents(left.x0 + .1 / width, spectrum.y1 - high, right.x1 - .12 / width, spectrum.y1)  # Room for half of the outer numbers.
+
+    def _free_corner(self):
+        """Where the page puts the fields of the colors, as parts of the plot. Empty without such a corner."""
+        point = self._point
+        if point is None or not point['level'].get_visible(): return {}
+        figure = self._canvas.figure
+        bar, spectrum = self._level_place(point['level'], None), point['ax'].get_position()
+        left = self._cut_curves[0].get_position().x0
+        top = bar.y0 - .3 / figure.get_size_inches()[1]  # Below the numbers of the scale.
+        return dict(x=float(left), y=float(1 - top), width=float(self._cut_curves[-1].get_position().x1 - left), height=float(top - .04 / figure.get_size_inches()[1]))
+
+    def _tell_corner(self, _=None):
+        corner = self._free_corner()
+        if corner != self._corner:
+            self._corner = corner
+            self.colorCornerChanged.emit()
 
     def _add_point(self, fig, cut_axes):
         """The spectrum of the chosen point under its cut, on the same energies."""
         data = self._result['_spectrum']
         ax = fig.add_subplot(212, sharex=cut_axes)
-        self._point = dict(ax=ax, line=None, row=cut_axes.axhline(0, color=CUT_COLOR, linestyle='--', linewidth=1.2))
+        rows = [part.axhline(0, color=CUT_COLOR, linestyle='--', linewidth=1.2) for part in (cut_axes, *self._cut_curves)]
+        upright, level = fig.add_subplot(212), fig.add_axes((0, 0, 1, 1))
+        level.set_axes_locator(self._level_place)
+        image = cut_axes.collections[0]
+        fig.colorbar(image, cax=upright, label=self._result.get('signal_label', ''))
+        fig.colorbar(image, cax=level, orientation='horizontal')
+        level.tick_params(labelsize=8)
+        if not self._logs(self._result): level.locator_params(axis='x', nbins=5)
+        self._point = dict(ax=ax, line=None, measured=[], rows=rows, upright=upright, level=level)
         self._place_point(fig)
-        self._point['line'] = self._draw_pl_lines(ax, data, alone=False)
-        cut_axes.xaxis.label.set_visible(False)
-        cut_axes.tick_params(labelbottom=False)
+        _title_in_gap(ax, level.get_visible)
+        if 'background' in data:
+            self._point['line'], = ax.plot(data['energy'], data['shown'], linewidth=1.2)
+            ax.set_ylabel(data['signal_label'])
+        else: self._point['line'] = self._draw_pl_lines(ax, data, alone=False)
         ax.set_xlabel('Energy (eV)')
         self._fit_point()
         ax.callbacks.connect('xlim_changed', self._fit_point)
         self._mark_point()
+        self._measure_point()
+
+    def _measure_point(self):
+        """The range or the energy of the map on this reflection spectrum, and what is measured there."""
+        data, ax = self._result['_spectrum'], self._point['ax']
+        if 'background' not in data: return
+        from core.megasweep.figure_text import fit_title
+        for artist in self._point['measured']: artist.remove()
+        limits, automatic, before = ax.get_xlim(), ax.get_autoscalex_on(), set(ax.get_children())
+        self._range_span = None
+        ax.set_title('')
+        self._mark_rc_measurement(ax, data)
+        said = [ax.get_title()]
+        if legend := ax.get_legend():  # Its room belongs to the spectrum. The triangles need no name.
+            said += [text.get_text() for text in legend.get_texts() if text.get_text() not in ('Minimum', 'Maximum')]
+            legend.remove()
+        self._point['measured'] = [artist for artist in ax.get_children() if artist not in before]
+        ax.set_xlim(limits, auto=automatic)  # The energies belong to the cut.
+        title = ' · '.join(filter(None, (self._place_of(data).removeprefix(' · '), *said)))
+        fit_title(ax.title, title, .4 * ax.figure.bbox.width, size=10, smallest=8, lines=2)
 
     def _fit_point(self, _=None):
         """The heights of this spectrum in the shown energies."""
@@ -388,7 +486,7 @@ class MegasweepPlotMixin:
         cut, point = self._result['data'], self._point
         rows = (cut['frames'] == data['frame']).nonzero()[0]
         if not len(rows): rows = [int((abs(cut['x_sel'] - data['x']) + abs(cut['y_sel'] - data['y'])).argmin())]
-        point['row'].set_ydata([cut['axis_values'][rows[0]]] * 2)
+        for line in point['rows']: line.set_ydata([cut['axis_values'][rows[0]]] * 2)
         point['ax'].set_title(self._place_of(data).removeprefix(' · '), fontsize=10)
         if self._cut_map is not None:
             x, y, beside = data['x'], data['y'], self._result['_map_of_cut']['parameters']
@@ -417,15 +515,16 @@ class MegasweepPlotMixin:
         # A chosen repeat of the same point stays.
         same = frame is not None and scan['x_data'][frame] == cut['x_sel'][row] and scan['y_data'][frame] == cut['y_sel'][row]
         state['preview_frame'] = frame if same else int(cut['frames'][row])
-        self._take_frame(data, state['preview_frame'])
+        take_frame(data, state['preview_frame'])
 
     def _show_point(self, frame):
         """Another spectrum beside the same cut. Nothing is calculated or laid out again."""
         data = self._result['_spectrum']
         self._state['preview_frame'] = frame
-        self._take_frame(data, frame)
-        self._point['line'].set_ydata(data['raw'])
+        take_frame(data, frame)
+        self._point['line'].set_ydata(data['shown'])
         self._mark_point()
+        self._measure_point()
         self._draw_marks()
         self._fit_point()
         self._canvas.draw_idle()
@@ -455,8 +554,8 @@ class MegasweepPlotMixin:
             result = self._result
             values = self._state['values']
             beside = result.get('_map_of_cut') is not None
-            pair = 'second' in result
-            places, cut_places = (_cut_places(fig, '_curves' in result) if beside else
+            pair, pair_beside = 'second' in result, beside and len(maps_of(result['_map_of_cut'])) > 1
+            places, cut_places = (_cut_places(fig, pair_beside) if beside else
                                   (_pair_places(fig),) * 2 if pair else (None, [111]))
             ax = fig.add_subplot(cut_places[0])
             if result.get('kind') in ('curve', 'line'):
@@ -464,12 +563,12 @@ class MegasweepPlotMixin:
             else:
                 low, high = self._map_color_limits()
                 image = draw_map(ax, result, cmap=values['cmap'], vmin=low, vmax=high, log=self._logs(result))
-                fig.colorbar(image, ax=ax, label=result.get('signal_label', ''))
+                if '_spectrum' not in result: fig.colorbar(image, ax=ax, label=result.get('signal_label', ''))
             ax.set(xlabel=result.get('x_label', ''), ylabel=result.get('y_label', ''))
             title = result.get('title', '')
             if beside:
                 self._fit_title(fig, title)
-                if '_curves' in result: self._draw_curves(fig, ax, cut_places[1:])
+                if '_curves' in result: self._draw_curves(fig, ax, cut_places[1:] or [122])
                 self._add_cut_map(places)
             elif not pair:
                 self._fit_title(fig, title)
@@ -618,9 +717,11 @@ class MegasweepPlotMixin:
         view = params['view']
         energy = preview['energy']
         rc = preview['rc']
+        derived = preview['shown'] is not rc  # The values are those of RC, not of its derivative.
         if view == 'rc_energy':
             target = params['energy_target']
             ax.axvline(target, linestyle='--', color='gray')
+            if derived: return
             if energy.min() <= target <= energy.max() and np.isfinite(energy).sum() >= 2:
                 value = compute_rc_at_energy_map(rc[None, :], energy, target)[0]
                 ax.plot(target, value, 'o', label=f'{target:.5g} eV · RC {value:.5g}')
@@ -634,6 +735,7 @@ class MegasweepPlotMixin:
         self._range_span = ax.axvspan(lo, hi, alpha=0.10)
         from ui_qt.quick.megasweep_range_text import RangeNumbers
         ax.add_artist(RangeNumbers(self._range_span))
+        if derived: return
         indices = np.flatnonzero((energy >= lo) & (energy <= hi) & np.isfinite(rc))
         if not len(indices):
             ax.set_title('No valid RC in the selected window')

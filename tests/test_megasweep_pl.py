@@ -34,7 +34,7 @@ def write_scan(root, light=""):
     folder = root / "megasweep"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"YZ900~bg-6to6x17_tg-6to6x17{light}~760nm_0.1sx20~pa_PIXIS.csv"
-    with path.open("w", newline="") as stream:
+    with path.open("w", newline="", encoding="utf-8") as stream:
         rows = csv.writer(stream)
         rows.writerow(["Vbg_axis_a_set", "Vtg_axis_b_set", *(f"{w:.5f}" for w in 1239.841984 / ENERGY)])
         measured = counts()
@@ -102,16 +102,16 @@ class PlPeakTests(unittest.TestCase):
                     export_result(part, Path(folder) / "out")
             saved = {p.name.split("PIXIS_")[1]: p for p in (Path(folder) / "out").glob("*.png")}
             self.assertEqual(set(saved), {f"{kind}_{window}eV.png" for kind in ("pl_intensity", "peak_energy") for window in ("1.6-1.64", "1.645-1.68")})
-            stated = {name: fields(png, json.loads(png.with_suffix(".json").read_text())) for name, png in saved.items()}
+            stated = {name: fields(png, json.loads(png.with_suffix(".json").read_text(encoding="utf-8"))) for name, png in saved.items()}
             self.assertEqual({(f["map_quantity"], f.get("map_method"), *f["energy_range_ev"]) for f in stated.values()},
                              {(q, m, *r) for q, m in (("intensity", None), ("peak", "local_maximum")) for r in ((1.6, 1.64), (1.645, 1.68))})
-            title = json.loads(saved["pl_intensity_1.6-1.64eV.png"].with_suffix(".json").read_text())["title"]
-            self.assertIn("PL intensity 1.6–1.64 eV", title)
+            title = json.loads(saved["pl_intensity_1.6-1.64eV.png"].with_suffix(".json").read_text(encoding="utf-8"))["title"]
+            self.assertIn("Total PL, 1.6–1.64 eV", title)
             old = analyze(data, dict(view="peak"))
             np.testing.assert_array_equal(old["data"]["z_flat"], compute_peak_energy(data["Intensity"], data["energy"])[old["data"]["idx_flat"]])
             files = export_result(old, Path(folder) / "out")
             self.assertTrue(files[1].endswith("PIXIS_peak.png"))
-            recipe = json.loads(Path(files[2]).read_text())
+            recipe = json.loads(Path(files[2]).read_text(encoding="utf-8"))
             self.assertNotIn("peak_method", recipe["parameters"])
             self.assertFalse({"energy_range_ev", "map_method"} & set(fields(Path(files[1]), recipe)))
 
@@ -124,7 +124,7 @@ class PlPeakTests(unittest.TestCase):
             references = root / "Initial Data" / "REF"
             references.mkdir(parents=True)
             reference = references / "YZ900_pa_760nm_0.1sx20_Nback_PIXIS.csv"
-            reference.write_text("\n".join(",".join(f"{v:.5f}" for v in row) for row in (1239.841984 / ENERGY, np.full(ENERGY.size, 900.))) + "\n")
+            reference.write_text("\n".join(",".join(f"{v:.5f}" for v in row) for row in (1239.841984 / ENERGY, np.full(ENERGY.size, 900.))) + "\n", encoding="utf-8")
             self.assertIn(reference.name, reflection_hint(scan))
             self.assertEqual(reflection_hint(green), "")
 
@@ -216,7 +216,7 @@ def main(temp):
     page.invoke("return-to-map")
     settle()
     place = page._result["second"]["data"]["z_flat"]
-    assert "PL intensity 1.6–1.64 eV" in page._result["title"] and "PL peak energy 1.6–1.64 eV" in page._result["second"]["title"]
+    assert "Total PL, 1.6–1.64 eV" in page._result["title"] and "Peak energy, 1.6–1.64 eV" in page._result["second"]["title"]
     assert np.isnan(place).any() and np.nanmin(place) > 1.60 and np.nanmax(place) < 1.64
     assert find("app_parameter_p2p_mode_peak") is None
     assert page.snapshot["coordinateButtons"] and find("megasweep_return_to_map").isVisible()

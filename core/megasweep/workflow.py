@@ -473,6 +473,7 @@ def analyze(dataset,parameters,background_paths=(),cancelled=None):
             scale,info=_estimate_reference_scale(p, spectra[frame], bg, dataset['energy'])
             diagnostics.update(background_scale=scale,background_scale_info=info,background_scale_frame=frame)
         diagnostics['background_scale']=float(scale)
+        base['_reference']=bg,float(scale)
         if follows_peak(p):
             from .peak_maps import scan_peaks
             tracked=scan_peaks(dataset,bg,p,cancelled),float(scale)
@@ -527,7 +528,7 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
     if view=='intensity':
         counts=pl_background.pl_counts(dataset,p)
         if counts.dark is not None:
-            values,raw_sum,below=pl_background.integrate(dataset,counts,lo,hi); label=counts.label
+            values,raw_sum,below=pl_background.integrate(dataset,counts,lo,hi); label=pl_background.total(counts.label)
             columns=dict(raw_counts=raw_sum,background_counts=np.full(len(values),below))
             diagnostics['incomplete_points']=int(np.isfinite(dataset['Intensity']).any(axis=1).sum()-np.isfinite(values).sum())
         else:
@@ -536,7 +537,7 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
                 baseline,info=pl_background.flat_baseline(dataset,lo,hi)
                 diagnostics.update(baseline=baseline,baseline_info=info)
             diagnostics['baseline']=float(baseline)
-            values=a.compute_intensity_map(dataset,lo,hi,baseline); label='PL intensity'
+            values=a.compute_intensity_map(dataset,lo,hi,baseline); label='Total PL'
     elif view=='peak' and p['peak_method']=='range':
         from .pl_peaks import peak_energy_map
         values,window=peak_energy_map(energy,pl_background.pl_counts(dataset,p).rows,lo,hi,int(p['sg_window']),int(p['sg_poly'])); label='Peak energy (eV)'
@@ -573,13 +574,12 @@ def _analysis_map(dataset,p,base,spectra,diagnostics,tracked=None):
         quantity, base['export_label'] = rc_map_labels(p,diagnostics.get('tracked_side')=='dip')
         if diagnostics.get('tracked_p2p','direct')!='direct': quantity += ' · linear baseline'
     else:
-        quantity, base['export_label'] = 'PL intensity' if view=='intensity' else label.removesuffix(' (eV)'), view
+        quantity, base['export_label'] = 'Total PL' if view=='intensity' else label.removesuffix(' (eV)'), view
         if view=='intensity': base['column_label']='PL intensity'  # The table keeps its columns.
         if view=='intensity' or view=='peak' and p['peak_method']=='range':
             window='-'.join(f'{edge:.6f}'.rstrip('0').rstrip('.') for edge in (lo,hi))
             base['export_label']=f"{'pl_intensity' if view=='intensity' else 'peak_energy'}_{window}eV"
-            if view=='peak': quantity='PL peak energy'
-            quantity += f" {axis_text(lo,4)}–{axis_text(hi,4)} eV"
+            quantity += f", {axis_text(lo,4)}–{axis_text(hi,4)} eV"
     background=view.startswith('rc_')
     base.update(quantity=quantity,title=_conditions(dataset,p,quantity,background=background),
                 conditions=_conditions(dataset,p,background=background))
@@ -607,7 +607,7 @@ def full_spectrum_map(dataset,parameters,cancelled=None):
     """The PL intensity of the whole spectrum at every measured point, in the coordinates of the scan."""
     energy=dataset['energy'][np.isfinite(dataset['energy'])]
     result=analyze(dataset,dict(parameters,view='intensity',transformed=False,energy_min=float(energy.min())-1e-4,energy_max=float(energy.max())+1e-4),(),cancelled)  # Its first and last channel count.
-    quantity=result['quantity'].replace('PL intensity','PL intensity, full spectrum',1)
+    quantity='Total PL, full spectrum'
     result['diagnostics']['full_spectrum']=True
     return dict(result,quantity=quantity,title=result['title'].replace(result['quantity'],quantity,1),export_label=FULL_SPECTRUM)
 

@@ -4,6 +4,7 @@
     python scripts/check_megasweep_scan.py SCAN.csv --mode PL --range 1.62 1.66 --output FOLDER
     python scripts/check_megasweep_scan.py SCAN.csv --mode PL --range 1.62 1.66 --only-clicks --output FOLDER
 
+    python scripts/check_megasweep_scan.py SCAN.csv --background REFERENCE.csv --role n --only-clicks --output FOLDER
     python scripts/check_megasweep_scan.py SCAN.csv --mode PL --only-auto --output FOLDER
     python scripts/check_megasweep_scan.py SCAN.csv --mode PL --only-background --window 1.60 1.70 --window 1.75 1.80 --output FOLDER
 
@@ -423,7 +424,6 @@ class Check:
         """Click on the map beside the cut, on the cut itself, and step. Measure until the new picture is drawn."""
         from matplotlib.backend_bases import MouseButton, MouseEvent
         page, found = self.page, []
-        pl = self.args.mode == "PL"
         page.invoke("show-spectral-cut")
         self.settle()
         if page.snapshot["values"]["view"] != "slice" or page._cut_map is None: raise Skipped("This scan has no cut with a map beside it")
@@ -435,7 +435,7 @@ class Check:
 
         def shown():
             spectrum = page._result.get("_spectrum") if page._current() else None
-            return page._current() and not page.snapshot["busy"] and page._drawn[0] is page._result and (not pl or spectrum is not None and page._point is not None)
+            return page._current() and not page.snapshot["busy"] and page._drawn[0] is page._result and (spectrum is None or page._point is not None)
 
         def measure(kind, act):
             drawn.clear()
@@ -446,7 +446,8 @@ class Check:
                       and surface.property("paintedGeneration") == canvas.frame_generation, "The click")
             end = time.perf_counter()
             point = page.snapshot["referencePoint"]
-            found.append(dict(kind=kind, ms=round((end - start) * 1000, 1), handler_ms=round((answered - start) * 1000, 1), draws=len(drawn),
+            searching = self.args.mode == "Reflection" and page._peaks is not None and page._peaks["scan"] is None
+            found.append(dict(kind=kind, peaks_still_searched=searching, ms=round((end - start) * 1000, 1), handler_ms=round((answered - start) * 1000, 1), draws=len(drawn),
                               fixed=page.snapshot["values"]["cut_value"], **({"x": point["x"], "y": point["y"]} if point else {})))
 
         def press(ax, fx, fy):
@@ -460,7 +461,7 @@ class Check:
                 measure("map", lambda: press(page._cut_map.axes[0], *place))
                 if page.snapshot["values"]["cut_value"] == before: found[-1]["kind"] = "map, same cut"
                 if number in (0, 1): self.picture(f"click-{number + 1}")
-            if pl:
+            if page._point is not None:
                 for level in (.2, .5, .8): measure("cut", lambda: press(canvas.figure.axes[0], .5, level))
                 self.picture("click-on-cut")
             for action in ("slice-next", "slice-previous"): measure(action, lambda: page.invoke(action))

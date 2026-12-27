@@ -251,23 +251,27 @@ def _move(source, target):
             sleep(.5)
 
 
+def clean(root):
+    """Remove what a DPTK left that ended while it was saving. Only the holder of the lock uses this folder."""
+    shutil.rmtree(Path(root).joinpath(*STAGING), ignore_errors=True)
+
+
 def export(item, data, parameters, *, same_scale=True, cancelled=None):
     """Make what is missing and put it in its place. Returns the paths that a manual export would return."""
-    from core.provenance import sha256_file
+    clean(item.root)   # Each time from the start.
+    try:
+        return _export(item, data, parameters, same_scale, cancelled)
+    finally:
+        clean(item.root)
+
+
+def _export(item, data, parameters, same_scale, cancelled):
     from .baseline import pl_counts, save_table
     from .slice_export import _folder as series_folder, export_slices, series_settings
     from .workflow import export_result, full_spectrum_map
     wanted, final, staging = missing(item), _folder(item), _folder(item, STAGING)
     paths, moves = [], []
     if SLICES in wanted:
-        source = sha256_file(item.path)
-        for left in staging.iterdir() if staging.is_dir() else ():
-            settings = series_settings(left) if left.is_dir() else None
-            if settings is None or settings.get("source_sha256") != source:
-                shutil.rmtree(left) if left.is_dir() else left.unlink()   # Of an earlier version of this file.
-                continue
-            for part in left.glob(".*.tmp*"): part.unlink()
-            for part in left.glob(".movie-*"): part.unlink()
         made, notices = export_slices(data, parameters, (), staging, same_scale=same_scale, cancelled=cancelled)
         if notices:
             raise RuntimeError(" ".join(notices))   # A series without its movie is not whole. It is tried again.
@@ -286,7 +290,4 @@ def export(item, data, parameters, *, same_scale=True, cancelled=None):
     save_table(pl_counts(data, parameters).dark, final)
     for folder, target in moves:
         _move(folder, target)
-    shutil.rmtree(staging, ignore_errors=True)
-    try: staging.parent.rmdir()
-    except OSError: pass   # Another scan is still in it.
     return paths

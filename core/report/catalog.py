@@ -113,6 +113,10 @@ def _conditions(source, workflow):
     # The acquisition parser also accepts arbitrary p-prefixed spot IDs.
     # Remove reserved tokens so PIXIS or PL cannot become the measurement spot.
     name = re.sub(r"(?i)(?<![a-z0-9])(?:pixis|pl|power|pol(?:arization)?)(?![a-z0-9])", "_", name)
+    # Neither can the light and the time of a measurement in one word, such as pl633nm2uW1s. A spot behind a temperature,
+    # as in 6Kp2, is a word of its own.
+    name = re.sub(r"(?i)(?<![a-z0-9])p[a-z]*\d(?:[a-z0-9]|\.(?=\d))*?(?:nm|[mun\u00b5\u03bc]?w|[mun\u00b5\u03bc]?s|k|deg)(?:x?\d(?:[a-z0-9]|\.(?=\d))*)?(?![a-z0-9])", "_", name)
+    name = re.sub(r"(?i)(?<![a-z0-9.])(\d+(?:[.p]\d+)?K)(?=p(?:\d+|[a-km-z])(?![a-z0-9]))", r"\1_", name)
     conditions = parse_drr_acquisition_conditions(name)
     sample = conditions.sample or ""
     # Generic stems such as sample_4K.csv and sample_PL_KK.csv introduce

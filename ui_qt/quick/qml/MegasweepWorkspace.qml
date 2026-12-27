@@ -60,7 +60,7 @@ Rectangle {
             ToolbarButton { objectName: "megasweep_slice_next"; text: "Next ›"; description: "Next value"; visible: page.state.values && page.state.values.view === "slice" && !page.state.reflectionPreviewVisible; autoRepeat: true; enabled: page.state.canStepSlice ?? (!page.state.busy && !!page.state.sourceFile); onClicked: page.bridge.invoke("slice-next") }
             RowLayout {
                 spacing: 3
-                visible: page.state.mode === "PL" || page.state.mode === "Reflection" && (page.state.values?.view !== "slice" || page.state.reflectionPreviewVisible === true)
+                visible: page.state.mode !== "Transport"
                 Basic.Label { text: "Map quantity"; color: page.colors.text }
                 AppComboBox {
                     id: quantity
@@ -75,82 +75,96 @@ Rectangle {
                     enabled: !page.state.busy
                     Accessible.name: "Map quantity"
                     // The map beside a cut changes in its place.
-                    onActivated: index => page.bridge.setParameter(page.state.mode === "PL" && page.state.values?.view === "slice" ? "last_map_view" : "view", options[index].value)
+                    onActivated: index => page.bridge.setParameter(page.state.values?.view === "slice" && (page.state.mode === "PL" || !page.state.reflectionPreviewVisible) ? "last_map_view" : "view", options[index].value)
                 }
             }
             ToolbarButton { objectName: "megasweep_peak_marks"; text: "Peak marks"; visible: page.state.reflectionPreviewVisible === true || page.state.pointBeside === true; checked: page.state.peakMarks === true; onClicked: page.bridge.setPeakMarks(!checked) }
+            ToolbarButton { objectName: "megasweep_point_spectrum"; text: "Spectrum"; description: "Spectrum under the cut"; visible: page.state.pointBeside === true; checked: page.state.spectrumShown === true; onClicked: page.bridge.setSpectrumShown(!checked) }
             // Last, and with its room reserved: a second line of buttons would move the plot.
             ToolbarButton { objectName: "megasweep_cancel"; text: "Cancel"; enabled: page.state.busy === true; opacity: enabled ? 1 : 0; onClicked: page.bridge.invoke("cancel") }
         }
-        MegasweepMapLimits {
+        Item {
+            id: limitsRow
+            // Plain widths: in a layout, a line that wraps and its own width change each other without end.
+            // Without the colors, the chosen point has its place beside the limits. The plot is higher by a line.
+            readonly property bool together: plotLimits.inCorner && plotLimits.visible && width - plotLimits.axesWidth > 300
             Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.rightMargin: 8
-            bridge: page.bridge
-            colors: page.colors
-            active: !!page.state.inspectionVisible && !page.state.reflectionPreviewVisible && !page.state.error
-            enabled: !page.state.busy
-        }
-        Flow {
-            id: referencePicker
-            readonly property var point: page.state.referencePoint || ({})
-            readonly property bool picks: page.state.reflectionPreviewVisible === true || page.state.pointBeside === true
-            readonly property bool turns: page.state.coordinateButtons === true && !page.state.reflectionPreviewVisible
-            visible: picks || turns
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.topMargin: 4
-            spacing: 6
-            RowLayout {
-                objectName: "megasweep_coordinates"
-                visible: referencePicker.turns
-                spacing: 3
-                ToolbarButton { objectName: "megasweep_coordinates_gates"; text: "BG–TG"; checked: page.state.values?.transformed !== true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(false) }
-                ToolbarButton { objectName: "megasweep_coordinates_doping"; text: "Doping–E-field"; checked: page.state.values?.transformed === true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(true) }
+            readonly property real limitsHeight: plotLimits.visible ? plotLimits.implicitHeight : 0
+            implicitHeight: together ? Math.max(limitsHeight, referencePicker.visible ? referencePicker.implicitHeight : 0)
+                                     : limitsHeight + (referencePicker.visible ? 4 + referencePicker.implicitHeight : 0)
+            MegasweepMapLimits {
+                id: plotLimits
+                x: 8
+                width: limitsRow.together ? axesWidth : limitsRow.width - 16
+                height: implicitHeight
+                bridge: page.bridge
+                colors: page.colors
+                corner: colorCorner.visible ? colorCorner : null
+                pageSize: page.width + "x" + page.height
+                active: !!page.state.inspectionVisible && !page.state.reflectionPreviewVisible && !page.state.error
+                enabled: !page.state.busy
             }
-            Repeater {
-                model: ["x", "y"]
-                delegate: RowLayout {
-                    id: coordinate
-                    visible: referencePicker.picks
-                    required property string modelData
-                    readonly property string axis: modelData
-                    Basic.Label { text: coordinate.axis.toUpperCase() + " · " + (referencePicker.point[coordinate.axis + "Name"] || ""); color: page.colors.text }
-                    Basic.TextField {
-                        objectName: "megasweep_reference_" + coordinate.axis
-                        Layout.preferredWidth: 95
-                        implicitHeight: 26
-                        topPadding: 0
-                        bottomPadding: 0
-                        selectByMouse: true
-                        inputMethodHints: Qt.ImhFormattedNumbersOnly
-                        Accessible.name: "Sample " + coordinate.axis.toUpperCase() + " " + (referencePicker.point[coordinate.axis + "Name"] || "")
-                        Accessible.description: "Enter a coordinate to preview the nearest measured value."
-                        readonly property string measured: referencePicker.point[coordinate.axis + "Text"] ?? NumericFormat.exact(referencePicker.point[coordinate.axis])
-                        property bool edited: false
-                        onMeasuredChanged: if (!edited) text = measured
-                        Component.onCompleted: text = measured
-                        onTextEdited: edited = true
-                        onEditingFinished: {
-                            if (!edited) return
-                            let value = NumericFormat.parse(text)
-                            edited = false
-                            if (value !== undefined && referencePicker.picks)
-                                page.bridge.setReferenceCoordinate(coordinate.axis, value)
-                            text = measured
+            Flow {
+                id: referencePicker
+                readonly property var point: page.state.referencePoint || ({})
+                readonly property bool picks: page.state.reflectionPreviewVisible === true || page.state.pointBeside === true
+                readonly property bool turns: page.state.coordinateButtons === true && !page.state.reflectionPreviewVisible
+                visible: picks || turns
+                x: limitsRow.together ? plotLimits.x + plotLimits.width + 8 : 8
+                y: limitsRow.together ? Math.max(0, (limitsRow.height - height) / 2) : limitsRow.limitsHeight + 4
+                width: limitsRow.width - x - (limitsRow.together ? 8 : 0)
+                spacing: 6
+                RowLayout {
+                    objectName: "megasweep_coordinates"
+                    visible: referencePicker.turns
+                    spacing: 3
+                    ToolbarButton { objectName: "megasweep_coordinates_gates"; text: "BG–TG"; checked: page.state.values?.transformed !== true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(false) }
+                    ToolbarButton { objectName: "megasweep_coordinates_doping"; text: "Doping–E-field"; checked: page.state.values?.transformed === true; enabled: !page.state.busy; onClicked: if (!checked) page.bridge.setCoordinates(true) }
+                }
+                Repeater {
+                    model: ["x", "y"]
+                    delegate: RowLayout {
+                        id: coordinate
+                        visible: referencePicker.picks
+                        required property string modelData
+                        readonly property string axis: modelData
+                        Basic.Label { text: coordinate.axis.toUpperCase() + " · " + (referencePicker.point[coordinate.axis + "Name"] || ""); color: page.colors.text }
+                        Basic.TextField {
+                            objectName: "megasweep_reference_" + coordinate.axis
+                            Layout.preferredWidth: 95
+                            implicitHeight: 26
+                            topPadding: 0
+                            bottomPadding: 0
+                            selectByMouse: true
+                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                            Accessible.name: "Sample " + coordinate.axis.toUpperCase() + " " + (referencePicker.point[coordinate.axis + "Name"] || "")
+                            Accessible.description: "Enter a coordinate to preview the nearest measured value."
+                            readonly property string measured: referencePicker.point[coordinate.axis + "Text"] ?? NumericFormat.exact(referencePicker.point[coordinate.axis])
+                            property bool edited: false
+                            onMeasuredChanged: if (!edited) text = measured
+                            Component.onCompleted: text = measured
+                            onTextEdited: edited = true
+                            onEditingFinished: {
+                                if (!edited) return
+                                let value = NumericFormat.parse(text)
+                                edited = false
+                                if (value !== undefined && referencePicker.picks)
+                                    page.bridge.setReferenceCoordinate(coordinate.axis, value)
+                                text = measured
+                            }
+                            Keys.onEscapePressed: { edited = false; text = measured }
                         }
-                        Keys.onEscapePressed: { edited = false; text = measured }
                     }
                 }
-            }
-            RowLayout {
-                visible: referencePicker.picks && (referencePicker.point.repeats || 0) > 1
-                Basic.Label { text: "Repeat"; color: page.colors.text }
-                Basic.SpinBox {
-                    from: 1
-                    to: Math.max(1, referencePicker.point.repeats || 0)
-                    value: referencePicker.point.repeat || 1
-                    onValueModified: page.bridge.setReferencePoint(referencePicker.point.x, referencePicker.point.y, value)
+                RowLayout {
+                    visible: referencePicker.picks && (referencePicker.point.repeats || 0) > 1
+                    Basic.Label { text: "Repeat"; color: page.colors.text }
+                    Basic.SpinBox {
+                        from: 1
+                        to: Math.max(1, referencePicker.point.repeats || 0)
+                        value: referencePicker.point.repeat || 1
+                        onValueModified: page.bridge.setReferencePoint(referencePicker.point.x, referencePicker.point.y, value)
+                    }
                 }
             }
         }
@@ -163,6 +177,16 @@ Rectangle {
                 Basic.SplitView.fillHeight: true
                 Basic.SplitView.minimumHeight: 160
                 PlotSurface { objectName: "megasweep_plot_surface"; anchors.fill: parent; backend: page.bridge ? page.bridge.plotBackend : null }
+                Item {
+                    id: colorCorner
+                    objectName: "megasweep_color_corner"
+                    readonly property var place: page.bridge?.colorCorner ?? ({})
+                    visible: place.width > 0
+                    x: Math.round(parent.width * (place.x || 0))
+                    y: Math.round(parent.height * (place.y || 0))
+                    width: Math.floor(parent.width * (place.width || 0))
+                    height: Math.floor(parent.height * (place.height || 0))
+                }
                 Text {
                     objectName: "megasweep_workspace_message"
                     anchors.centerIn: parent

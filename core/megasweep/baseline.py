@@ -27,6 +27,12 @@ NOT_SUBTRACTED = "PL counts, background not subtracted"
 RAW = "PL Intensity (a.u.)"    # what the raw counts have always been called
 
 
+
+def total(label):
+    """The name of the sum over a range, for counts with this name."""
+    return f"Total PL ({label.removeprefix('PL ')})"
+
+
 @dataclass(frozen=True)
 class DarkSpectrum:
     background: object = None   # counts per channel, NaN in a channel without any

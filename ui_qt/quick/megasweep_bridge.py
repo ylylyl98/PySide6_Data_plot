@@ -10,7 +10,7 @@ from core.megasweep import display_axis_name
 from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_role
 from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, change_view, display_places, new_state, restore_display,
                                          restore_export_resolution, store_display)
-from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin, pl_point, place_decimals, use_known_range
+from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin, pl_point, place_decimals, rc_point, scan_points, take_frame, use_known_range
 from ui_qt.quick.megasweep_plot import NO_VALUE, MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
 
 _BACKGROUND_ROLES = ('custom', 'p', 'n', 'bn')
@@ -181,6 +181,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     snapshotChanged = Signal()
     plotBackendChanged = Signal()
     plotLimitsChanged = Signal()
+    colorCornerChanged = Signal()
     statusMessage = Signal(str)
     logMessage = Signal(str)
     sourceDialogRequested = Signal(str, bool)
@@ -234,6 +235,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._background_error = ''
         self._reference_check = None
         self._init_peaks()
+        self._show_spectrum = settings.value('quick/megasweep/point_spectrum', True, type=bool)
         self._ratio_wanted = False  # Doping and E-field were asked for before the ratio was known.
         self._same_scale = settings.value('quick/megasweep/same_color_scale', True, type=bool)
 
@@ -295,6 +297,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     def _current(self): return self._result is not None and self._result_sequence == self._sequence
     @Property(QObject, notify=plotBackendChanged)
     def plotBackend(self): return self._canvas.backend if self._canvas else None
+    @Property('QVariantMap', notify=colorCornerChanged)
+    def colorCorner(self): return self._corner
     @Property(QObject, constant=True)
     def backgroundSelectionBridge(self): return self._background
     @Property('QVariantMap', notify=snapshotChanged)
@@ -329,7 +333,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             pickerSelected=[selected] if (selected := self._existing_path(state['source'] or state['recent_source'], directory=False)) else [],
             backgroundFolder=self._background_folder(),
             referenceFrame=(self._reflection_preview or {}).get('frame', 0),
-            referencePoint=self._reference_point(), pointBeside=self._point_beside() is not None, canExportSlices=self._can_export_slices(), peakMarks=self._show_marks, sliceExport=self._slice_export(), coordinateButtons=self._can_transform(),
+            referencePoint=self._reference_point(), pointBeside=self._point_beside() is not None, spectrumShown=self._show_spectrum, canExportSlices=self._can_export_slices(), peakMarks=self._show_marks, sliceExport=self._slice_export(), coordinateButtons=self._can_transform(),
             backgroundFiles=list(state['backgrounds']), backgroundSelectionError=self._background_error, backgroundMismatch=self._background_mismatch(),
             backgroundRole=state['values']['background_role'],
             backgroundGroups=deepcopy(state['background_groups']),
@@ -1064,11 +1068,11 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 if values['view'] == 'slice':
                     shown = dict(values, transformed=False) if unknown else values
                     beside = result['_map_of_cut'] = _map_of_cut(data, shown, backgrounds, map_view, cancel.is_set)
-                    if mode == 'PL':
-                        result['_spectrum'] = pl_point(data, dict(values, view=map_view), None, cancel.is_set)
-                    if beside is not None and 'second' in beside:
-                        # Both quantities along the cut, from the values of the two maps.
-                        result['_curves'] = [(part['data']['flat'][result['data']['frames']], part['signal_label'].split(', background')[0]) for part in maps_of(beside)]
+                    if mode == 'PL': result['_spectrum'] = pl_point(data, dict(values, view=map_view), None, cancel.is_set)
+                    elif mode == 'Reflection': result['_spectrum'] = rc_point(data, dict(values, view=map_view), result)
+                    if beside is not None and ('second' in beside or '_spectrum' in result):
+                        # The same quantities along the cut, from the values of the maps.
+                        result['_curves'] = [(part['data']['flat'][result['data']['frames']], part['quantity' if mode == 'PL' else 'signal_label']) for part in maps_of(beside)]
                 if mode != 'Transport':
                     from core.megasweep.slice_export import plan
                     slices = plan(data, values)
@@ -1104,7 +1108,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if selected_frame is not None and selected_frame < payload.get('frame_count', 0):
                 self._select_reference_frame(selected_frame)
             self._message('Reference spectra preview ready.' if self._mode == 'Reflection' else 'Spectra ready.')
-            if self._mode == 'Reflection': self._request_peaks()
+            if self._mode == 'Reflection': self._request_peaks(payload)
             self._render_reflection_preview()
         elif kind == 'load':
             cache_key, data, used_values, result, analysis_error = payload
@@ -1132,7 +1136,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if analysis_error:
                 self._message(analysis_error, error=True); return
             self._result = result; self._result_sequence = sequence
-            if '_spectrum' in result: self._settle_point()
+            if '_spectrum' in result:
+                self._settle_point()
+                if self._mode == 'Reflection': self._request_peaks(result['_spectrum'])
             if self._reopen_reference:
                 self._reopen_reference = False
                 self.invoke('reflection-preview')
@@ -1203,20 +1209,18 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             self.setReferenceFrame(frames[repeat - 1])
 
     def _select_reference_frame(self, frame):
-        from core.megasweep.megasweep_analysis import compute_rc_spectra
-        preview = self._reflection_preview
-        data = preview['dataset']
-        raw = data['Intensity'][frame]
-        if 'background' not in preview:
-            self._take_frame(preview, frame)
-            return
-        preview.update(frame=frame, raw=raw, x=float(data['x_data'][frame]), y=float(data['y_data'][frame]),
-                       rc=compute_rc_spectra(raw, preview['background'], preview['scale']))
+        take_frame(self._reflection_preview, frame)
 
-    @staticmethod
-    def _take_frame(preview, frame):
-        data = preview['dataset']
-        preview.update(frame=frame, raw=preview['counts'][frame], x=float(data['x_data'][frame]), y=float(data['y_data'][frame]))
+    @Slot(bool)
+    def setSpectrumShown(self, shown):
+        """Fold the spectrum under the cut away, or show it again."""
+        self._show_spectrum = bool(shown)
+        self.settings.setValue('quick/megasweep/point_spectrum', self._show_spectrum)
+        if self._point is not None:
+            self._place_point(self._canvas.figure)
+            self._fit_labels(self._canvas.figure)
+            self._canvas.draw_idle()
+        self.snapshotChanged.emit()
 
     @Slot(bool)
     def setPeakMarks(self, shown):
@@ -1247,7 +1251,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             self.statusMessage.emit('Wait for export to finish or cancel it first.'); return
         if action in ('return-to-map', 'show-spectral-cut'):
             self._reopen_reference = False
-            seen = self._reflection_preview if self._mode == 'PL' and self._reflection_visible else None
+            seen = self._reflection_preview if self._reflection_visible else None
             self._reflection_visible = False; self._reflection_preview = None
             values = self._state['values']
             if action == 'show-spectral-cut' and values['view'] != 'slice':
@@ -1304,13 +1308,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 preview = reflection_preview(data, values, backgrounds, cancelled=cancel.is_set)
                 if values['view'] == 'slice':
                     values['view'] = values['last_map_view']
-                from math import isfinite
-                points = {}
-                for frame, (x, y) in enumerate(zip(data['x_data'], data['y_data'])):
-                    if isfinite(x) and isfinite(y):
-                        points.setdefault((float(x), float(y)), []).append(frame)
                 preview.update(dataset=data, frame_count=len(data['Intensity']), parameters=values,
-                               points=points)
+                               points=scan_points(data), shown=preview['rc'])
                 return preview
             self._start(action, reflection_preview if mode == 'Reflection' else self._pl_preview(cached, path, values))
         elif action in ('home', 'back', 'forward', 'pan', 'zoom'): self.plotAction(action)
@@ -1323,8 +1322,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if action in ('export', 'save'):
                 values = self._export_values()
             values.pop('last_map_view', None) if mode == 'PL' else None
-            # A map beside its cut is saved with it.
-            beside = result.get('_map_of_cut') if action in ('export', 'save') and self._point is not None and self._saved_figure is None else None
+            # A PL map beside its cut is saved with it.
+            beside = result.get('_map_of_cut') if mode == 'PL' and action in ('export', 'save') and self._point is not None and self._saved_figure is None else None
             map_values = values if beside is None else self._map_export_values(beside)
             map_values.pop('last_map_view', None) if mode == 'PL' else None
             other = (self._other_coordinates(map_values) if action in ('export', 'save')
@@ -1514,9 +1513,9 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         from core.megasweep.peak_maps import follows_position
         values = self._state['values']; enabled = not (self._busy and self._operation == 'export')
         view = values['view']; mode = self._mode
-        # What a PL page with a cut shows beside it. Its settings stand on that page, too.
-        shown_map = values['last_map_view'] if mode == 'PL' and view == 'slice' else view
-        choices = {'view': [('intensity','Intensity'),('peak','Peak energy'),*(() if self._saved_figure else (('pl_both','Intensity + peak energy'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),*(() if self._saved_figure else (('rc_both','RC peak-to-peak + position'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
+        # What the page of a cut shows beside it. Its settings stand on that page, too.
+        shown_map = values['last_map_view'] if mode != 'Transport' and view == 'slice' else view
+        choices = {'view': [('intensity','Total PL'),('peak','Peak energy'),*(() if self._saved_figure else (('pl_both','Total PL + peak energy'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'PL' else [('rc_p2p','RC peak-to-peak'),('rc_energy','RC at fixed energy'),('rc_peak','RC peak position'),*(() if self._saved_figure else (('rc_both','RC peak-to-peak + position'),)),('slice','Spectral slice'),('ibias','Bias current'),('resistance','Resistance')] if mode == 'Reflection' else [('transport_map','Transport map'),('transport_curve','Transport curve'),('slice','Transport cut')],
             'convention':[('TG+rBG', 'D = TG + r × BG\nE = TG − r × BG'),
                           ('rTG+BG', 'D = r × TG + BG\nE = r × TG − BG')],
             'derivative':[('spectrum','Spectrum'),('second_derivative','Second derivative')],
@@ -1592,10 +1591,10 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if mode == 'Transport': data += ['channel','direction','pass_index']
         processing=[]
         if mode != 'Transport':
-            if mode == 'Reflection' and view in RANGE_VIEWS:
+            if mode == 'Reflection' and shown_map in RANGE_VIEWS:
                 processing.append('auto_energy_window')
             if shown_map in ('intensity', 'pl_both', *RANGE_VIEWS) or shown_map == 'peak' and values['peak_method'] == 'range': processing += ['energy_min','energy_max']
-            if view == 'rc_energy': processing += ['auto_energy_target', 'energy_target']
+            if shown_map == 'rc_energy': processing += ['auto_energy_target', 'energy_target']
             if shown_map in ('intensity', 'pl_both'): processing += ['auto_baseline','baseline']
             if shown_map in ('peak', 'pl_both'): processing += ['sg_window','sg_poly']
         groups = [dict(key='data', title='Scan axes and signal' if mode == 'Transport' else 'Scan axes',
@@ -1629,17 +1628,17 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 group['fields'] += folded
             groups.insert(0, group)
         if processing:
-            title = {**dict.fromkeys(RANGE_VIEWS, 'Energy window'), 'rc_energy': 'Target energy'}.get(view, 'Processing')
+            title = {**dict.fromkeys(RANGE_VIEWS, 'Energy window'), 'rc_energy': 'Target energy'}.get(shown_map, 'Processing')
             group = dict(key='processing', title=title, fields=[field(k) for k in processing])
             if mode == 'PL' and 'energy_min' in processing:
                 folded = processing[2:]
                 defaults = new_state(mode)['values']
                 group.update(title='Energy range', foldTitle='Baseline and smoothing', foldChanged=' · '.join(
                     field(k)['label'] for k in folded if values[k] != defaults[k]), fields=[dict(field(k), fold=k in folded) for k in processing])
-            groups.insert(1 if mode == 'PL' and view == 'slice' else len(groups), group)
-        if view in ('rc_p2p', 'rc_both'):
+            groups.insert(1 if view == 'slice' else len(groups), group)
+        if shown_map in ('rc_p2p', 'rc_both'):
             groups.append(dict(key='peak_to_peak', title='Peak-to-peak', fields=[field('p2p_mode')]))
-        if view in ('rc_peak', 'rc_both'):
+        if shown_map in ('rc_peak', 'rc_both'):
             groups.append(dict(key='peak_detection', title='Peak detection',
                                fields=[field(k) for k in ('rc_feature', *(() if follows_position(values) else ('sg_window', 'sg_poly')))]))
         reference_groups = []

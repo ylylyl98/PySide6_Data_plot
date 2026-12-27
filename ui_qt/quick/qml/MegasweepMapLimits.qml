@@ -10,10 +10,28 @@ ColumnLayout {
     required property var colors
     required property bool active
     property var rows: []
+    // The free corner of a plot takes the colors if it has room for them.
+    property Item corner: null
+    readonly property bool cornerFits: corner !== null && corner.width >= Math.max(colorEditor.actionsWidth, colorEditor.fieldPairWidth) && corner.height >= 48
+    property bool inCorner: false
+    // Where the colors stand changes the height of the plot, and with it the corner. After a few
+    // tries in a window of one size they stay above the plot, or the page would go back and forth.
+    property string pageSize: ""
+    property int refused: 0
+    function placeColors() {
+        if (cornerFits === inCorner) return
+        if (cornerFits && refused >= 3) return
+        if (!cornerFits && corner !== null) refused += 1
+        inCorner = cornerFits
+    }
+    onCornerFitsChanged: Qt.callLater(placeColors)
+    onPageSizeChanged: { refused = 0; Qt.callLater(placeColors) }
     readonly property bool compactHeaders: width < (xEditor.singleLineWidth + yEditor.singleLineWidth
         + axesFlow.spacing + 2 * axesBar.padding
-        + (colorBar.visible ? colorEditor.singleLineWidth + 2 * colorBar.padding + bars.spacing : 0)
+        + (colorSlot.visible ? colorEditor.singleLineWidth + 2 * colorBar.padding + bars.spacing : 0)
         + (secondBar.visible ? secondEditor.singleLineWidth + 2 * secondBar.padding + bars.spacing : 0))
+    // The width that the limits of the axes alone need.
+    readonly property int axesWidth: Math.ceil(xEditor.singleLineWidth + yEditor.singleLineWidth + axesFlow.spacing + 2 * axesBar.padding)
     readonly property int fieldWidth: width < 260 ? 59 : 69
     spacing: 3
     visible: active && rows.length > 0
@@ -59,6 +77,8 @@ ColumnLayout {
         property string inputError: ""
         readonly property string bounds: JSON.stringify([info.key, info.label, info.low, info.high, info.automatic])
         readonly property real fieldPairWidth: lowerField.implicitWidth + upperField.implicitWidth + fields.spacing
+        readonly property real actionsWidth: headerActions.implicitWidth
+        property bool titled: true
         readonly property real singleLineWidth: Math.ceil(Math.max(fieldPairWidth,
             titleMetrics.advanceWidth + header.spacing + headerActions.implicitWidth))
         readonly property real preferredWidth: panel.compactHeaders
@@ -107,6 +127,7 @@ ColumnLayout {
             spacing: 4
             Basic.Label {
                 id: title
+                visible: row.titled
                 objectName: "megasweep_limit_title_" + (row.info.key || "")
                 TextMetrics { id: titleMetrics; font: title.font; text: title.text }
                 width: Math.min(row.width, Math.ceil(titleMetrics.advanceWidth))
@@ -247,14 +268,25 @@ ColumnLayout {
             }
         }
 
-        LimitBar {
-            id: colorBar
-            objectName: "megasweep_color_limits_bar"
-            visible: panel.rows.length > 2
-            width: Math.min(bars.width, colorEditor.preferredWidth + 2 * padding)
-            contentItem: LimitGroup {
-                id: colorEditor
-                info: panel.rows[2] || ({})
+        Item {
+            id: colorSlot
+            visible: panel.rows.length > 2 && !panel.inCorner
+            width: Math.min(bars.width, colorEditor.preferredWidth + 2 * colorBar.padding)
+            height: colorBar.implicitHeight
+            LimitBar {
+                id: colorBar
+                objectName: "megasweep_color_limits_bar"
+                parent: panel.inCorner ? panel.corner : colorSlot
+                visible: panel.visible && panel.rows.length > 2
+                enabled: panel.enabled
+                width: parent ? parent.width : 0
+                padding: panel.inCorner ? 0 : 6
+                background.visible: !panel.inCorner
+                contentItem: LimitGroup {
+                    id: colorEditor
+                    titled: !panel.inCorner
+                    info: panel.rows[2] || ({})
+                }
             }
         }
 

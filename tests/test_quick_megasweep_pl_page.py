@@ -19,7 +19,7 @@ ENERGY = np.linspace(1.6, 1.8, 90)
 
 def write_scan(path, reflection=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as stream:
+    with path.open("w", newline="", encoding="utf-8") as stream:
         rows = csv.writer(stream)
         rows.writerow(["Vbg_set", "Vtg_set", *(f"{w:.5f}" for w in 1239.841984 / ENERGY)])
         for number, (bg, tg) in enumerate((b, t) for b in BG for t in TG):
@@ -77,7 +77,7 @@ def main(temp):
     other = write_scan(root / "megasweep" / "YZ900~pl~633nm_1uW~pb_PIXIS.csv")
     contrast = write_scan(root / "megasweep" / "YZ900~ref~pa_PIXIS.csv", reflection=True)
     reference = root / "YZ900_Nback.csv"
-    with reference.open("w", newline="") as stream:
+    with reference.open("w", newline="", encoding="utf-8") as stream:
         csv.writer(stream).writerows([[f"{w:.5f}" for w in 1239.841984 / ENERGY], [1000.] * len(ENERGY)])
     bridge = QuickApplicationBridge(settings=QSettings(str(temp / "s.ini"), QSettings.Format.IniFormat))
     register_plot_surface()
@@ -143,7 +143,7 @@ def main(temp):
 
     # A PL scan opens with everything, in its own colors. Nothing is chosen in a list first.
     assert page.snapshot["values"]["view"] == "slice" and page.snapshot["pointBeside"]
-    assert page._cut_map is not None and len(page._canvas.figure.axes) == 4  # Cut, its colors, map and spectrum.
+    assert page._cut_map is not None and len(page._cut_curves) == 1 and page._point["ax"].get_visible()
     assert find("app_parameter_view") is None and find("megasweep_map_quantity").isVisible()
     assert find("megasweep_select_files").property("text") == "Open scan…"
     assert page._map_axes().collections[0].get_cmap().name == "turbo"
@@ -260,7 +260,7 @@ def main(temp):
     assert page.snapshot["reflectionPreviewVisible"] and find("megasweep_export_batch").isEnabled()
     assert {path.parent.name for path in saved("megasweep_export_batch")} == {"fixed_BG_DRR_bg", "fixed_TG_DRR_bg"}
     press("megasweep_spectral_cut")
-    assert not page.snapshot["pointBeside"] and page._map_axes().collections[0].get_cmap().name == "RdBu_r"
+    assert page.snapshot["pointBeside"] and page._map_axes().collections[0].get_cmap().name == "RdBu_r"
     assert not find("megasweep_log_color_auto").isVisible()
     engine.deleteLater()
     bridge.close()

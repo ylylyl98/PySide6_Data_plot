@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 from datetime import datetime, timedelta, timezone
 import json
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import shutil
@@ -54,6 +55,19 @@ def write_scan(root, name=NAME.format("a"), *, points=None, status="completed", 
     for item in paths:
         os.utime(item, (ended.timestamp(),) * 2)
     return path
+
+
+def export_until_killed(root):
+    """Export as PL Auto Save does, in a process that ends without any cleaning after some pictures."""
+    from core.megasweep.workflow import load_dataset
+    from ui_qt.quick.megasweep_auto import export_values
+    item = auto_export.survey(Path(root), since=0.)[0].item
+    data = load_dataset(item.path, "PL")
+
+    def look():
+        if len(list(Path(root).glob("Processed Data/.megasweep/*/fixed_*/*.png"))) > 2: os._exit(9)
+        return False
+    auto_export.export(item, data, export_values(data, item.path, {}), cancelled=look)
 
 
 class Case(unittest.TestCase):
@@ -133,7 +147,7 @@ class TriggerTests(Case):
         for axis in ("BG", "TG"):
             (folder / f"fixed_{axis}_PL").mkdir(parents=True)
             (folder / f"fixed_{axis}_PL" / "settings.json").write_text(json.dumps(dict(
-                format="dptk-megasweep-slices", mode="PL", status="complete", fixed=dict(name=axis))))
+                format="dptk-megasweep-slices", mode="PL", status="complete", fixed=dict(name=axis))), encoding="utf-8")
         item = auto_export.survey(self.root, since=0.)[0].item
         self.assertEqual(auto_export.missing(item), {auto_export.MAP})
         (folder / "pl_intensity_full_spectrum.png").write_bytes(b"")
@@ -247,22 +261,42 @@ class SavingTests(Case):
         self.assertEqual({e["_gate_map"]["background_floor"] for e in entries}, {found["background"]["floor_counts"]})
         self.assertEqual(len({e["_gate_map"]["acquisition_id"] for e in entries}), 1)
 
-    def test_a_stop_leaves_nothing_visible_and_the_next_start_goes_on(self):
+    def test_a_stop_leaves_nothing_and_the_next_start_makes_everything(self):
         path = write_scan(self.root)
         bridge = self.bridge()
-        hidden = self.root / "Processed Data" / ".megasweep" / path.stem
+        hidden = self.root / "Processed Data" / ".megasweep"
         bridge._optical_tick()
-        self.wait(lambda: len(list(hidden.glob("fixed_*/*.png"))) > 1)
+        self.wait(lambda: len(list(hidden.glob("*/fixed_*/*.png"))) > 1)
         bridge.close()
         self.wait(lambda: not auto.read(self.root) and auto.Lease().hold(self.root, create=True))
-        kept = {p: p.stat().st_mtime_ns for p in hidden.glob("fixed_*/*.png")}
-        self.assertTrue(kept)
-        self.assertFalse(self.results(path).exists())
+        self.assertFalse(self.results(path).exists() or hidden.exists())
         self.settle(self.bridge())
-        done = {p.name: p.stat().st_mtime_ns for p in self.results(path).glob("fixed_*/*.png")}
-        self.assertEqual({p.name: t for p, t in kept.items()}, {p.name: done[p.name] for p in kept})
-        self.assertEqual(len(done), len(BG) + len(TG))
-        self.assertFalse(hidden.parent.exists())
+        self.assertEqual(len(list(self.results(path).glob("fixed_*/*.png"))), len(BG) + len(TG))
+        self.assertFalse(hidden.exists())
+
+    def test_a_killed_export_is_made_again_from_the_start(self):
+        path = write_scan(self.root)
+        hidden = self.root / "Processed Data" / ".megasweep"
+        for by_hand in (False, True):
+            with self.subTest(by_hand=by_hand):
+                shutil.rmtree(self.root / "Processed Data", ignore_errors=True)
+                process = get_context("spawn").Process(target=export_until_killed, args=(str(self.root),))
+                process.start()
+                process.join(120)
+                self.assertEqual(process.exitcode, 9)
+                left = list(hidden.glob("*/fixed_*/*.png"))
+                self.assertGreater(len(left), 2)
+                self.assertFalse(self.results(path).exists())
+                left[0].write_bytes(b"half a picture")
+                if by_hand:   # Nothing is missing any more, but the files left behind go.
+                    self.export_by_hand(path)
+                    (self.results(path) / "pl_intensity_full_spectrum.png").write_bytes(b"")
+                self.settle(self.bridge())
+                self.assertFalse(hidden.exists())
+                pictures = list(self.results(path).glob("fixed_*/*.png"))
+                self.assertEqual(len(pictures), len(BG) + len(TG))
+                self.assertTrue(all(p.read_bytes().startswith(b"\x89PNG") for p in pictures))
+                self.assertEqual(len(list(self.results(path).glob("fixed_*/*.mp4"))), 2)
 
     def test_reasons_are_shown_and_reflection_is_left_alone(self):
         gap = write_scan(self.root, points=10, record=False)

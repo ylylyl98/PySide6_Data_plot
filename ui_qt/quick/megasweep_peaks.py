@@ -40,16 +40,44 @@ def pl_point(data, values, frame, cancelled):
     """The spectrum of one point with the highest one of the scan, and where every point is."""
     from core.megasweep.workflow import pl_preview
     preview = pl_preview(data, values, frame, cancelled)
+    preview.update(dataset=data, frame_count=len(data['Intensity']), parameters=values, points=scan_points(data))
+    take_frame(preview, preview['frame'])
+    return preview
+
+
+def rc_point(data, values, result):
+    """The same for reflection, as the cut of this result shows it: with its reference, its scale and its derivative."""
+    background, scale = result['_reference']
+    preview = dict(dataset=data, frame_count=len(data['Intensity']), parameters=values, points=scan_points(data), energy=data['energy'],
+                   background=background, scale=scale, signal_label=result['signal_label'], curve=(values['derivative'], int(values['derivative_window'])))
+    take_frame(preview, 0)
+    return preview
+
+
+def scan_points(data):
+    """The frames of every measured point. Kept with the scan."""
     if '_points' not in data:
         from math import isfinite
         points = {}
         for i, (x, y) in enumerate(zip(data['x_data'], data['y_data'])):
             if isfinite(x) and isfinite(y): points.setdefault((float(x), float(y)), []).append(i)
         data['_points'] = points
-    frame = preview['frame']
-    preview.update(dataset=data, raw=preview['counts'][frame], x=float(data['x_data'][frame]), y=float(data['y_data'][frame]),
-                   frame_count=len(data['Intensity']), parameters=values, points=data['_points'])
-    return preview
+    return data['_points']
+
+
+def take_frame(preview, frame):
+    """Put another spectrum of the scan into this preview. ``shown`` is what stands under a cut."""
+    data = preview['dataset']
+    preview.update(frame=frame, x=float(data['x_data'][frame]), y=float(data['y_data'][frame]))
+    if 'background' not in preview:
+        preview['raw'] = preview['shown'] = preview['counts'][frame]
+        return
+    from core.megasweep.megasweep_analysis import compute_rc_spectra
+    from core.megasweep.spectral_processing import process_spectral_slice
+    preview['raw'] = data['Intensity'][frame]
+    preview['rc'] = preview['shown'] = compute_rc_spectra(preview['raw'], preview['background'], preview['scale'])
+    if preview.get('curve', ('spectrum',))[0] != 'spectrum':
+        preview['shown'] = process_spectral_slice(dict(energy=preview['energy'], spectra=preview['rc'][None]), *preview['curve'], is_rc=True)['spectra'][0]
 
 
 def place_decimals(scan):
@@ -78,9 +106,8 @@ class MegasweepPeaksMixin:
         if self._peak_cancel is not None: self._peak_cancel.set()
         self._peak_cancel = self._pending_mark = None
 
-    def _request_peaks(self):
+    def _request_peaks(self, preview):
         """Search in the background, unless this scan was already searched with this reference."""
-        preview = self._reflection_preview
         data = preview.get('dataset') if preview else None
         if data is None: return
         from core.megasweep import peak_maps
@@ -116,7 +143,8 @@ class MegasweepPeaksMixin:
         if self._closed or cancel is not self._peak_cancel or found is not self._peaks: return
         if self._reflection_visible and found['scan'] is not None and self._reflection_preview.get('dataset') is found['data']:
             self._render_reflection_preview()  # The followed peak is known now, too.
-        elif self._reflection_visible:
+        elif self._point_preview():
+            if self._point_beside() is not None: self._measure_point()
             self._draw_marks()
             self._canvas.draw_idle()
         if found['scan'] is not None and self._pending_mark is not None:
@@ -136,20 +164,26 @@ class MegasweepPeaksMixin:
         for artist in self._mark_artists: artist.remove()
         self._mark_artists, self._marks = [], []
         preview, found = self._point_preview(), self._peaks
-        axes = [self._point['ax']] if self._point is not None else self._canvas.figure.axes if self._canvas else ()
-        if self._show_marks and preview and 'highest' in preview and axes:
+        ax = self._spectrum_axes()
+        if self._show_marks and preview and 'highest' in preview and ax is not None:
             from core.megasweep import pl_peaks
             data, values = preview['dataset'], preview['parameters']
             self._marks = pl_peaks.marks(data['energy'], preview['counts'], preview['frame'], preview['highest'], preview['window'], int(values['sg_poly']))
-            self._draw_mark_lines(axes[0])
+            self._draw_mark_lines(ax)
             return
-        if (not self._show_marks or not preview or len(axes) < 2 or found is None or found['finder'] is None
+        if (not self._show_marks or not preview or ax is None or found is None or found['finder'] is None
                 or preview.get('dataset') is not found['data']): return
         from core.megasweep.peak_maps import chosen_side
         from core.megasweep.peaks import marks
         scan = found['scan'] and chosen_side(found['scan'], self._state['values'])
         self._marks = marks(found['finder'], preview['rc'], scan, preview['frame'])
-        self._draw_mark_lines(axes[1])
+        self._draw_mark_lines(ax)
+
+    def _spectrum_axes(self):
+        """Where the energies are marked: under a cut, or on the last plot of the spectra."""
+        if self._point is not None: return self._point['ax']
+        axes = self._canvas.figure.axes if self._canvas and self._reflection_visible else ()
+        return axes[-1] if axes else None
 
     def _draw_mark_lines(self, ax):
         color = self._palette.get('text', '#172b4d')
@@ -170,14 +204,14 @@ class MegasweepPeaksMixin:
         ax.set_xlim(limits, auto=automatic)
 
     def _mark_at(self, event):
-        ax = self._canvas.figure.axes[1]
+        ax = self._spectrum_axes()
         if event.inaxes is not ax or not self._marks: return None
         off = lambda mark: abs(ax.transData.transform((mark['energy'], 0))[0] - event.x)
         nearest = min(self._marks, key=off)
         return nearest if off(nearest) <= _REACH * self._canvas.device_pixel_ratio else None
 
     def _edge_at(self, event):
-        ax = self._canvas.figure.axes[1]
+        ax = self._spectrum_axes()
         if event.inaxes is not ax or self._range_span is None: return None
         left = self._range_span.get_x()
         edges = left, left + self._range_span.get_width()
@@ -186,8 +220,8 @@ class MegasweepPeaksMixin:
 
     def _can_choose_range(self):
         # The marks of PL only show energies. Its range is typed.
-        return (self._reflection_visible and self._reflection_preview and 'background' in self._reflection_preview and 'parameters' in self._reflection_preview
-                and len(self._canvas.figure.axes) > 1 and not (self._busy and self._operation == 'export')
+        preview = self._point_preview()
+        return (preview and 'background' in preview and 'parameters' in preview and self._spectrum_axes() is not None and not (self._busy and self._operation == 'export')
                 and not (self._navigation and self._navigation.mode))
 
     def _press_range(self, event):
@@ -203,16 +237,16 @@ class MegasweepPeaksMixin:
             if not self._edge_hand: return
         if self._pressed and 1 not in (getattr(event, 'buttons', None) or ()):
             self._pressed = None  # Released outside the window.
-            if self._range_drag: self._render_reflection_preview()
+            if self._range_drag: self._draw_range()
             self._range_drag = None
-        ax = self._canvas.figure.axes[1] if len(self._canvas.figure.axes) > 1 else None
+        ax = self._spectrum_axes()
         if self._pressed and self._pressed[1] is not None and (
                 self._range_drag or abs(event.x - self._pressed[0]) > 3 * self._canvas.device_pixel_ratio):
             left = self._range_span.get_x()
             edges = self._range_drag or (left, left + self._range_span.get_width())
             fixed = edges[1] if self._pressed[1] == edges[0] else edges[0]
             moved = float(ax.transData.inverted().transform((event.x, event.y))[0])
-            energy = self._reflection_preview['energy']
+            energy = self._point_preview()['energy']
             moved = min(max(moved, float(energy.min())), float(energy.max()))
             self._pressed = self._pressed[0], moved, None
             self._range_drag = tuple(sorted((fixed, moved)))
@@ -233,7 +267,7 @@ class MegasweepPeaksMixin:
             self._pending_mark = None
             if drag[1] > drag[0]: self._set_range(round(drag[0], 5), round(drag[1], 5))
         elif mark is not None:
-            self._choose_mark(mark['energy'], self._reflection_preview['frame'], mark['peak'])
+            self._choose_mark(mark['energy'], self._point_preview()['frame'], mark['peak'])
 
     def _choose_mark(self, energy, frame, peak=None):
         """Follow the peak of this mark, in its own range: the one it had last, or the recommended one."""
@@ -329,9 +363,25 @@ class MegasweepPeaksMixin:
         if peak is None: return *(float('nan'),) * 4, False, False
         return *map(float, (energies[frame], heights[frame], scan.high[peak, frame], scan.low[peak, frame])), True, bool(chosen_side(scan, preview['parameters']).dip[peak])
 
+    def _draw_range(self):
+        """The range as it is chosen, on the spectra that are shown."""
+        if self._reflection_visible: self._render_reflection_preview()
+        elif self._point_beside() is not None:
+            self._measure_point()
+            self._draw_marks()
+            self._canvas.draw_idle()
+
     def _set_range(self, low, high):
         """Use this range for the maps. The spectra stay on the page while the maps are calculated behind them."""
-        values, preview = self._state['values'], self._reflection_preview
+        values, preview = self._state['values'], self._point_preview()
+        if self._point_beside() is not None:  # The map beside the cut follows, the cut stays.
+            if values['last_map_view'] not in RANGE_VIEWS: values['last_map_view'] = RANGE_VIEWS[0]
+            values.update(energy_min=float(low), energy_max=float(high), auto_energy_window=False)
+            self._keep_range()
+            preview['parameters'].update({key: values[key] for key in ('energy_min', 'energy_max', 'track_energy', 'rc_feature')}, view=values['last_map_view'])
+            self._draw_range()
+            self._queue(immediate=True, force=True)
+            return
         self._behind = True
         try:
             if values['view'] not in RANGE_VIEWS: self.setParameter('view', RANGE_VIEWS[0])
