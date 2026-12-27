@@ -1349,13 +1349,16 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 data = _scan_snapshot(cached, path, mode, values)
                 if not slices:
                     return export_batch(data, values, backgrounds, directory, cancelled=cancel.is_set)
-                last_update = 0.
+                last_update, begun = 0., perf_counter()
                 def progress(current, total, message):
                     nonlocal last_update
                     now = perf_counter()
                     if current != total and now - last_update < .15:
                         return
                     last_update = now
+                    if current and total and now - begun > 2:
+                        left = (now - begun) * (total - current) / current
+                        message += f' · about {left:.0f} s left' if left < 90 else f' · about {left / 60:.0f} min left'
                     self._exportProgress.emit(cancel, current / total if total else -1., message)
                 from core.megasweep.slice_export import SeriesCancelled, export_slices
                 try:

@@ -6,6 +6,8 @@ what decides the content. The same settings use their folder again and only add 
 """
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 import csv
 from datetime import datetime, timezone
 import io
@@ -25,6 +27,7 @@ from .spectral_movie import MovieCancelled, MovieOptions, export_movie, frame_li
 
 FORMAT, INDEX, SETTINGS = 'dptk-megasweep-slices', 'index.csv', 'settings.json'
 VERSION = 1
+WORKERS = 2 if (os.cpu_count() or 1) > 4 else 1   # Cuts that are written at once. A measurement on this computer keeps its cores.
 _BACKGROUNDS = {'bn': 'BN', 'n': 'N', 'p': 'P'}
 # What changes the numbers or the pictures of a series.
 _RECIPE = ('derivative', 'derivative_window', 'epsilon', 'min_points', 'exact_coordinates', 'background_role',
@@ -125,8 +128,8 @@ def folder_name(dataset, axis, p, same_scale=True):
 def export_slices(dataset, parameters, background_paths, directory, *, same_scale=True, cancelled=None, progress=None):
     """Export every cut along both axes. Returns the tables of contents, settings,
     movies and one picture of each, and what failed."""
-    from io import BytesIO
     from core.typography import undisturbed_render
+    from .slice_picture import SlicePictures
     paths, notices = [], []
     p = w._params(parameters, dataset)
     manual = not p['color_auto']
@@ -153,7 +156,8 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
     done, finished = 0, []
 
     class Cancel:
-        def is_set(self): return bool(cancelled and cancelled())
+        stopped = False   # Also when the pictures beside a movie failed.
+        def is_set(self): return self.stopped or bool(cancelled and cancelled())
     cancel = Cancel()
 
     def check(folder):
@@ -216,40 +220,73 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
             writer.writeheader(); writer.writerows(rows)
             content = table.getvalue().encode('utf-8')
             if not (folder / INDEX).is_file() or (folder / INDEX).read_bytes() != content: _write(folder / INDEX, content)
-        try:
-            for number, value in enumerate(values, 1):
-                check(folder)
-                stem = w.cut_name(axis, value, decimals, kind)
-                table, png = folder / (stem + '.csv'), folder / (stem + '.png')
-                cut = make(value)
-                result = w.slice_result(dataset, dict(q, cut_value=value), base, cut)
-                if not table.is_file(): _write(table, w.slice_table(cut, description).encode('utf-8'))
-                if not png.is_file():
-                    clim = frame_limits(cut, view) if value in shown else view['clim']
-                    picture = BytesIO()
-                    with undisturbed_render():
-                        w.save_slice_png(result, picture, q, clim, view['xlim'], view['ylim'])
-                    _write(png, picture.getvalue())
-                rows.append(dict(fixed_axis=axis['name'], fixed_value=repr(float(value)), unit=axis['unit'], points=len(cut['axis_values']),
-                                 csv=table.name, png=png.name, csv_sha256=sha256_file(table), title=result['title']))
-                done += 1
-                tell(f'{number} of {len(values)} slices')
-        finally:
-            if not whole or len(rows) == len(values): write_index()  # A cancel does not shorten a complete table.
+
+        def save(value):
+            """The table and the picture of one cut, and its line in the table of contents. None after a cancel."""
+            if stop.is_set(): return None
+            stem = w.cut_name(axis, value, decimals, kind)
+            table, png = folder / (stem + '.csv'), folder / (stem + '.png')
+            cut = make(value)
+            result = w.slice_result(dataset, dict(q, cut_value=value), base, cut)
+            if not table.is_file(): _write(table, w.slice_table(cut, description).encode('utf-8'))
+            if not png.is_file():
+                clim = frame_limits(cut, view) if value in shown else view['clim']
+                with undisturbed_render(): picture = pictures.png(result, q, clim, view['xlim'], view['ylim'])
+                _write(png, picture)
+            return dict(fixed_axis=axis['name'], fixed_value=repr(float(value)), unit=axis['unit'], points=len(cut['axis_values']),
+                        csv=table.name, png=png.name, csv_sha256=sha256_file(table), title=result['title'])
+
         movie = folder / f"fixed_{file_token(axis['name'])}_{kind}.mp4"
-        try:
-            if not movie.is_file():
-                def encoded(current, count, _, done=done, slices=len(values)):
-                    if progress:
-                        text = f'video frame {current} of {count}' if count else 'checking the video'
-                        progress(done + slices * (current / count if count else 1), total, f"{axis['name']}: {text}")
-                export_movie(make, view['values'], movie, options=options, cancel=cancel, view=view, progress=encoded)
-            settings['movie'] = movie.name
-        except MovieCancelled:
-            check(folder)
-        except Exception as exc:
-            notices.append(f"The {axis['name']} movie could not be made: {str(exc) or type(exc).__name__}")
-        done += len(values)
+        frames = [0, 1]   # Of the movie, which is made at the same time.
+
+        def encoded(current, count, _): frames[:] = (current, count) if count else (1, 1)
+
+        def film():
+            if movie.is_file(): return
+            export_movie(make, view['values'], movie, options=options, cancel=stop, view=view, progress=encoded)
+        started, finished_slices, pictures = done, 0, SlicePictures()
+        stop = Cancel()
+
+        def tell_both(text=None):
+            nonlocal done
+            done = started + finished_slices + len(values) * frames[0] / frames[1]
+            tell(text or f'{finished_slices} of {len(values)} slices')
+        with ThreadPoolExecutor(WORKERS + 1, thread_name_prefix='dptk-slices') as threads:
+            video = threads.submit(film)
+            waiting, left = deque(), iter(values)
+            try:
+                try:
+                    while True:
+                        while len(waiting) < 2 * WORKERS and (value := next(left, None)) is not None: waiting.append(threads.submit(save, value))
+                        if not waiting: break
+                        check(folder)
+                        if wait([waiting[0]], timeout=.1).done:
+                            if (row := waiting.popleft().result()) is None: check(folder)
+                            rows.append(row)
+                            finished_slices += 1
+                        tell_both()
+                finally:
+                    if len(rows) < len(values):   # Cancelled or failed. What is being written is still finished.
+                        stop.stopped = True
+                        for task in waiting: task.cancel()
+                        for task in waiting:
+                            if not task.cancelled() and task.exception() is None and task.result() is not None: rows.append(task.result())
+                            else: break
+                    if not whole or len(rows) == len(values): write_index()  # A cancel does not shorten a complete table.
+                while not video.done():
+                    tell_both(f'video frame {frames[0]} of {frames[1]}' if frames[0] else 'video')
+                    wait([video], timeout=.1)
+                video.result()
+                settings['movie'] = movie.name
+            except MovieCancelled:
+                check(folder)
+            except Exception as exc:
+                if not video.done() or video.exception() is not exc: raise
+                notices.append(f"The {axis['name']} movie could not be made: {str(exc) or type(exc).__name__}")
+            finally:
+                stop.stopped = True
+                pictures.close() if len(rows) == len(values) else None
+        done = started + 2 * len(values)
         settings['movie_sha256'] = sha256_file(movie) if settings['movie'] else None
         settings['cover'] = rows[len(rows) // 2]['png']  # The picture that stands for the series in a report.
         settings['status'] = 'complete'

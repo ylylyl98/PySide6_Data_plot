@@ -369,8 +369,9 @@ def slice_table(cut,description):
     The spectra are written with the shortest text that gives back the same single-precision number.
     """
     import csv, io
+    from .number_text import text_rows
     with_unit=lambda axis: f"{axis['name']} ({axis['unit']})" if axis['unit'] else axis['name']
-    single=lambda values: np.asarray(values,np.float32).astype('U')
+    energies,=text_rows(np.asarray(cut['energy'])[None])
     extra={'fixed_axis':with_unit(description['fixed']),'fixed_value':repr(float(cut['c_value_used']))}
     if description['definition']:
         extra.update(definition=f"{description['definition']}; {description['varying_definition']}",ratio=repr(description['ratio']))
@@ -384,12 +385,12 @@ def slice_table(cut,description):
     writer.writerow(extra.values()); tail=line.getvalue()
     behind=['']*len(cut['axis_values'])
     if raw is not None:
-        header=header.rstrip('\n')+''.join(f',background_subtracted_{e}' for e in single(cut['energy']))+'\n'
+        header=header.rstrip('\n')+''.join(f',background_subtracted_{e}' for e in energies.split(','))+'\n'
         tail=tail.rstrip('\n')
-        behind=[','+','.join(row)+'\n' for row in single(cut['spectra'])]
+        behind=[','+row+'\n' for row in text_rows(cut['spectra'])]
     line.seek(0); line.truncate(); csv.writer(line,lineterminator='').writerow([with_unit(description['varying'])])
-    rows=[','.join([line.getvalue(),*single(cut['energy']),header])]
-    rows+=[','.join([repr(float(value)),*row,tail])+more for value,row,more in zip(cut['axis_values'],single(cut['spectra'] if raw is None else raw),behind)]
+    rows=[','.join([line.getvalue(),energies,header])]
+    rows+=[','.join([repr(float(value)),row,tail])+more for value,row,more in zip(cut['axis_values'],text_rows(cut['spectra'] if raw is None else raw),behind)]
     return ''.join(rows)
 
 
@@ -631,10 +632,27 @@ def _export_stem(directory, source_path, label):
     return f'{source_stem}_{label}'
 
 
+class _PictureTitle:
+    """The title can be longer than the plot. It uses the whole width, and two lines if one is not enough."""
+
+    def __init__(self, fig, bottom, middle, width, height, dpi):
+        self.text = fig.text(0.5, bottom, '', ha='center', va='bottom')
+        self._middle, self._width, self._height, self._dpi = middle, width, height, dpi
+
+    def write(self, title):
+        from .figure_text import fit_title
+        width, middle, dpi = self._width, self._middle, self._dpi
+        self.text.set_x(0.5)
+        fit_title(self.text, title, (width - 0.16) * dpi, self._height * dpi)
+        # A short one stays centered on the plot.
+        half = self.text.get_window_extent().width / dpi / 2
+        if half <= min(middle, width - middle) - 0.08: self.text.set_x(middle / width)
+
+
 def _save_result_png(fig, ax, path, dpi):
     """Keep the data rectangle aligned when exported pictures have the same width."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from .figure_text import fit_axis_labels, fit_title, keep_labels_inside, plain_text
+    from .figure_text import fit_axis_labels, keep_labels_inside, plain_text
 
     canvas_width, canvas_height = 4.5, 3.05
     left, bottom, plot_width, plot_height = 0.69, 0.49, 3.0, 2.25
@@ -664,25 +682,28 @@ def _save_result_png(fig, ax, path, dpi):
     fig.set_dpi(dpi)  # Glyphs are measured as they are saved.
     fit_axis_labels(fig)
     keep_labels_inside(fig)
+    title = None
     if title_text:
-        # The title can be longer than the plot. It uses the whole width, and two lines if one is not enough.
         gap = 3 / 72
-        title = fig.text(0.5, (bottom + plot_height + gap) / canvas_height, '', ha='center', va='bottom')
-        fit_title(title, title_text, (canvas_width - 0.16) * dpi, (canvas_height - bottom - plot_height - gap - 1 / 72) * dpi)
-        # A short one stays centered on the plot.
-        half, middle = title.get_window_extent().width / dpi / 2, left + plot_width / 2
-        if half <= min(middle, canvas_width - middle) - 0.08: title.set_x(middle / canvas_width)
+        title = _PictureTitle(fig, (bottom + plot_height + gap) / canvas_height, left + plot_width / 2, canvas_width,
+                              canvas_height - bottom - plot_height - gap - 1 / 72, dpi)
+        title.write(title_text)
     fig.savefig(path, dpi=dpi, bbox_inches=fig.bbox_inches, pad_inches=0)
+    return title
 
 
 def save_slice_png(result,path,p,clim=None,xlim=None,ylim=None):
     """The picture of one cut, the same for a single save and for a whole series."""
+    draw_slice_png(result,path,p,clim,xlim,ylim)[0].clear()
+
+
+def draw_slice_png(result,path,p,clim,xlim,ylim):
+    """Save the picture of one cut. Returns its figure and its title, which can show other cuts, too."""
     fig,ax=a.plot_line_cut_spectrogram(result['data'],title=result['title'],z_label=result['signal_label'],cmap=p['cmap'],vmin=clim[0] if clim else None,vmax=clim[1] if clim else None,ylim=ylim,tight_layout=False,log=log_colors(result,p))
     if xlim: ax.set_xlim(xlim)
     ax.xaxis.set_inverted(p['x_reverse'])
     ax.yaxis.set_inverted(p['y_reverse'])
-    _save_result_png(fig,ax,path,int(p['export_dpi']))
-    fig.clear()
+    return fig,_save_result_png(fig,ax,path,int(p['export_dpi']))
 
 
 def _same_recipe(source, target, unused):

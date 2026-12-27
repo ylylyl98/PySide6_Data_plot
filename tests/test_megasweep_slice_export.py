@@ -3,6 +3,7 @@ import csv
 from hashlib import sha256
 import json
 from pathlib import Path
+from time import sleep
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -124,8 +125,9 @@ class SliceExportTests(unittest.TestCase):
             export_slices(data, settings(), background, out, cancelled=lambda: any("BG: 2 of 4" in text for text in seen),
                           progress=lambda current, total, text: seen.append(text))
         folder = out / "fixed_BG_DRR_N"
-        self.assertEqual(len(list(folder.glob("*.png"))), 2)
-        self.assertEqual(len(table(folder / "index.csv")), 2)
+        made = len(list(folder.glob("*.png")))   # What was begun is finished, and nothing after it.
+        self.assertGreaterEqual(made, 2)
+        self.assertEqual(len(table(folder / "index.csv")), made)
         self.assertEqual(json.loads((folder / "settings.json").read_text(encoding="utf-8"))["status"], "incomplete")
         self.assertFalse(list(folder.glob("*.tmp")))
         kept = {path: path.stat().st_mtime_ns for path in folder.glob("*.png")}
@@ -184,6 +186,12 @@ class SliceExportTests(unittest.TestCase):
         export_slices(data, settings(), background, out)
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["fixed_BG_DRR_N", "fixed_TG_DRR_N"])
 
+    def test_a_picture_that_cannot_be_written_ends_the_export(self):
+        data, background = self.scan()
+        with patch.object(slice_export.w, "slice_table", side_effect=OSError("The disk is full")), self.assertRaisesRegex(OSError, "disk is full"):
+            export_slices(data, settings(), background, self.root / "out")
+        self.assertFalse([path for path in (self.root / "out").rglob("*") if path.suffix in (".png", ".mp4", ".tmp")])
+
     def test_a_cancel_says_what_is_complete(self):
         data, background = self.scan()
         out = self.root / "out"
@@ -195,7 +203,13 @@ class SliceExportTests(unittest.TestCase):
                               progress=lambda current, total, line: seen.append(line))
             return str(caught.exception)
         status = lambda name: json.loads((out / name / "settings.json").read_text(encoding="utf-8"))["status"]
-        self.assertEqual(stop_at("BG: video frame 3 "), "Export cancelled. fixed_BG_DRR_N is incomplete. Export again to add the rest.")
+        make = slice_export.export_movie
+
+        def slow_movie(*args, cancel, **more):
+            while not cancel.is_set(): sleep(.01)
+            return make(*args, cancel=cancel, **more)
+        with patch.object(slice_export, "export_movie", slow_movie): said = stop_at("BG: video")
+        self.assertEqual(said, "Export cancelled. fixed_BG_DRR_N is incomplete. Export again to add the rest.")
         self.assertEqual((status("fixed_BG_DRR_N"), list((out / "fixed_BG_DRR_N").glob("*.mp4")), list((out / "fixed_BG_DRR_N").glob(".movie*"))),
                          ("incomplete", [], []))
         self.assertEqual(stop_at("TG: finding"), "Export cancelled. fixed_BG_DRR_N is complete.")

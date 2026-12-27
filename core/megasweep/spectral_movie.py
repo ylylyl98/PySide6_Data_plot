@@ -19,6 +19,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from core.display_recommendations import select_grid
 from .megasweep_analysis import color_map, display_extrema, plot_line_cut_spectrogram, spectral_slice_title, spectral_title_precision
+from .slice_picture import CellPainter
 from .spectral_cache import SpectralSliceCache
 
 _render_lock = threading.RLock()
@@ -263,7 +264,7 @@ class MovieFrameRenderer:
         figure, axes = plot_line_cut_spectrogram(
             cut, title=title, cmap=cmap, z_label=label, vmin=clim[0], vmax=clim[1],
             ylim=view['ylim'], figsize=(7, 4.8), tight_layout=False, log=options.color_log)
-        self.figure, self.axes, self.mesh = figure, axes, axes.collections[0]
+        self.figure, self.axes, self.mesh, self.cells = figure, axes, axes.collections[0], CellPainter()
         # Scale typography with pixels using the existing 7-inch slice
         # layout, so smaller video dimensions do not crop fixed-size text.
         scale = min(options.width / 700, options.height / 480)
@@ -352,7 +353,8 @@ class MovieFrameRenderer:
                 self.canvas.draw()
             else:
                 self.canvas.restore_region(self.background)
-                for artist in (self.mesh, *self.axes.spines.values(), self.axes.title):
+                self.cells.paint(self.canvas, self.mesh)
+                for artist in (*self.axes.spines.values(), self.axes.title):
                     self.axes.draw_artist(artist)
             return np.asarray(self.canvas.buffer_rgba())[:, :, :3].copy()
 
@@ -463,7 +465,8 @@ def _export_movie(cache, values, destination, options, ranges, colors, metadata,
     descriptor, temporary = tempfile.mkstemp(prefix='.movie-', suffix='.mp4', dir=destination.parent)
     os.close(descriptor)
     partial = Path(temporary)
-    flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+    # The encoder takes every core that is free, but gives way to a measurement on this computer.
+    flags = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS} if os.name == 'nt' else {}
     process = None
     renderer = MovieFrameRenderer()
     try:
