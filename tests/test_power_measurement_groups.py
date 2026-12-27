@@ -134,7 +134,7 @@ class PowerMeasurementGroupTests(unittest.TestCase):
     with tempfile.TemporaryDirectory() as folder:
       for name in names:
         path = Path(folder, name); path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("Power_uW,1.4,1.5\n1,2,3\n")
+        path.write_text("Power_uW,1.4,1.5\n1,2,3\n", encoding="utf-8")
       os.utime(Path(folder, names[0]), (1000, 1000))
       os.utime(Path(folder, names[1]), (2000, 2000))
       groups = _group(folder, names)
@@ -144,7 +144,7 @@ class PowerMeasurementGroupTests(unittest.TestCase):
   def test_table_sources_without_records_expose_power_summary(self):
     from core.data_io import get_power_series_sources
     with tempfile.TemporaryDirectory() as folder:
-      Path(folder, "sample_1uW_KK.csv").write_text("Power_uW,1.4,1.5\n1,2,3\n4,5,6\n")
+      Path(folder, "sample_1uW_KK.csv").write_text("Power_uW,1.4,1.5\n1,2,3\n4,5,6\n", encoding="utf-8")
       sources = get_power_series_sources(folder, ["sample_1uW_KK.csv"])
       self.assertTrue(sources["csv::sample_1uW_KK.csv"].source_format == "table")
       group = group_power_measurement_sources(folder, sources)[0]
@@ -154,21 +154,21 @@ class PowerMeasurementGroupTests(unittest.TestCase):
     import json
     from core.data_io import get_power_series_sources
     with tempfile.TemporaryDirectory() as folder:
-      Path(folder, "first.csv").write_text("Power_uW,1.4,1.5\n1,2,3\n")
-      Path(folder, "second.csv").write_text("Power_uW,1.4,1.5\n2,3,4\n")
+      Path(folder, "first.csv").write_text("Power_uW,1.4,1.5\n1,2,3\n", encoding="utf-8")
+      Path(folder, "second.csv").write_text("Power_uW,1.4,1.5\n2,3,4\n", encoding="utf-8")
       Path(folder, "first.experiment.metadata.json").write_text(json.dumps({
         "session_id": "run-1", "measurement_id": "sample-a",
-        "files": [{"path": "first.csv", "channel": "KK"}]}))
+        "files": [{"path": "first.csv", "channel": "KK"}]}), encoding="utf-8")
       Path(folder, "second.experiment.metadata.json").write_text(json.dumps({
         "session_id": "run-1", "measurement_id": "sample-a",
-        "files": [{"path": "second.csv", "channel": "KKp"}]}))
+        "files": [{"path": "second.csv", "channel": "KKp"}]}), encoding="utf-8")
       sources = get_power_series_sources(folder, ["first.csv", "second.csv"])
       groups = group_power_measurement_sources(folder, sources)
       self.assertEqual(len(groups), 1)
       self.assertEqual(set(groups[0].mapping), {"KK", "KKp"})
       Path(folder, "second.experiment.metadata.json").write_text(json.dumps({
         "session_id": "run-2", "measurement_id": "sample-a",
-        "files": [{"path": "second.csv", "channel": "KKp"}]}))
+        "files": [{"path": "second.csv", "channel": "KKp"}]}), encoding="utf-8")
       groups = group_power_measurement_sources(folder, sources)
       self.assertEqual(len(groups), 2)
 

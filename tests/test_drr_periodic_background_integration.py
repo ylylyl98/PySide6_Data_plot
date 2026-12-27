@@ -79,7 +79,7 @@ class PeriodicBackgroundIntegrationTests(unittest.TestCase):
             paths = export_references(directory,[cached])
             saved = load_dat(Path(directory)/paths[0])
             np.testing.assert_allclose(saved.Z,cached.background(),rtol=1e-11)
-            metadata = json.loads((Path(directory)/paths[0]).with_suffix('.metadata.json').read_text())['processing']
+            metadata = json.loads((Path(directory)/paths[0]).with_suffix('.metadata.json').read_text(encoding="utf-8"))['processing']
             self.assertTrue(metadata['settings']['periodic_texture'])
             self.assertEqual(metadata['diagnostics']['periodic_texture'],cached.diagnostics['periodic_texture'])
             # Disabling the feature cannot reuse its denominator.

@@ -68,7 +68,7 @@ def isolated():
                                          for gate in self.gates])
             self.path = self.root / "sample.dat"
             self.path.write_text("X\t" + "\t".join(map(str, self.gates)) + "\n" + "\n".join(
-                "\t".join(map(str, [energy, *self.intensity[:, index]])) for index, energy in enumerate(self.energy)) + "\n")
+                "\t".join(map(str, [energy, *self.intensity[:, index]])) for index, energy in enumerate(self.energy)) + "\n", encoding="utf-8")
             self.settings_path = self.root / "settings.ini"
             self.bridge = self.make_bridge()
 
@@ -114,7 +114,7 @@ def isolated():
             intensity = 1. + (1. + bg[:, None] * .1) * np.exp(-((wavelength[None, :] - 725.) / 3.) ** 2)
             self.path = self.root / "sample_PL_TG.csv"
             np.savetxt(self.path, np.column_stack((bg, tg, intensity)), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, wavelength)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, wavelength)), comments="", encoding="utf-8")
 
         def test_three_regions_both_original_and_wide_pngs_one_dat(self):
             self.load()
@@ -137,7 +137,7 @@ def isolated():
             np.testing.assert_allclose(output.energy, self.energy)
             np.testing.assert_allclose(output.gate, self.gates)
             np.testing.assert_allclose(output.Z, self.intensity, rtol=1e-6, atol=1e-8)
-            metadata = json.loads(Path(paths["dat"]).with_suffix(".metadata.json").read_text())
+            metadata = json.loads(Path(paths["dat"]).with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertNotIn("pl_display_save_pending", metadata)
             self.assertEqual(metadata["pl_display"]["geometry"]["count"], 3)
             self.assertEqual(len(metadata["outputs"]), 5)
@@ -187,7 +187,7 @@ def isolated():
             self.assertFalse((directory / history.INDEX_NAME).exists())
             records = list(directory.glob("*.metadata.json"))
             self.assertEqual(len(records), 1)
-            self.assertTrue(json.loads(records[0].read_text())["pl_display_save_pending"])
+            self.assertTrue(json.loads(records[0].read_text(encoding="utf-8"))["pl_display_save_pending"])
             self.assertIsNone(history.find_snapshot(self.root, self.path))
 
         def test_open_saved_dat_with_fresh_settings_restores_its_own_exported_display(self):

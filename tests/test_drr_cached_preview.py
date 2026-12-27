@@ -25,7 +25,7 @@ class DrrCachedPreviewTests(unittest.TestCase):
         self.addCleanup(window.close)
         with tempfile.TemporaryDirectory() as folder:
             name = 'sample_1.67KREF_760nmc.csv'
-            Path(folder, name).write_text('Vbg,740,760\n0,1,2\n1,3,4\n')
+            Path(folder, name).write_text('Vbg,740,760\n0,1,2\n1,3,4\n', encoding="utf-8")
             window.current_folder = folder
             window._drr_include_all_sources = False
             window._drr_refresh_generation = 1
@@ -61,7 +61,7 @@ class DrrCachedPreviewTests(unittest.TestCase):
             window._drr_refresh_running = True
             source = DrrSource('sample_REF_760nmc.csv', 'sample_REF_760nmc.csv', 'g', '2026-09-12', 1.0, False,
                                gate_varies=True, frame_count=2, wavelength_center_nm=760.0)
-            Path(folder, source.source).write_text('Gate,740,760\n0,1,2\n1,3,4\n')
+            Path(folder, source.source).write_text('Gate,740,760\n0,1,2\n1,3,4\n', encoding="utf-8")
             observed = {}
             def execute(dialog):
                 groups = dialog.findChild(QListWidget, 'drr_source_group_list')

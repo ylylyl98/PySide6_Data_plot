@@ -89,7 +89,7 @@ with TemporaryDirectory() as temporary:
     root = Path(temporary).resolve()
     settings = QSettings(str(root / "settings.ini"), QSettings.Format.IniFormat)
     source = root / "grid.csv"
-    source.write_text("x_set,y_set,700,710\n0,0,10,9\n0,1,11,10\n1,0,12,11\n1,1,13,12\n")
+    source.write_text("x_set,y_set,700,710\n0,0,10,9\n0,1,11,10\n1,0,12,11\n1,1,13,12\n", encoding='utf-8')
     mega = MegasweepBridge(settings=settings, session_directory=root / "sessions")
     shg = ShgBridge(settings=settings)
     try:

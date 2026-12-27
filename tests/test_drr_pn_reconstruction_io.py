@@ -60,7 +60,7 @@ class RawReconstructionIOTests(unittest.TestCase):
             self.load()
         self.write("N.csv", 20, 4)
         path = self.root / "N.csv"
-        path.write_text(path.read_text().replace("650.0", "649.0"), encoding="utf8")
+        path.write_text(path.read_text(encoding="utf-8").replace("650.0", "649.0"), encoding="utf8")
         with self.assertRaisesRegex(ValueError, "same ordered"):
             self.load()
 

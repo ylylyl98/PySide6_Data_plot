@@ -25,7 +25,7 @@ class ReportCatalogTests(unittest.TestCase):
         self.png = self.folder / "result_view_002.png"
         Image.new("RGB", (3, 4)).save(self.png)
         self.dat = self.folder / "result.dat"
-        self.dat.write_text("Energy\t1\t2\n1\t3\t4\n2\t5\t6\n")
+        self.dat.write_text("Energy\t1\t2\n1\t3\t4\n2\t5\t6\n", encoding="utf-8")
         self.meta = self.dat.with_suffix(".metadata.json")
         self.source = dict(role="measurement", name="Initial Data/" + SOURCE,
                            modified_utc="2026-10-01T00:00:00Z")
@@ -174,7 +174,7 @@ class ReportCatalogTests(unittest.TestCase):
         self.figure["data_file"] = "../result.dat"
         self.write_metadata()
         self.assertEqual(collect(self.root), [])
-        self.meta.write_text("{")
+        self.meta.write_text("{", encoding="utf-8")
         self.assertEqual(collect(self.root), [])
 
     def test_real_pl_reexport_and_distinct_drr_views(self):
@@ -235,7 +235,7 @@ class ReportCatalogTests(unittest.TestCase):
                 png = directory / f"{stem}.png"
                 png.write_bytes(self.png.read_bytes())
                 meta = directory / settings
-                meta.write_text(json.dumps(dict(metadata, outputs=[png.name], title=sample["path"])))
+                meta.write_text(json.dumps(dict(metadata, outputs=[png.name], title=sample["path"])), encoding="utf-8")
                 entry, = collect(self.root, [png], workflow=key)
                 self.assertEqual(entry["editable"], key != "mcd_peak_shift")
                 self.assertEqual(entry["source"], SOURCE)
@@ -254,7 +254,7 @@ class ReportCatalogTests(unittest.TestCase):
         directory.mkdir()
         png = directory / "product.png"
         png.write_bytes(self.png.read_bytes())
-        (directory / "product.json").write_text('{"source_path":"private.csv"}')
+        (directory / "product.json").write_text('{"source_path":"private.csv"}', encoding="utf-8")
         (directory / "unrelated.png").write_bytes(self.png.read_bytes())
         self.assertEqual(collect(self.root), [])
         self.assertEqual(collect(self.root, [png]), [])

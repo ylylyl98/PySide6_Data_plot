@@ -57,7 +57,7 @@ def _isolated():
 
         def write_source(self,path,scale=1.,fields=None):
             fields=np.r_[np.linspace(-2,2,41),np.linspace(1.9,-2,40)] if fields is None else fields
-            with path.open("w",newline="") as stream:
+            with path.open("w",newline="", encoding="utf-8") as stream:
                 writer=csv.writer(stream);writer.writerow(["B_T","angle_deg",*list(1239.841984/self.energy)])
                 for field in fields:
                     for angle,sign,gain in ((90,1,1.),(0,-1,1.08)):
@@ -80,7 +80,7 @@ def _isolated():
 
         def test_service_matches_exact_core_pairing_correction_and_dark_references(self):
             dark=self.root/"dark.csv"
-            with dark.open("w",newline="") as stream:
+            with dark.open("w",newline="", encoding="utf-8") as stream:
                 writer=csv.writer(stream);writer.writerow(["B_T","angle_deg",*list(1239.841984/self.energy)]);writer.writerow([0,0,*np.full(len(self.energy),50.)])
             settings=McdSettings(correction_mode="pair_affine",pair_b_alignment="interpolate",dark_pos_file=str(dark),dark_neg_file=str(dark))
             request=McdRequest(str(self.root),str(self.source),settings)
@@ -157,7 +157,7 @@ def _isolated():
 
         def test_local_mixed_fit_runs_actual_core_model_on_small_acquisition(self):
             from core.mcd_local_fit import mixed_model
-            with self.source.open("w",newline="") as stream:
+            with self.source.open("w",newline="", encoding="utf-8") as stream:
                 writer=csv.writer(stream);writer.writerow(["B_T","angle_deg",*list(1239.841984/self.energy)])
                 for field in (-.5,.5):
                     for angle,sign in ((90,1),(0,-1)):
@@ -252,7 +252,7 @@ def _isolated():
             paths=self.bridge.snapshot["resultPaths"]
             self.assertTrue(any(str(path).endswith(".xlsx") for path in paths))
             self.assertTrue(any(str(path).endswith(".dat") for path in paths))
-            metadata=json.loads(next(Path(path) for path in paths if str(path).endswith(".json")).read_text())
+            metadata=json.loads(next(Path(path) for path in paths if str(path).endswith(".json")).read_text(encoding="utf-8"))
             self.assertEqual(metadata["workflow"],"MCD")
             self.assertEqual(metadata["source_path"],str(self.source))
             self.assertEqual(metadata["source_relative_path"],"mcd/synthetic_MCD.csv")
@@ -286,10 +286,10 @@ def _isolated():
 
         def test_input_fingerprint_rejects_same_size_restored_mtime_change(self):
             self.load();products=self.bridge._products
-            stat=self.source.stat();data=self.source.read_text();self.source.write_text(data.replace("10000","10001",1))
+            stat=self.source.stat();data=self.source.read_text(encoding="utf-8");self.source.write_text(data.replace("10000","10001",1), encoding="utf-8")
             os.utime(self.source,ns=(stat.st_atime_ns,stat.st_mtime_ns))
-            if self.source.read_text()==data:
-                self.source.write_text(data.replace("1.08","1.09",1))
+            if self.source.read_text(encoding="utf-8")==data:
+                self.source.write_text(data.replace("1.08","1.09",1), encoding="utf-8")
             self.assertNotEqual(fingerprints(input_paths(products.request)),products.signatures)
             self.bridge.invoke("export")
             deadline=time.monotonic()+10
@@ -328,10 +328,10 @@ def _isolated():
             self.assertIsNot(self.bridge._axes["map"].collections[0],mesh)
 
         def test_cursor_spectra_y_follow_current_energy_window_without_marker_bounds(self):
-            header=self.source.read_text().splitlines()[0]
+            header=self.source.read_text(encoding="utf-8").splitlines()[0]
             table=np.loadtxt(self.source,delimiter=",",skiprows=1)
             table[:,2:]*=np.where(abs(table[:,0])<.001,100.,1.)[:,None]
-            np.savetxt(self.source,table,delimiter=",",header=header,comments="")
+            np.savetxt(self.source,table,delimiter=",",header=header,comments="", encoding="utf-8")
             self.load();settle(60)
             axis=self.bridge._axes["spectra"];full=axis.get_ylim()
             axis.set_xlim(1.5,1.56)

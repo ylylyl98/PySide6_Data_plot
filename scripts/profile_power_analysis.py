@@ -44,7 +44,7 @@ def main():
         cube = DataCube(energy, power, z, "Power (uW)", "Synthetic", "PL (a.u.)")
         path = root / "sweep.csv"
         np.savetxt(path, np.column_stack((power, z)), delimiter=",",
-            header="power_uW," + ",".join(map(str, energy)), comments="")
+            header="power_uW," + ",".join(map(str, energy)), comments="", encoding="utf-8")
         signatures = fingerprints(str(root), [path.name])
         settings = QSettings(str(root / "settings.ini"), QSettings.IniFormat)
 

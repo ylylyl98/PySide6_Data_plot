@@ -36,7 +36,7 @@ class ReportAverageTests(unittest.TestCase):
         meta = png.with_suffix(".metadata.json")
         Image.new("RGB", (20, 16), (day, count, ord(group))).save(png)
         dat.write_bytes(name.encode())
-        meta.write_text("{}")
+        meta.write_text("{}", encoding="utf-8")
         return dict(id=sha256(name.encode()).hexdigest()[:24], device="YZ98001", position="pan1",
                     product="Linear", workflow="DRR", source=f"{name}.csv", title=name,
                     png=png.relative_to(self.root).as_posix(), png_sha256=sha256(png.read_bytes()).hexdigest(),

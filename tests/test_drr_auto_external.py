@@ -17,14 +17,14 @@ def write_timed_bn_group(root):
     backgrounds = tuple(prefix + f'BNbackground_{index:03d}.csv' for index in (1, 2))
     for name, values, stamp in zip(backgrounds, ((10, 14), (20, 28)), (900, 89900)):
         (root / name).write_text('Vbg,Vtg,740,760,780\n'
-                                + ''.join(f'0,0,{v},{v},{v}\n' for v in values))
+                                + ''.join(f'0,0,{v},{v},{v}\n' for v in values), encoding="utf-8")
         os.utime(root / name, (stamp, stamp))
     measurements = []
     for index in range(15):
         name = prefix + f'TG1BG=0_rep{index + 1:02d}.csv'
         value = 24 if index < 9 else 96
         (root / name).write_text('Vbg,Vtg,740,760,780\n'
-                                + ''.join(f'{gate},{gate},{value},{value},{value}\n' for gate in (0, 1)))
+                                + ''.join(f'{gate},{gate},{value},{value},{value}\n' for gate in (0, 1)), encoding="utf-8")
         stamp = (1000 if index < 9 else 90000) + index
         os.utime(root / name, (stamp, stamp))
         measurements.append(name)
@@ -68,7 +68,7 @@ class TimedBnIntegrationTests(unittest.TestCase):
                 {'role': 'measurement', 'source_path': str(self.root / self.measurements[0])},
                 {'role': 'background', 'source_path': str(self.root / self.backgrounds[1])}],
             'processing': {'baseline_selection': 'External', 'baseline_which': 'first'},
-        }))
+        }), encoding="utf-8")
         result = self.resolve()
         self.assertTrue(result.resolved, result.reason)
         self.assertEqual(result.assignments[0].baseline_files, (self.backgrounds[1],))
@@ -95,7 +95,7 @@ class TimedBnIntegrationTests(unittest.TestCase):
                   for name in self.measurements[:9]),
                 {'role': 'background', 'source_path': str(self.root / self.backgrounds[0])}],
             'processing': {'baseline_selection': 'External', 'baseline_which': 'all'},
-        }))
+        }), encoding="utf-8")
         # Touching the old BN would give the wrong answer if logs were ignored.
         os.utime(self.root / self.backgrounds[0], (90000, 90000))
         stamps = [(self.backgrounds[0], 900), (self.backgrounds[1], 89900)]
@@ -103,7 +103,7 @@ class TimedBnIntegrationTests(unittest.TestCase):
         (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(json.dumps({
             'event': 'capture_started', 'output': {'file': str(self.root / name)},
             'started_utc': datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
-        }) for name, stamp in stamps))
+        }) for name, stamp in stamps), encoding="utf-8")
         result = self.resolve()
         self.assertTrue(result.resolved, result.reason)
         self.assertEqual([a.measurement_file for a in result.assignments], self.measurements)
@@ -144,7 +144,7 @@ class _AutoExternalFixture:
 
     def write(self, name, varying=False, axis='740,760,780'):
         (self.root / name).write_text(
-            f'Vbg,{axis}\n0,10,11,12\n{1 if varying else 0},12,13,14\n')
+            f'Vbg,{axis}\n0,10,11,12\n{1 if varying else 0},12,13,14\n', encoding="utf-8")
 
     def resolve(self):
         from core.drr_auto_external import resolve_auto_external
@@ -176,7 +176,7 @@ class AutoExternalTests(_AutoExternalFixture, unittest.TestCase):
         incompatible = 'sample_REF_760nm_background_rep1_3.csv'
         self.write(incompatible, axis='800,810,820')
         other_gate = 'sample_REF_760nm_background_rep1_4.csv'
-        (self.root / other_gate).write_text('Vbg,740,760,780\n5,10,11,12\n5,12,13,14\n')
+        (self.root / other_gate).write_text('Vbg,740,760,780\n5,10,11,12\n5,12,13,14\n', encoding="utf-8")
         os.utime(self.root / other_gate, (1700000000, 1700000000))
         result = self.resolve()
         self.assertTrue(result.resolved, result.reason)
@@ -196,7 +196,7 @@ class AutoExternalTests(_AutoExternalFixture, unittest.TestCase):
                 {'role': 'background', 'source_path': str(self.root / older)},
             ],
             'processing': {'baseline_selection': 'External', 'baseline_which': 'first'},
-        }))
+        }), encoding="utf-8")
         result = self.resolve()
         self.assertTrue(result.resolved, result.reason)
         self.assertEqual(result.assignments[0].baseline_files, (older,))
@@ -219,7 +219,7 @@ class AutoExternalTests(_AutoExternalFixture, unittest.TestCase):
             'operation': 'DR/R', 'sources': [
                 {'role': 'measurement', 'source_path': str(self.root / self.measurement)},
                 {'role': 'background', 'source_path': str(self.root / self.background)}],
-            'processing': {'baseline_selection': 'External'}}))
+            'processing': {'baseline_selection': 'External'}}), encoding="utf-8")
         catalog = discover_drr_sources(self.root)
         from core.drr_sources import resolve_source_path
         inspected = []
@@ -257,7 +257,7 @@ class AppliedPnExternalTests(unittest.TestCase):
         for name, gate, value in (("Pback.csv", -20, 10), ("Nback.csv", 20, 20),
                                   ("another_group_sample.csv", -6, 30)):
             (self.root / name).write_text(
-                f"Vbg,Vtg,740,760,780\n{gate},0,{value},{value+1},{value+2}\n")
+                f"Vbg,Vtg,740,760,780\n{gate},0,{value},{value+1},{value+2}\n", encoding="utf-8")
         self.selected = ("another_group_sample.csv",)
         self.store = DrrPnStore(self.root)
         key = self.store.prepare(DrrPnPair(("Pback.csv",), ("Nback.csv",)), algorithm_version="test-v1")
@@ -289,7 +289,7 @@ class AppliedPnExternalTests(unittest.TestCase):
 
     def test_changed_measurement_bytes_do_not_silently_guess_another_background(self):
         path = self.root / self.selected[0]
-        path.write_text(path.read_text().replace("30", "31"))
+        path.write_text(path.read_text(encoding="utf-8").replace("30", "31"), encoding="utf-8")
         result = self.resolve_without_fallback()
         self.assertFalse(result.resolved)
         self.assertEqual(result.unresolved_measurements, self.selected)
@@ -297,7 +297,7 @@ class AppliedPnExternalTests(unittest.TestCase):
 
     def test_stale_pn_source_stops_recommendations(self):
         path = self.root / "Pback.csv"
-        path.write_text(path.read_text().replace("10", "11"))
+        path.write_text(path.read_text(encoding="utf-8").replace("10", "11"), encoding="utf-8")
         result = self.resolve_without_fallback()
         self.assertFalse(result.resolved)
         self.assertIn("review", result.reason)
@@ -309,7 +309,7 @@ class AppliedPnExternalTests(unittest.TestCase):
 
     def test_grid_change_rejects_explicit_reuse_and_preserves_old_association(self):
         path = self.root / self.selected[0]
-        path.write_text(path.read_text().replace("740,760,780", "750,770,790"))
+        path.write_text(path.read_text(encoding="utf-8").replace("740,760,780", "750,770,790"), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "grid"):
             self.store.mark_used(self.version.version_id, measurements=self.selected)
         self.assertFalse(self.resolve_without_fallback().resolved)

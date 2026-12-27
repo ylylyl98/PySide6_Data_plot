@@ -164,8 +164,8 @@ class MegasweepExportTests(unittest.TestCase):
             root = Path(directory)
             source = root / 'sample.csv'
             reference = root / 'background.csv'
-            source.write_text('Vbg,Vtg,700,710,720,730,740\n0,0,9,8,1,8,9\n')
-            reference.write_text('700,710,720,730,740\n1,1,1,1,1\n')
+            source.write_text('Vbg,Vtg,700,710,720,730,740\n0,0,9,8,1,8,9\n', encoding="utf-8")
+            reference.write_text('700,710,720,730,740\n1,1,1,1,1\n', encoding="utf-8")
             data = load_dataset(source, 'Reflection')
             for view, feature, title, stem in (
                 ('rc_energy', 'auto', 'RC at 1.75 eV · custom background', 'rc_at_1.75eV'),

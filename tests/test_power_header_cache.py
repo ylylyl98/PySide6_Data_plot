@@ -16,7 +16,7 @@ class PowerHeaderCacheTests(unittest.TestCase):
                 self.assertTrue(inspect_power_sweep_csv(folder, path.name))
                 self.assertTrue(inspect_power_sweep_csv(folder, path.name))
                 stamp = path.stat().st_mtime_ns
-                path.write_text('NotPower,1.4,1.5\n')
+                path.write_text('NotPower,1.4,1.5\n', encoding="utf-8")
                 os.utime(path, ns=(stamp + 1000000000, stamp + 1000000000))
                 self.assertFalse(inspect_power_sweep_csv(folder, path.name))
                 path.unlink()
@@ -24,5 +24,5 @@ class PowerHeaderCacheTests(unittest.TestCase):
 
     def test_tab_delimited_power_header(self):
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, 'sweep.csv').write_text('Power_uW\t1.4\t1.5\n')
+            Path(folder, 'sweep.csv').write_text('Power_uW\t1.4\t1.5\n', encoding="utf-8")
             self.assertTrue(inspect_power_sweep_csv(folder, 'sweep.csv'))

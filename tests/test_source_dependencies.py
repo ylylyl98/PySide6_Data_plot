@@ -63,7 +63,7 @@ class SourceDependencyTests(unittest.TestCase):
     def test_the_program_and_its_reports_load_without_the_package(self):
         code = ("import sys; sys.modules['cryptography'] = None; from core.report import render, template_store, unified, nas, watch; "
                 "from pathlib import Path; import tempfile; p = Path(tempfile.mkdtemp()); "
-                "(p/'trust.json').write_text('{\"public_key\": \"YQ==\", \"fingerprint\": \"' + 'a'*64 + '\", \"handoff\": \"/x\"}'); "
+                "(p/'trust.json').write_text('{\"public_key\": \"YQ==\", \"fingerprint\": \"' + 'a'*64 + '\", \"handoff\": \"/x\"}', encoding='utf-8'); "
                 "assert template_store.sync(p) == {'status': 'unconfirmed'}; assert not list(template_store.cached_templates(p))")
         result = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

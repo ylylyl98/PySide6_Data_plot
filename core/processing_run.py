@@ -834,7 +834,7 @@ def save_as_dat(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{base}{name_suffix}.dat"
     np.savetxt(out_path, table, delimiter="\t", fmt=f"%.{data_precision}g",
-               header=header_line, comments="")
+               header=header_line, comments="", encoding="utf-8")
     return str(out_path)
 
 # ------------------------------------------------------

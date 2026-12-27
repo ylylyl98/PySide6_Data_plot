@@ -34,7 +34,7 @@ class CorrectionTests(unittest.TestCase):
                               root / 'archive', root / 'Initial Data after processing'):
                 directory.mkdir(parents=True, exist_ok=True)
                 (directory / 'raw.csv').write_text(
-                    'Power_uW,1.4,1.5\n1,2,3\n2,4,5\n')
+                    'Power_uW,1.4,1.5\n1,2,3\n2,4,5\n', encoding="utf-8")
             for include_legacy in (False, True):
                 self.assertEqual(discover_power_files(folder, include_legacy=include_legacy),
                                  ['raw.csv'])
@@ -48,17 +48,17 @@ class CorrectionTests(unittest.TestCase):
             root = Path(folder)
             source = root / 'nested' / 'raw.csv'
             source.parent.mkdir(parents=True)
-            source.write_text('Power_uW,1.4,1.5\n1,2,3\n2,4,5\n')
+            source.write_text('Power_uW,1.4,1.5\n1,2,3\n2,4,5\n', encoding="utf-8")
             output = root / 'Processed Data' / 'Power Dependence' / 'run.metadata.json'
             output.parent.mkdir(parents=True)
             output.write_text(json.dumps({'sources': [{
                 'name': 'nested/raw.csv',
                 'source_path': 'C:/old-experiment/nested/raw.csv',
-            }]}))
+            }]}), encoding="utf-8")
             names = processed_source_names(root)
             self.assertIn('nested/raw.csv', names)
             source.unlink()
-            (root / 'raw.csv').write_text('Power_uW,1.4,1.5\n1,2,3\n2,4,5\n')
+            (root / 'raw.csv').write_text('Power_uW,1.4,1.5\n1,2,3\n2,4,5\n', encoding="utf-8")
             self.assertNotIn('raw.csv', processed_source_names(root))
 
     def test_recursive_discovery_archives_metadata_and_nested_provenance(self):
@@ -71,10 +71,10 @@ class CorrectionTests(unittest.TestCase):
             sub.mkdir()
             for directory in (sub, root / 'other', sub / 'old', root / 'archive'):
                 directory.mkdir(parents=True, exist_ok=True)
-                (directory / 'raw.csv').write_text('Power_uW,1.4,1.5\n1,2,3\n2,4,5\n')
-            (sub / 'Power_peak_analysis.csv').write_text('power_uW,peak,FWHM_meV\n1,Peak 1,2\n')
+                (directory / 'raw.csv').write_text('Power_uW,1.4,1.5\n1,2,3\n2,4,5\n', encoding="utf-8")
+            (sub / 'Power_peak_analysis.csv').write_text('power_uW,peak,FWHM_meV\n1,Peak 1,2\n', encoding="utf-8")
             (sub / 'metadata.experiment.metadata.json').write_text(json.dumps({
-                'files': [{'path': 'raw.csv'}], 'settings': {'requested': {'exp_ms': 2000, 'frames': 1, 'gain': 'High'}}}))
+                'files': [{'path': 'raw.csv'}], 'settings': {'requested': {'exp_ms': 2000, 'frames': 1, 'gain': 'High'}}}), encoding="utf-8")
             cube, records = load_power_sweep_csv(str(sub), 'raw.csv')
             raw = PowerSeriesResult(cube, 'raw', records, {})
             second = sweep('second.csv', [3.], [[6., 7.]], energy=(1.4, 1.5))
@@ -91,9 +91,9 @@ class CorrectionTests(unittest.TestCase):
             combined = PowerSeriesResult(cube, 'nested_combined', records, {})
             with self.assertRaisesRegex(ValueError, 'double count'):
                 combine_power_sweeps(combined, loaded_raw)
-            (sub / 'new.csv').write_text('Power_uW,1.4,1.5\n4,8,9\n')
+            (sub / 'new.csv').write_text('Power_uW,1.4,1.5\n4,8,9\n', encoding="utf-8")
             self.assertIn(str(Path('power_sweep') / 'new.csv'), discover_power_files(folder))
-            (sub / 'new.csv').write_text('power_uW,FWHM_meV\n4,8\n')
+            (sub / 'new.csv').write_text('power_uW,FWHM_meV\n4,8\n', encoding="utf-8")
             self.assertNotIn(str(Path('power_sweep') / 'new.csv'), discover_power_files(folder))
 
     def test_three_way_average_is_not_sequential_pair_average(self):
@@ -165,7 +165,7 @@ class CorrectionTests(unittest.TestCase):
             relative = str(path.relative_to(folder))
             # A same-named original must remain a distinct source and cache entry.
             root = Path(folder) / path.name
-            root.write_text("Power_uW,1.3,1.6\n99,3,4\n")
+            root.write_text("Power_uW,1.3,1.6\n99,3,4\n", encoding="utf-8")
             files = [root.name, relative]
             sources = get_power_series_sources(folder, files)
             self.assertEqual(len(sources), 2)

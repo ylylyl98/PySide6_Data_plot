@@ -92,7 +92,7 @@ def _run_isolated():
             path.parent.mkdir(parents=True, exist_ok=True)
             table = np.column_stack((powers, stage, spectra))
             header = "Power_uW,stage_pos," + ",".join(format(float(value), ".17g") for value in energy)
-            np.savetxt(path, table, delimiter=",", header=header, comments="")
+            np.savetxt(path, table, delimiter=",", header=header, comments="", encoding="utf-8")
             return path.resolve()
 
         def scanned(self):
@@ -373,7 +373,7 @@ def _run_isolated():
             for power in (1, 10):
                 path = self.root / f"legacy_PL_{power}uW.csv"
                 np.savetxt(path, np.column_stack(([-1., 1.], [0., 0.], [0., 0.], np.ones((2, len(energy))) * power)),
-                    delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(map(str, energy)), comments="")
+                    delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(map(str, energy)), comments="", encoding="utf-8")
             self.bridge.invoke("refresh")
             wait(lambda: "catalog" not in self.bridge._running)
             self.assertEqual(len(self.bridge._catalog["sources"]), 22)
@@ -537,7 +537,7 @@ def _run_isolated():
             actual = table[:, 1].copy()
             actual[1] += 3.
             np.savetxt(path, np.column_stack((table[:, :2], actual, table[:, 2:])), delimiter=",",
-                header=",".join(header[:2] + ["stage_pos_actual"] + header[2:]), comments="")
+                header=",".join(header[:2] + ["stage_pos_actual"] + header[2:]), comments="", encoding="utf-8")
             metadata = path.parent / "run.experiment.metadata.json"
             metadata.write_text(json.dumps({"files": [{"path": path.name}],
                 "settings": {"requested": {"exp_ms": 2000, "frames": 3, "gain": "High"}}}), encoding="utf-8")

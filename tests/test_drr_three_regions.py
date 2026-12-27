@@ -110,7 +110,7 @@ class ThreeRegionTests(unittest.TestCase):
             self.assertEqual(first['dat'], triple['dat'])
             self.assertEqual(triple['dat'].read_bytes(), original)
             self.assertEqual(triple['dat'].stat().st_mtime_ns, modified)
-            metadata = json.loads(triple['dat'].with_suffix('.metadata.json').read_text())
+            metadata = json.loads(triple['dat'].with_suffix('.metadata.json').read_text(encoding="utf-8"))
             self.assertEqual(metadata['plot']['split_scale']['split_x2'], 4.5)
             self.assertEqual(metadata['plot']['split_scale']['middle_vmax'], 30)
 

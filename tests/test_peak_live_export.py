@@ -31,21 +31,21 @@ root=Path(sys.argv[1]);app=QGuiApplication([]);owner=QObject()
 source=dict(cube=sample('DRR'),kind='DRR',channel='second',source='test.dat',name='test',
             source_export=dict(params=dict(cmap='RdBu_r',vmin=-1.,vmax=1.),drr=True))
 def capture():
-    config=json.loads((root/'config.json').read_text())
+    config=json.loads((root/'config.json').read_text(encoding='utf-8'))
     source['source_export']['params'].update(vmin=config['vmin'])
     source['cube']=sample('DRR')
     source['cube'].Z[0,0]+=config.get('change',0.)
     return [source]
 owner._capture_peak_sources=capture
 launcher=QuickPeakAnalysisLauncher(settings=QSettings(str(root/'settings.ini'),QSettings.Format.IniFormat),session_path=root/'workspace.npz',parent=owner)
-(root/'ready.json').write_text(json.dumps(dict(server=launcher.server_name,listening=launcher.server.listening)))
+(root/'ready.json').write_text(json.dumps(dict(server=launcher.server_name,listening=launcher.server.listening)), encoding='utf-8')
 timer=QTimer();timer.timeout.connect(lambda: app.quit() if (root/'stop').exists() else None);timer.start(30)
 QTimer.singleShot(30000,app.quit)
 app.exec();launcher.close()
 '''
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            (root/'config.json').write_text(json.dumps(dict(vmin=-5000.)))
+            (root/'config.json').write_text(json.dumps(dict(vmin=-5000.)), encoding="utf-8")
             process = subprocess.Popen([sys.executable, '-c', code, str(root)],
                 cwd=Path(__file__).resolve().parents[1], env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -54,7 +54,7 @@ app.exec();launcher.close()
                 while not (root/'ready.json').exists() and time.monotonic() < deadline:
                     self.assertIsNone(process.poll())
                     time.sleep(.02)
-                ready = json.loads((root/'ready.json').read_text())
+                ready = json.loads((root/'ready.json').read_text(encoding="utf-8"))
                 self.assertTrue(ready['listening'])
                 source = dict(cube=sample('DRR'), kind='DRR', channel='second', source='test.dat', name='test',
                               source_export=dict(params=dict(cmap='RdBu_r', vmin=-1., vmax=1.), drr=True))
@@ -62,7 +62,7 @@ app.exec();launcher.close()
                 fresh = refresh_source_export(dataset, root/'workspace.npz')
                 self.assertEqual(fresh['source_export']['params']['vmin'], -5000.)
                 self.assertEqual(dataset['source_export']['params']['vmin'], -1.)
-                (root/'config.json').write_text(json.dumps(dict(vmin=-5000.,change=1.)))
+                (root/'config.json').write_text(json.dumps(dict(vmin=-5000.,change=1.)), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, 'data changed'):
                     refresh_source_export(dataset, root/'workspace.npz')
                 self.assertFalse(list((root/'display_requests').glob('*.json')))

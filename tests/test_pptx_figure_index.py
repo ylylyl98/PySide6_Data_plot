@@ -27,11 +27,11 @@ class FigureIndexTests(unittest.TestCase):
             picture = directory / 'rc_p2p_1-2eV.png'
             picture.write_bytes(png())
             data = picture.with_suffix('.csv')
-            data.write_text('Vbg,Vtg,RC\n1,2,0.5\n')
+            data.write_text('Vbg,Vtg,RC\n1,2,0.5\n', encoding="utf-8")
             metadata = picture.with_suffix('.json')
             recipe = dict(mode='Reflection', kind='map', source_path=str(root / 'scan.csv'),
                           parameters={'view': 'rc_p2p', 'energy_min': 1, 'energy_max': 2})
-            metadata.write_text(json.dumps(recipe))
+            metadata.write_text(json.dumps(recipe), encoding="utf-8")
 
             index = FigureIndex(root)
             record, = index.lookup_image(png('different PNG metadata'))
@@ -51,12 +51,12 @@ class FigureIndexTests(unittest.TestCase):
             image = folder / 'sample_linear.png'
             image.write_bytes(png())
             data = folder / 'sample.dat'
-            data.write_text('data')
+            data.write_text('data', encoding="utf-8")
             payload = {'operation': 'PL', 'outputs': [data.name, image.name],
                        'figures': {image.name: {'data_file': data.name, 'plot': {'title': 'current'}}}}
             metadata = folder / 'sample.metadata.json'
-            metadata.write_text(json.dumps(payload))
-            (folder / 'unrelated.metadata.json').write_text('malformed history')
+            metadata.write_text(json.dumps(payload), encoding="utf-8")
+            (folder / 'unrelated.metadata.json').write_text('malformed history', encoding="utf-8")
             index = FigureIndex(tmp)
             with patch.object(index, '_metadata', wraps=index._metadata) as reads:
                 records = index.find_png(image, metadata_path=metadata)
@@ -75,19 +75,19 @@ class FigureIndexTests(unittest.TestCase):
             folder.mkdir(parents=True)
             image = folder / 'sample_linear.png'
             image.write_bytes(png())
-            (folder / 'sample.dat').write_text('data')
+            (folder / 'sample.dat').write_text('data', encoding="utf-8")
             payload = {'operation': 'PL', 'outputs': ['sample.dat', image.name],
                        'figures': {image.name: {'data_file': 'sample.dat', 'plot': {}}}}
             good = folder / 'old.metadata.json'
-            good.write_text(json.dumps(payload))
+            good.write_text(json.dumps(payload), encoding="utf-8")
             selected = folder / 'new.metadata.json'
             index = FigureIndex(tmp)
             for bad in ('invalid json', '{}', json.dumps({**payload, 'display_save_pending': True}),
                         json.dumps({**payload, 'outputs': []})):
-                selected.write_text(bad)
+                selected.write_text(bad, encoding="utf-8")
                 self.assertEqual(index.find_png(image, metadata_path=selected), [])
             outside = Path(tmp) / 'outside.metadata.json'
-            outside.write_text(json.dumps(payload))
+            outside.write_text(json.dumps(payload), encoding="utf-8")
             self.assertEqual(index.find_png(image, metadata_path=outside), [])
             self.assertEqual(len(index.find_png(image)), 1)
 
@@ -96,14 +96,14 @@ class FigureIndexTests(unittest.TestCase):
             root = Path(tmp)
             directory = root / 'Processed Data' / 'PL'
             directory.mkdir(parents=True)
-            (directory / 'plot_linear.dat').write_text('data')
+            (directory / 'plot_linear.dat').write_text('data', encoding="utf-8")
             for name in ('plot_linear.png', 'plot_log.png'):
                 (directory / name).write_bytes(png(name))
             metadata = dict(operation='PL', outputs=['plot_linear.dat', 'plot_linear.png', 'plot_log.png'],
                 figures={name: {'data_file': 'plot_linear.dat', 'plot': {'scale': role}}
                          for name, role in [('plot_linear.png', 'linear'), ('plot_log.png', 'log')]},
                 pl_display={'version': 1})
-            (directory / 'plot_linear.metadata.json').write_text(json.dumps(metadata))
+            (directory / 'plot_linear.metadata.json').write_text(json.dumps(metadata), encoding="utf-8")
             index = FigureIndex(root)
             records = index.scan()
             self.assertEqual({r.role for r in records}, {'linear', 'log'})
@@ -151,33 +151,33 @@ class FigureIndexTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'Processed Data' / 'PL'
             folder.mkdir(parents=True)
-            (folder / 'sample.dat').write_text('data')
+            (folder / 'sample.dat').write_text('data', encoding="utf-8")
             (folder / 'sample_linear.png').write_bytes(png())
             (folder / 'sample_log.png').write_bytes(png())
             payload = {'operation': 'PL', 'outputs': ['sample.dat', 'sample_linear.png', 'sample_log.png'],
                        'plot': {'linear': {'title': 'A'}, 'log': {'title': 'B'}}}
             meta = folder / 'sample.metadata.json'
-            meta.write_text(json.dumps(payload))
+            meta.write_text(json.dumps(payload), encoding="utf-8")
             index = FigureIndex(tmp)
             self.assertEqual({r.role: r.plot['title'] for r in index.scan()}, {'linear': 'A', 'log': 'B'})
             payload['outputs'].append('other.dat')
-            meta.write_text(json.dumps(payload))
+            meta.write_text(json.dumps(payload), encoding="utf-8")
             self.assertEqual(index.scan(), [])
 
     def test_explicit_role_overrides_filename_and_rejects_invalid(self):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'Processed Data' / 'PL'
             folder.mkdir(parents=True)
-            (folder / 'new.dat').write_text('data')
+            (folder / 'new.dat').write_text('data', encoding="utf-8")
             (folder / 'new.png').write_bytes(png())
             metadata = {'operation': 'PL', 'outputs': ['new.dat', 'new.png'],
                 'figures': {'new.png': {'data_file': 'new.dat', 'plot': {'title': 'A'}, 'role': 'log'}}}
             path = folder / 'new.metadata.json'
-            path.write_text(json.dumps(metadata))
+            path.write_text(json.dumps(metadata), encoding="utf-8")
             index = FigureIndex(tmp)
             self.assertEqual(index.scan()[0].role, 'log')
             metadata['figures']['new.png']['role'] = 'second'
-            path.write_text(json.dumps(metadata))
+            path.write_text(json.dumps(metadata), encoding="utf-8")
             self.assertEqual(index.scan(), [])
 
     def test_targeted_lookup_and_selective_decode(self):
@@ -186,13 +186,13 @@ class FigureIndexTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'Processed Data' / 'PL'
             folder.mkdir(parents=True)
-            (folder / 'plot.dat').write_text('data')
+            (folder / 'plot.dat').write_text('data', encoding="utf-8")
             names = ['first_linear.png', 'second_linear.png', 'other_linear.png']
             for name in names:
                 (folder / name).write_bytes(png(name))
             meta = {'operation': 'PL', 'outputs': ['plot.dat', *names],
                     'figures': {name: {'data_file': 'plot.dat', 'plot': {}} for name in names}}
-            (folder / 'plot.metadata.json').write_text(json.dumps(meta))
+            (folder / 'plot.metadata.json').write_text(json.dumps(meta), encoding="utf-8")
             index = FigureIndex(tmp)
             original = module._fingerprint
             with patch.object(module, '_fingerprint', wraps=original) as decode:
@@ -215,12 +215,12 @@ class FigureIndexTests(unittest.TestCase):
             folder.mkdir(parents=True)
             image = folder / 'sample_linear.png'
             image.write_bytes(png())
-            (folder / 'sample.dat').write_text('data')
+            (folder / 'sample.dat').write_text('data', encoding="utf-8")
             payload = {'operation': 'PL', 'outputs': ['sample.dat', image.name],
                        'figures': {image.name: {'data_file': 'sample.dat', 'plot': {'title': 'first'}}}}
-            (folder / 'a.metadata.json').write_text(json.dumps(payload))
+            (folder / 'a.metadata.json').write_text(json.dumps(payload), encoding="utf-8")
             payload['figures'][image.name]['plot']['title'] = 'second'
-            (folder / 'b.metadata.json').write_text(json.dumps(payload))
+            (folder / 'b.metadata.json').write_text(json.dumps(payload), encoding="utf-8")
             index = FigureIndex(tmp)
             expected = index.scan()
             self.assertEqual(len(expected), 1)
@@ -237,15 +237,15 @@ class FigureIndexTests(unittest.TestCase):
             image = folder / 'sample_linear.png'
             with Image.open(BytesIO(target)) as original:
                 original.save(image, compress_level=0)
-            (folder / 'sample.dat').write_text('data')
+            (folder / 'sample.dat').write_text('data', encoding="utf-8")
             sidecar = folder / 'sample.metadata.json'
             payload = {'operation': 'PL', 'outputs': ['sample.dat'],
                        'figures': {image.name: {'data_file': 'sample.dat', 'plot': {}}}}
-            sidecar.write_text(json.dumps(payload))
+            sidecar.write_text(json.dumps(payload), encoding="utf-8")
             index = FigureIndex(tmp)
             self.assertEqual([r.png_path for r in index.lookup_image(target)], [image.resolve()])
             payload['display_save_pending'] = True
-            sidecar.write_text(json.dumps(payload))
+            sidecar.write_text(json.dumps(payload), encoding="utf-8")
             self.assertEqual(index.lookup_image(target), [])
 
     def test_size_prefilter_and_tag_revalidate(self):
@@ -254,7 +254,7 @@ class FigureIndexTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'Processed Data' / 'PL'
             folder.mkdir(parents=True)
-            (folder / 'data.dat').write_text('data')
+            (folder / 'data.dat').write_text('data', encoding="utf-8")
             target = folder / 'a_linear.png'
             target.write_bytes(png())
             other = folder / 'b_linear.png'
@@ -263,7 +263,7 @@ class FigureIndexTests(unittest.TestCase):
                        'figures': {name: {'data_file': 'data.dat', 'plot': {'title': 'old'}}
                                    for name in (target.name, other.name)}}
             sidecar = folder / 'data.metadata.json'
-            sidecar.write_text(json.dumps(payload))
+            sidecar.write_text(json.dumps(payload), encoding="utf-8")
             index = FigureIndex(tmp)
             # Recompression guarantees the structural prefilter misses.
             stream = BytesIO()
@@ -274,14 +274,14 @@ class FigureIndexTests(unittest.TestCase):
                 self.assertEqual(len(records), 1)
                 self.assertEqual(decode.call_count, 2)  # input and one same-size candidate
             payload['figures'][target.name]['plot']['title'] = 'updated'
-            sidecar.write_text(json.dumps(payload))
+            sidecar.write_text(json.dumps(payload), encoding="utf-8")
             verified = index.lookup_image(stream.getvalue(), records[0].record_id)
             self.assertEqual(verified[0].plot['title'], 'updated')
             Image.new('RGBA', (2, 3), 'blue').save(target)
             self.assertEqual(index.lookup_image(stream.getvalue(), records[0].record_id), [])
             payload['figures'][target.name]['plot']['title'] = 'pending'
             payload['display_save_pending'] = True
-            sidecar.write_text(json.dumps(payload))
+            sidecar.write_text(json.dumps(payload), encoding="utf-8")
             self.assertEqual(index.find_png(target), [])
 
     def test_find_png_reads_only_sibling_sidecars_and_target_files(self):
@@ -295,12 +295,12 @@ class FigureIndexTests(unittest.TestCase):
             target, unrelated = folder / 'a_linear.png', folder / 'b_linear.png'
             target.write_bytes(png())
             unrelated.write_bytes(png())
-            (folder / 'data.dat').write_text('data')
+            (folder / 'data.dat').write_text('data', encoding="utf-8")
             payload = {'operation': 'PL', 'outputs': ['data.dat', target.name, unrelated.name],
                        'figures': {name: {'data_file': 'data.dat', 'plot': {}}
                                    for name in (target.name, unrelated.name)}}
-            (folder / 'data.metadata.json').write_text(json.dumps(payload))
-            (elsewhere / 'other.metadata.json').write_text('{}')
+            (folder / 'data.metadata.json').write_text(json.dumps(payload), encoding="utf-8")
+            (elsewhere / 'other.metadata.json').write_text('{}', encoding="utf-8")
             index = FigureIndex(tmp)
             original = Path.is_file
             def checked(path):
@@ -336,10 +336,10 @@ class FigureIndexTests(unittest.TestCase):
         self.assertIsNone(_png_chunk_lengths(BytesIO(original[:-3]),len(original)-3))
         with TemporaryDirectory() as tmp:
             folder=Path(tmp)/'Processed Data'/'PL';folder.mkdir(parents=True)
-            (folder/'data.dat').write_text('data')
+            (folder/'data.dat').write_text('data', encoding="utf-8")
             (folder/'test_linear.png').write_bytes(original)
             (folder/'test.metadata.json').write_text(json.dumps({'operation':'PL','outputs':['data.dat','test_linear.png'],
-                'figures':{'test_linear.png':{'data_file':'data.dat','plot':{}}}}))
+                'figures':{'test_linear.png':{'data_file':'data.dat','plot':{}}}}), encoding="utf-8")
             index=FigureIndex(tmp)
             self.assertEqual(len(index.lookup_image(split)),1)
             stream=BytesIO();Image.new('RGBA',(2,3),(12,34,56,255)).save(stream,format='PNG',compress_level=0)

@@ -43,7 +43,7 @@ class CompactSlopesTests(unittest.TestCase):
             for hidden in ('window_id', 'fit_id', 'residual_rms', 'curvature_flag', 'unsupported'):
                 self.assertNotIn(hidden, text)
             book.close()
-            meta = json.loads(Path(result['metadata_json']).read_text())
+            meta = json.loads(Path(result['metadata_json']).read_text(encoding="utf-8"))
             self.assertEqual(meta['slopes'][0]['n'], 7)
             self.assertTrue(meta['slopes'][0]['curvature_flag'])
             self.assertEqual(meta['slopes'][-1]['comparison'], 'low_minus_high')

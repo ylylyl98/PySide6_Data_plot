@@ -27,7 +27,7 @@ class LoadTimingTests(unittest.TestCase):
 
     def test_real_load_records_worker_stages_and_keeps_the_numerical_result(self):
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, 'a.csv').write_text('Vbg,Vtg,600,700\n0,0,10,20\n1,1,20,40\n')
+            Path(folder, 'a.csv').write_text('Vbg,Vtg,600,700\n0,0,10,20\n1,1,20,40\n', encoding="utf-8")
             messages = []
             sink = SimpleNamespace(emit=messages.append)
             owner = SimpleNamespace(drr_controller=SimpleNamespace(_reject_mixed_xlsx_selection=lambda _: None))

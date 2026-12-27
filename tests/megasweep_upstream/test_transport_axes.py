@@ -20,7 +20,7 @@ class TransportAxisTests(unittest.TestCase):
         frame.to_csv(self.path, index=False)
         meta = self.path.with_name('scan_metadata.json')
         if params is not None:
-            meta.write_text(json.dumps({'params': params}))
+            meta.write_text(json.dumps({'params': params}), encoding="utf-8")
         elif meta.exists():
             meta.unlink()
         return load_transport_csv(self.path)

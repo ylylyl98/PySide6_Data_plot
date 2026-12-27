@@ -21,7 +21,7 @@ class RightAxisTests(unittest.TestCase):
         from core.drr_axis_coordinates import load_coordinates
         with tempfile.TemporaryDirectory() as tmp:
             for name, bias in [('a.csv', '1'), ('b.csv', '2')]:
-                Path(tmp, name).write_text(f'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n1,1,{bias},11,21\n')
+                Path(tmp, name).write_text(f'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n1,1,{bias},11,21\n', encoding="utf-8")
             values = load_coordinates(tmp, ['a.csv', 'b.csv'], 'tg', np.array([0., 1.]))
         self.assertNotIn('Bias', values)
         np.testing.assert_allclose(values['TG+BG'], [0., 2.])
@@ -30,8 +30,8 @@ class RightAxisTests(unittest.TestCase):
         from core.drr_axis_coordinates import load_coordinates
         for middle in [3., .5]:
             with tempfile.TemporaryDirectory() as tmp:
-                Path(tmp, 'a.csv').write_text('Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n2,2,2,11,21\n')
-                Path(tmp, 'b.csv').write_text(f'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n1,1,{middle},11,21\n2,2,2,12,22\n')
+                Path(tmp, 'a.csv').write_text('Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n2,2,2,11,21\n', encoding="utf-8")
+                Path(tmp, 'b.csv').write_text(f'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n1,1,{middle},11,21\n2,2,2,12,22\n', encoding="utf-8")
                 values = load_coordinates(tmp, ['a.csv', 'b.csv'], 'tg', np.array([0., 2.]))
             self.assertNotIn('Bias', values)
 
@@ -55,7 +55,7 @@ class RightAxisTests(unittest.TestCase):
     def test_reversed_sweep_keeps_bias_paired_with_left_axis(self):
         from core import drr_axis_coordinates as axes
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, 'scan.csv').write_text('Vbg,Vtg,Vbias,600,700\n.75,.75,.965,10,20\n0,0,.990,11,21\n-.75,-.75,1.015,12,22\n')
+            Path(tmp, 'scan.csv').write_text('Vbg,Vtg,Vbias,600,700\n.75,.75,.965,10,20\n0,0,.990,11,21\n-.75,-.75,1.015,12,22\n', encoding="utf-8")
             values = axes.load_coordinates(tmp, ['scan.csv'], 'linear:1,1,0', np.array([-1.5, 0, 1.5]))
         np.testing.assert_allclose(values['Bias'], [1.015, .990, .965])
 
@@ -76,7 +76,7 @@ class RightAxisUiTests(unittest.TestCase):
             try:
                 from ui_qt.common import LoadOptions, WorkerSignals
                 from core.drr_sources import DrrMeasurementAssignment
-                Path(tmp, 'scan.csv').write_text('Vbg,Vtg,Vbias,600,650,700\n-.75,-.75,.965,10,20,30\n0,0,.990,11,21,31\n.75,.75,1.015,12,22,32\n')
+                Path(tmp, 'scan.csv').write_text('Vbg,Vtg,Vbias,600,650,700\n-.75,-.75,.965,10,20,30\n0,0,.990,11,21,31\n.75,.75,1.015,12,22,32\n', encoding="utf-8")
                 options = LoadOptions('DRR', tmp, ['scan.csv'], [], False, 'Self (last frame)', 'last', False,
                                       y_axis_spec='linear:1,1,0', drr_assignments=(DrrMeasurementAssignment('scan.csv'),))
                 signals = WorkerSignals()

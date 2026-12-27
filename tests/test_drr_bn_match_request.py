@@ -51,14 +51,14 @@ class MeasuredBnRequestTests(unittest.TestCase):
         catalog = discover_drr_sources(self.root)
         for name, marker in zip(self.backgrounds, (BN_MARKER, COMPOSITE_MARKER)):
             path = self.root / name
-            path.write_text(marker + ',' + path.read_text())
+            path.write_text(marker + ',' + path.read_text(encoding="utf-8"), encoding="utf-8")
         result = self.resolve(catalog)
         self.assertFalse(result.resolved)
         self.assertIn('No matching measured BN', result.reason)
 
     def test_preview_catalog_completes_only_measurement_and_bn_profiles(self):
         irrelevant = self.root / 'unrelated.csv'
-        irrelevant.write_text('Not a spectral CSV\n')
+        irrelevant.write_text('Not a spectral CSV\n', encoding="utf-8")
         catalog = preview_drr_sources(self.root, include_all=True)
         from core.drr_sources import inspect_csv_gate_profile
         reads = []

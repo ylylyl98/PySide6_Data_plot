@@ -53,7 +53,7 @@ class PowerLawDialogTests(unittest.TestCase):
             power_limits=(1., 100.), power_laws=fits, power_law_ranges=ranges)
         with tempfile.TemporaryDirectory() as folder:
             path = export_peak_analysis(folder, payload)
-            metadata = json.loads(path.with_suffix('.json').read_text())
+            metadata = json.loads(path.with_suffix('.json').read_text(encoding="utf-8"))
             self.assertEqual(metadata['power_law_ranges'], ranges)
             self.assertAlmostEqual(metadata['power_law_fits'][0]['alpha'], 1.)
             self.assertTrue(path.with_name(path.stem + '_power_law.csv').exists())

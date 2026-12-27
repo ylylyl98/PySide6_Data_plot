@@ -52,7 +52,7 @@ class ComparisonUiTests(unittest.TestCase):
     def test_unchanged_sources_reuse_group_cache_and_same_group_is_noop(self):
         with TemporaryDirectory() as folder:
             root=Path(folder);meta=root/'a.metadata.json';dat=root/'a.dat'
-            meta.write_text('{}');dat.write_text('original')
+            meta.write_text('{}', encoding="utf-8");dat.write_text('original', encoding="utf-8")
             x=np.linspace(1.,1.1,41)
             d=create_dataset(DataCube(x,np.arange(3.),np.array([np.sin(x*100)]*3),'Y','a','DR/R'),'a',{'metadata_path':str(meta)})
             pid=product_id(meta)
@@ -71,7 +71,7 @@ class ComparisonUiTests(unittest.TestCase):
                     with patch.object(page.__class__,'compute_records',autospec=True,side_effect=AssertionError('Cached P2P recomputed')):
                         w.open_comparison('one')
                     self.assertEqual(load.call_count,1)
-                    dat.write_text('changed source')
+                    dat.write_text('changed source', encoding="utf-8")
                     w.open_comparison('one');self.assertEqual(load.call_count,2)
             finally:
                 w.comparison_key=None;w.session_path=None;w.persistence_required=False;w.close();self.app.processEvents()

@@ -188,16 +188,16 @@ class XlsxMapInputTests(unittest.TestCase):
 
     def test_load_xlsx_map_rejects_non_xlsx_suffix(self) -> None:
         folder = self._make_folder()
-        (folder / "dR_R.csv").write_text("a,b\n1,2\n")
+        (folder / "dR_R.csv").write_text("a,b\n1,2\n", encoding="utf-8")
         with self.assertRaises(ValueError):
             loader.load_xlsx_map(str(folder), "dR_R.csv")
 
     def test_list_map_input_files_includes_xlsx_and_csv(self) -> None:
         folder = self._make_folder()
-        (folder / "run_10.csv").write_text("x")
-        (folder / "run_2.csv").write_text("x")
+        (folder / "run_10.csv").write_text("x", encoding="utf-8")
+        (folder / "run_2.csv").write_text("x", encoding="utf-8")
         (folder / "map.xlsx").write_bytes(b"x")
-        (folder / "note.txt").write_text("ignored")
+        (folder / "note.txt").write_text("ignored", encoding="utf-8")
 
         self.assertEqual(
             data_io.list_map_input_files(str(folder)),

@@ -50,7 +50,7 @@ def _isolated():
             self.bridge=McdPeakBridge(settings=self.settings);self.addCleanup(self.bridge.close)
         def write_source(self,fields=None,mixed=False):
             fields=np.r_[np.linspace(-1,1,9),np.linspace(.75,-1,8)] if fields is None else fields
-            with self.source.open("w",newline="") as stream:
+            with self.source.open("w",newline="", encoding="utf-8") as stream:
                 writer=csv.writer(stream);writer.writerow(["B_T","angle_deg",*list(1239.841984/self.energy)])
                 for field in fields:
                     for angle,sign in ((90,-1),(0,1)):
@@ -113,10 +113,10 @@ def _isolated():
             self.assertEqual(self.bridge._canvas.draw_count,draws);self.assertGreater(self.bridge._canvas.blit_count,blits)
             expected=workflow.source_spectra(self.bridge._products.result,"raw pos")[indices[-1]];np.testing.assert_array_equal(line.get_ydata(),expected)
         def test_field_spectra_y_use_current_window_and_ignore_locator_markers(self):
-            header=self.source.read_text().splitlines()[0]
+            header=self.source.read_text(encoding="utf-8").splitlines()[0]
             table=np.loadtxt(self.source,delimiter=",",skiprows=1)
             table[:,2:]*=np.where(abs(table[:,0])<.001,100.,1.)[:,None]
-            np.savetxt(self.source,table,delimiter=",",header=header,comments="")
+            np.savetxt(self.source,table,delimiter=",",header=header,comments="", encoding="utf-8")
             self.load();self.bridge._render();settle(50)
             axis=self.bridge._axes["spectra"];full=axis.get_ylim()
             axis.set_xlim(1.6,1.63)
@@ -184,7 +184,7 @@ def _isolated():
             self.bridge.invoke("analyze-peaks");self.wait();self.assertTrue(self.bridge._methods)
         def test_async_export_is_frozen_and_exact_source_history_is_recorded(self):
             self.load();self.bridge.invoke("export");self.wait();paths=self.bridge.snapshot["resultPaths"]
-            self.assertTrue(any(path.endswith(".csv") for path in paths));metadata=json.loads(Path(next(path for path in paths if path.endswith(".json"))).read_text())
+            self.assertTrue(any(path.endswith(".csv") for path in paths));metadata=json.loads(Path(next(path for path in paths if path.endswith(".json"))).read_text(encoding="utf-8"))
             self.assertEqual(metadata["source_descriptor"]["path"],str(self.source));self.assertEqual(metadata["workflow"],"MCD Peak Shift")
             self.assertTrue(self.bridge.snapshot["peakHistory"].startswith("processed"))
             csv_path=Path(next(path for path in paths if path.endswith(".csv")))
@@ -200,7 +200,7 @@ def _isolated():
             self.assertEqual(different.parent,csv_path.parent)
             self.assertNotEqual(different,csv_path)
         def test_export_refuses_changed_source_before_writing_files(self):
-            self.load();self.source.write_text(self.source.read_text()+"\n")
+            self.load();self.source.write_text(self.source.read_text(encoding="utf-8")+"\n", encoding="utf-8")
             self.bridge.invoke("export");deadline=time.monotonic()+10
             while self.bridge.snapshot["busy"] and time.monotonic()<deadline:settle()
             self.assertIn("changed",self.bridge.snapshot["error"]);self.assertFalse(self.bridge.snapshot["resultPaths"])

@@ -292,7 +292,7 @@ class QuickReviewTests(unittest.TestCase):
         selected = self.source('TGonly')
         self.capture(selected, 2)
         self.capture(self.source('Nback', background=True), 4)
-        self.log.write_text(self.log.read_text().replace('T00:04', 'T01:04'))
+        self.log.write_text(self.log.read_text(encoding="utf-8").replace('T00:04', 'T01:04'), encoding="utf-8")
         pick, = recommend_backgrounds(self.folder, (selected,))
         self.assertTrue(pick.needs_review)
         self.assertIn('60 min', ' '.join(pick.warnings))

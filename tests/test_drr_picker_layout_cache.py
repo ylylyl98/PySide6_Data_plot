@@ -51,7 +51,7 @@ class PickerLayoutCacheTests(unittest.TestCase):
                 view.viewport().resize(150, 300)
                 self.assertGreater(second.sizeHint(option, index).height(), expected.height())
                 measure.assert_called_once()
-            path.write_text('{broken')
+            path.write_text('{broken', encoding="utf-8")
             third = WrappedFilenameDelegate(view, cache_path=path)
             self.assertGreater(third.sizeHint(option, index).height(), 0)
             view.close()

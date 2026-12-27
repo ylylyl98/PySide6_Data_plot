@@ -126,7 +126,7 @@ def _isolated():
         def write(self, token, offset, *, constant=False):
             path = self.root / (self.prefix + token + ".csv")
             constant = constant or "background" in token.lower()
-            with path.open("w", newline="") as stream:
+            with path.open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.writer(stream)
                 writer.writerow(["Vbg", "Vtg", *self.energy])
                 for gate in range(16):
@@ -160,7 +160,7 @@ def _isolated():
             other = replace(self.context, measurements=(self.sample,))
             with self.assertRaisesRegex(ValueError, "context"):
                 commit_application(prepared, current_context=other, settings=self.settings)
-            with (self.root/self.sample).open("a") as stream:
+            with (self.root/self.sample).open("a", encoding="utf-8") as stream:
                 stream.write("\n")
             with self.assertRaisesRegex(ValueError, "inputs changed"):
                 commit_application(prepared, current_context=self.context, settings=self.settings)
@@ -172,7 +172,7 @@ def _isolated():
             recipe = commit_application(prepared, current_context=self.context, settings=self.settings)
             self.assertEqual((recipe.mode, recipe.files, recipe.which, recipe.fixed), ("External", (self.bn,), "all", True))
             wrong = self.root/"wrong.csv"
-            wrong.write_text("Vbg,Vtg,1.5,1.6\n0,0,1,2\n")
+            wrong.write_text("Vbg,Vtg,1.5,1.6\n0,0,1,2\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "spectral|grid"):
                 prepare_application(self.context, replace(draft, files=(wrong.name,)))
 
@@ -480,7 +480,7 @@ def _isolated():
             with self.assertRaises((ValueError, OSError)):
                 load_with_recipe(self.context, prepared.recipe, prepared=prepared)
             self.assertIsNone(DrrPnStore(self.root).find_applied((self.sample2,)))
-            manifest = json.loads(DrrPnStore(self.root).manifest_path.read_text())
+            manifest = json.loads(DrrPnStore(self.root).manifest_path.read_text(encoding="utf-8"))
             self.assertFalse(manifest.get("uses"))
 
         def test_stale_version_requires_explicit_snapshot_and_no_automatic_old_selection(self):

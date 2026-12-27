@@ -22,7 +22,7 @@ class PnRelaxedConditionsTests(unittest.TestCase):
     def write(self, name, stamp, *, varying=False, gate=-10, columns='740,760,780'):
         path = self.root / name
         path.write_text(f'Vbg,Vtg,{columns}\n{gate},{gate},10,11,12\n'
-                        f'{gate+1 if varying else gate},{gate},11,12,13\n')
+                        f'{gate+1 if varying else gate},{gate},11,12,13\n', encoding="utf-8")
         os.utime(path, (stamp, stamp))
         return name
 

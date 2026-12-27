@@ -102,7 +102,7 @@ class MCDAutoRefreshTests(unittest.TestCase):
              patch.object(self.window, "_start_load") as load:
             self.controller._on_mcd_source_changed()
             signature = (path.stat().st_size, path.stat().st_mtime_ns)
-            path.write_text("B_T,angle_deg,700,710\n0,20.001,100,90\n0,80.001,100,90\n")
+            path.write_text("B_T,angle_deg,700,710\n0,20.001,100,90\n0,80.001,100,90\n", encoding="utf-8")
             submitted[0].signals.result.emit((str(path), signature, (10., 73.)))
             load.assert_not_called()
             self.assertFalse(self.controller._mcd_angles_ready())

@@ -94,7 +94,7 @@ class BackgroundEntrypointTests(unittest.TestCase):
 
     def write(self, name, gate, values):
         rows = [f"{gate},{gate},{value},{value},{value}" for value in values]
-        (self.root / name).write_text("\n".join(["Vbg,Vtg,740,760,780", *rows]) + "\n")
+        (self.root / name).write_text("\n".join(["Vbg,Vtg,740,760,780", *rows]) + "\n", encoding="utf-8")
 
     def capture_load(self, mode):
         self.loads.append((mode, tuple(self.owner.drr_baseline_files_manual),

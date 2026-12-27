@@ -99,7 +99,7 @@ def _run_isolated():
                 move[5] = 0.
             table = np.column_stack((angles + .1, angles, np.full(count, .1), move, np.ones(count), spectra))
             header = "target_value,measured_value,position_error,move_ok,acquisition_ok," + ",".join(f"{value:.8f}" for value in wave)
-            np.savetxt(path, table, delimiter=",", header=header, comments="", fmt="%.14g")
+            np.savetxt(path, table, delimiter=",", header=header, comments="", fmt="%.14g", encoding="utf-8")
             return path.resolve()
 
         def settled(self):

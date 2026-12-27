@@ -37,7 +37,7 @@ class FullRangeTests(unittest.TestCase):
         parent = Path(temp.name).resolve()
         self.root = parent / "experiment"
         self.root.mkdir()
-        (self.root / SOURCE).write_text("source")
+        (self.root / SOURCE).write_text("source", encoding="utf-8")
         self.folder = parent / "shared"
         self.folder.mkdir()
         self.report = Report(self.folder, "YZ98003")

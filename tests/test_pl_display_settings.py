@@ -20,7 +20,7 @@ class PlDisplaySettingsTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.source = self.root / "Initial Data" / "scan_PL_TG.csv"
         self.source.parent.mkdir()
-        self.source.write_text("measurement one")
+        self.source.write_text("measurement one", encoding="utf-8")
         self.cube = SimpleNamespace(energy=np.array([1., 2., 3.]), gate=np.array([-1., 0., 1.]))
         self.request = SimpleNamespace(y_axis="tg", dat_choice="original", dat_label="", dat_unit="")
         self.context = history.source_context(self.root, self.source, self.cube, self.request)
@@ -44,7 +44,7 @@ class PlDisplaySettingsTests(unittest.TestCase):
         directory = self.root / "Processed Data" / "PL"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
-        path.write_text(json.dumps(payload))
+        path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
     def legacy(self):
@@ -64,7 +64,7 @@ class PlDisplaySettingsTests(unittest.TestCase):
         self.assertEqual(original["values"]["cmap"], "plasma")
         self.assertEqual(original["banks"]["linear"]["vmax"], 5.)
         self.assertEqual(original["banks"]["log"]["vmax"], 8.)
-        self.assertEqual(set(json.loads(path.read_text())), {"version", "files"})
+        self.assertEqual(set(json.loads(path.read_text(encoding="utf-8"))), {"version", "files"})
         relocated = self.root / "other-computer"
         shutil.copytree(self.source.parent, relocated / "Initial Data")
         shutil.copytree(path.parent, relocated / "Processed Data" / "PL")
@@ -75,7 +75,7 @@ class PlDisplaySettingsTests(unittest.TestCase):
 
     def test_revision_and_each_coordinate_compatibility_are_separate(self):
         self.save()
-        self.source.write_text("measurement two")
+        self.source.write_text("measurement two", encoding="utf-8")
         changed = history.find_snapshot(self.root, self.source, self.cube, self.request)
         self.assertEqual(changed["compatibility"], dict(x=True, y=True, axis=True, revision=False))
         cube = SimpleNamespace(energy=self.cube.energy, gate=self.cube.gate + 20.)
@@ -93,7 +93,7 @@ class PlDisplaySettingsTests(unittest.TestCase):
     def test_exact_relative_identity_does_not_cross_same_basename(self):
         self.save()
         other = self.root / self.source.name
-        other.write_text(self.source.read_text())
+        other.write_text(self.source.read_text(encoding="utf-8"), encoding="utf-8")
         self.assertIsNone(history.find_snapshot(self.root, other))
         payload = self.legacy()
         payload["sources"] = [dict(role="measurement", filename=self.source.name)]
@@ -118,16 +118,16 @@ class PlDisplaySettingsTests(unittest.TestCase):
     def test_pending_metadata_is_invisible_until_successful_completion(self):
         payload = dict(operation="PL", pl_display={**self.state(), **self.context}, pl_display_save_pending=True)
         path = self.metadata(payload)
-        path.with_suffix("").with_suffix(".dat").write_text("exported matrix")
+        path.with_suffix("").with_suffix(".dat").write_text("exported matrix", encoding="utf-8")
         self.assertIsNone(history.find_snapshot(self.root, self.source))
         history.complete_metadata_snapshot(path.with_suffix("").with_suffix(".dat"))
-        self.assertNotIn("pl_display_save_pending", json.loads(path.read_text()))
+        self.assertNotIn("pl_display_save_pending", json.loads(path.read_text(encoding="utf-8")))
         self.assertEqual(history.find_snapshot(self.root, self.source)["values"]["cmap"], "plasma")
 
     def test_exported_dat_uses_verified_own_sidecar_without_raw_source_identity(self):
         output = self.root / "Processed Data" / "PL" / "export.dat"
         output.parent.mkdir(parents=True)
-        output.write_text("exported matrix")
+        output.write_text("exported matrix", encoding="utf-8")
         payload = dict(operation="PL", pl_display={**self.state(), **self.context}, pl_display_save_pending=True,
             output_manifest=[dict(role="data", filename=output.name)])
         self.metadata(payload, "export.metadata.json")
@@ -136,23 +136,23 @@ class PlDisplaySettingsTests(unittest.TestCase):
         self.assertEqual(snapshot["values"]["cmap"], "plasma")
         self.assertEqual(snapshot["source"]["relative_path"], "Processed Data/PL/export.dat")
         self.assertTrue(all(snapshot["compatibility"].values()))
-        output.write_text("different matrix with identical filename")
+        output.write_text("different matrix with identical filename", encoding="utf-8")
         self.assertIsNone(history.find_snapshot(self.root, output, self.cube, self.request))
 
     def test_dat_sidecar_needs_exact_data_manifest_identity(self):
         output = self.root / "export.dat"
-        output.write_text("exported matrix")
+        output.write_text("exported matrix", encoding="utf-8")
         metadata = dict(operation="PL", pl_display={**self.state(), **self.context}, pl_display_save_pending=True,
             output_manifest=[dict(role="data", filename="other.dat")])
         sidecar = output.with_suffix(".metadata.json")
-        sidecar.write_text(json.dumps(metadata))
+        sidecar.write_text(json.dumps(metadata), encoding="utf-8")
         history.complete_metadata_snapshot(output)
         self.assertIsNone(history.find_snapshot(self.root, output, self.cube, self.request))
 
     def prepare_publication(self, name, snapshot):
         output = self.root / "Processed Data" / "PL" / f"{name}.dat"
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text("exported matrix")
+        output.write_text("exported matrix", encoding="utf-8")
         self.metadata(dict(operation="PL", created_utc=f"2026-10-28T12:00:0{name[-1]}Z",
             pl_display=snapshot, pl_display_save_pending=True,
             output_manifest=[dict(role="data", filename=output.name)]), f"{name}.metadata.json")
@@ -162,16 +162,16 @@ class PlDisplaySettingsTests(unittest.TestCase):
         old = {**self.state(), **self.context}
         original_output = self.prepare_publication("saved1", old)
         index = history.publish_snapshot(self.root, self.source, old, original_output)
-        before = json.loads(index.read_text())
+        before = json.loads(index.read_text(encoding="utf-8"))
         new = deepcopy(old)
         new["values"]["cmap"] = "magma"
         output = self.prepare_publication("saved2", new)
         with patch.object(history, "complete_metadata_snapshot", side_effect=OSError("simulated completion failure")):
             with self.assertRaisesRegex(OSError, "completion"):
                 history.publish_snapshot(self.root, self.source, new, output)
-        self.assertEqual(json.loads(index.read_text()), before)
+        self.assertEqual(json.loads(index.read_text(encoding="utf-8")), before)
         self.assertEqual(history.find_snapshot(self.root, self.source)["values"]["cmap"], "plasma")
-        self.assertTrue(json.loads(output.with_suffix(".metadata.json").read_text())["pl_display_save_pending"])
+        self.assertTrue(json.loads(output.with_suffix(".metadata.json").read_text(encoding="utf-8"))["pl_display_save_pending"])
 
     def test_interrupted_pending_index_is_gated_and_older_metadata_remains_available(self):
         old = {**self.state(), **self.context}
@@ -225,7 +225,7 @@ class PlDisplaySettingsTests(unittest.TestCase):
                 self.assertIsNone(history.validate_snapshot(state))
         self.save()
         path = self.root / "Processed Data" / "PL" / history.INDEX_NAME
-        path.write_text('{"version":100,"files":{}}')
+        path.write_text('{"version":100,"files":{}}', encoding="utf-8")
         self.assertIsNone(history.find_snapshot(self.root, self.source))
         with self.assertRaisesRegex(ValueError, "version"):
             self.save()
@@ -241,7 +241,7 @@ class PlDisplaySettingsTests(unittest.TestCase):
 
     def test_source_signature_dependencies_are_portable_and_validated(self):
         sidecar = self.source.with_suffix(".meta.json")
-        sidecar.write_text("metadata")
+        sidecar.write_text("metadata", encoding="utf-8")
         self.cube._quick_pl_signatures = ((str(self.source), 1, 2, 3, "a" * 64),
             (str(sidecar), 1, 2, 3, "b" * 64), (str(self.source.with_suffix(".json")), None))
         captured = history.source_context(self.root, self.source, self.cube, self.request)

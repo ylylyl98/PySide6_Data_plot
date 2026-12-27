@@ -196,7 +196,7 @@ def automatic(temp, app):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         cfg = dict(library.config(), port=sock.getsockname()[1])
-    config.write_text(json.dumps(cfg))
+    config.write_text(json.dumps(cfg), encoding="utf-8")
     local = root / "Reports" / "YZ900" / "YZ900 Report.assets" / "catalog.json"
 
     def figures(path=local):
@@ -214,7 +214,7 @@ def automatic(temp, app):
         b = QuickApplicationBridge(settings=settings)
         wait = waiter(app, b)
         marker = config.with_name(watcher.MARKER_NAME)
-        marker.write_text("a" * 32)
+        marker.write_text("a" * 32, encoding="utf-8")
         with patch.object(QuickApplicationBridge, "_deckcraft_start"), \
                 patch.object(watcher, "_POLL_SECONDS", 0), patch.object(rules, "_RETRY_SECONDS", 0):
             b.restoreSourceFolder()
@@ -306,7 +306,7 @@ def fresh(temp, app, mode=""):
     old = ref / "Processed Data" / "DRR" / "earlier.dat"
     if mode:
         old.parent.mkdir(parents=True)
-        old.write_text("mine")
+        old.write_text("mine", encoding="utf-8")
     raw = state(root / "Initial Data")
     if mode != "selected":
         settings.setValue("data/last_folder", str(shown))

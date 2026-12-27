@@ -133,7 +133,7 @@ class LoadedBaselineReuseTests(unittest.TestCase):
                             ('bg2.csv' if name == 'd.csv' else 'bg1.csv',), 'all') for name in selected)
         with tempfile.TemporaryDirectory() as folder:
             for name in inputs:
-                Path(folder, name).write_text('stable source')
+                Path(folder, name).write_text('stable source', encoding="utf-8")
             with patch.object(loader.P, '_load_canonical', side_effect=lambda _folder, name, **_: inputs[name]):
                 with patch.object(loader, '_DRR_BASELINE_BUDGET', 0):
                     uncached = loader.load_drr_resolved_avg(folder, selected, assignments=assignments)
@@ -152,13 +152,13 @@ class LoadedBaselineReuseTests(unittest.TestCase):
     def test_changed_baseline_invalidates_aggregate_and_native_reuse(self):
         with tempfile.TemporaryDirectory() as folder:
             baseline = Path(folder, 'bg.csv')
-            baseline.write_text('before')
+            baseline.write_text('before', encoding="utf-8")
             inputs = {name: canonical([1, 2, 3], [20, 20, 20], name) for name in ('a.csv', 'b.csv', 'c.csv')}
             inputs['bg.csv'] = canonical([1, 2, 3], [10, 10, 10], 'bg')
 
             def load(_folder, name, **_):
                 if name == 'b.csv':
-                    baseline.write_text('changed source')
+                    baseline.write_text('changed source', encoding="utf-8")
                     inputs['bg.csv'] = canonical([1, 2, 3], [20, 20, 20], 'bg')
                 return inputs[name]
 
@@ -172,7 +172,7 @@ class LoadedBaselineReuseTests(unittest.TestCase):
 
     def test_cancellation_clears_request_and_cached_hits_still_cancel(self):
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, 'bg.csv').write_text('source')
+            Path(folder, 'bg.csv').write_text('source', encoding="utf-8")
             cancellation = LoadCancellation()
 
             @loader._reuse_drr_baselines

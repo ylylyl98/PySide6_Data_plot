@@ -151,7 +151,7 @@ class BnPreparedCacheTests(unittest.TestCase):
                     os.utime(path, (path.stat().st_mtime+1, path.stat().st_mtime+1))
                 elif change == 'log':
                     path = self.root/'capture.experiment.events.jsonl'
-                    path.write_text(path.read_text()+'{}\n')
+                    path.write_text(path.read_text(encoding="utf-8")+'{}\n', encoding="utf-8")
                 elif change == 'new_bn':
                     self.csv('BNbackground_003.csv', 2000, (30, 32), False)
                 blocked = Mock(side_effect=AssertionError('Stale input must fail before data loading.'))

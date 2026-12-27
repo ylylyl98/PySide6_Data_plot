@@ -274,13 +274,13 @@ class NothingIsReplacedTests(Case):
         for links in True, False:
             with self.subTest(links=links), patch("os.link", **({"wraps": os.link} if links else {
                     "side_effect": OSError(errno.ENOTSUP, "no links")})):
-                other.write_text("new")
+                other.write_text("new", encoding="utf-8")
                 export._promote(other, path, True)
-                self.assertEqual((path.read_text(), other.exists()), ("new", False))
-                other.write_text("other")
+                self.assertEqual((path.read_text(encoding="utf-8"), other.exists()), ("new", False))
+                other.write_text("other", encoding="utf-8")
                 with self.assertRaises(FileExistsError):
                     export._promote(other, path, True)
-                self.assertEqual(path.read_text(), "new")
+                self.assertEqual(path.read_text(encoding="utf-8"), "new")
                 path.unlink()
 
 

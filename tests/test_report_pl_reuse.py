@@ -17,7 +17,7 @@ class AutoReportPlReuseTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.source = self.root / "scan.dat"
-        self.source.write_text("Energy\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n")
+        self.source.write_text("Energy\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n", encoding="utf-8")
         request = PlRequest(str(self.source))
         self.params = HeatmapParams("PL", "Energy", "Y", "Signal", .25, 6., (1., 3.), (-1., 1.))
         bank = dict(vmin=.25, vmax=6., leftMin=.25, leftMax=6., middleMin=.25,
@@ -79,7 +79,7 @@ class AutoReportPlReuseTests(unittest.TestCase):
         outputs.append(self.export())
         self.assertEqual(len({result["dat"] for result in outputs}), 4)
         self.assertNotEqual(outputs[-1]["dat"].read_bytes(), outputs[-2]["dat"].read_bytes())
-        self.source.write_text("source changed")
+        self.source.write_text("source changed", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "changed after loading"):
             self.export()
 
@@ -87,7 +87,7 @@ class AutoReportPlReuseTests(unittest.TestCase):
         first = self.export()
         meta = first["dat"].with_suffix(".metadata.json")
         pending = dict(json.loads(meta.read_bytes()), pl_display_save_pending=True)
-        meta.write_text(json.dumps(pending))
+        meta.write_text(json.dumps(pending), encoding="utf-8")
         second = self.export()
         self.assertNotEqual(first, second)
         self.assertEqual(json.loads(meta.read_bytes()), pending)

@@ -43,7 +43,7 @@ class ExportedBackgroundPriorityTests(unittest.TestCase):
         self.exported(name)
         saved_bytes = self.version.csv_path.read_bytes()
         source = self.root / 'Pback.csv'
-        source.write_text(source.read_text().replace('10', '11'))
+        source.write_text(source.read_text(encoding="utf-8").replace('10', '11'), encoding="utf-8")
         self.assertFalse(self.store.get_version(self.version.version_id).fresh)
         result = self.resolve()
         self.assertTrue(result.resolved, result.reason)

@@ -63,7 +63,7 @@ def isolated():
             folder = self.root / "Processed Data" / workflow.upper()
             folder.mkdir(parents=True, exist_ok=True)
             dat = folder / "sample.dat"
-            dat.write_text("X\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n4\t4\t5\t6\n")
+            dat.write_text("X\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n4\t4\t5\t6\n", encoding="utf-8")
             png = folder / "sample.png"
             Image.new("RGB", (120, 93), "red").save(png)
             params = HeatmapParams("Saved title", "Photon Energy (eV)", "Gate", "Signal", 1., 7.,
@@ -73,7 +73,7 @@ def isolated():
                 operation="PL" if workflow == "pl" else "DR/R", outputs=[png.name, dat.name],
                 processing={"derivative_order": 2} if workflow == "drr" else {},
                 figures={png.name: dict(data_file=dat.name, plot=asdict(params), role=role, display_title="Saved rendered title")}
-            )))
+            )), encoding="utf-8")
             return FigureIndex(self.root).scan()[0]
 
         def measurement(self, name):
@@ -82,7 +82,7 @@ def isolated():
             gates = np.linspace(-2., 2., 9)
             intensity = 130 + 15*gates[:, None] + 4*np.linspace(-1., 1., 41)[None, :]**2
             np.savetxt(path, np.column_stack((np.zeros(9), gates, np.zeros(9), intensity)),
-                       delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(map(str, waves)), comments="")
+                       delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(map(str, waves)), comments="", encoding="utf-8")
             return path
 
         def test_html_double_click_opens_dat_and_save_does_not_update_powerpoint(self):
@@ -91,9 +91,9 @@ def isolated():
             from ui_qt.quick.report_links import ReportLinks
             record = self.seed("drr", split=True)
             metadata = record.metadata_path
-            payload = json.loads(metadata.read_text())
+            payload = json.loads(metadata.read_text(encoding="utf-8"))
             payload["figures"][record.png_path.name]["plot"]["split_scale"]["right_vmin"] = 2
-            metadata.write_text(json.dumps(payload))
+            metadata.write_text(json.dumps(payload), encoding="utf-8")
             original = record.png_path.read_bytes()
             key = "ab" * 32
             preview = self.root / "Sample.assets" / "plot.png"
@@ -102,7 +102,7 @@ def isolated():
                 port = sock.getsockname()[1]
             config = self.root / "links.json"
             config.write_text(json.dumps(dict(port=port, figures={
-                key: dict(png=str(record.png_path), preview=str(preview))})))
+                key: dict(png=str(record.png_path), preview=str(preview))})), encoding="utf-8")
             b = self.bridge
             b._report_links = ReportLinks(b, config)
 
@@ -180,7 +180,7 @@ def isolated():
             preview.write_bytes(seed.png_path.read_bytes())
             path = self.root / "links.json"
             path.write_text(json.dumps(dict(port=8500, figures=dict(
-                test=dict(png=str(seed.png_path), preview=str(preview))))))
+                test=dict(png=str(seed.png_path), preview=str(preview))))), encoding="utf-8")
             record, cube, params, _, _, view = load_link(path, "test")
             original = preview.read_bytes()
 
@@ -394,11 +394,11 @@ def isolated():
             scan = self.root / 'scan.csv'
             data = ('Vbg,Vtg,900,915,930\n-1,0,10,13,16\n-1,1,11,14,17\n'
                     '1,0,15,22,25\n1,1,16,23,26\n')
-            scan.write_text(data)
+            scan.write_text(data, encoding="utf-8")
             other = self.root / 'other.csv'
-            other.write_text(data)
+            other.write_text(data, encoding="utf-8")
             background = self.root / 'Pbackground.csv'
-            background.write_text('900,915,930\n4,5,6\n')
+            background.write_text('900,915,930\n4,5,6\n', encoding="utf-8")
             result = analyze(load_dataset(scan, 'Reflection'),
                              dict(view='rc_p2p', background_role='p', auto_background_scale=False,
                                   energy_min=1.33, energy_max=1.4), [background])
@@ -467,12 +467,12 @@ def isolated():
                 "\t".join(f"{value:.6f}" for value in (energy, *column))
                 for energy, column in zip(energies, data.T)
             )]
-            export.dat_path.write_text("\n".join(rows) + "\n")
-            payload = json.loads(export.metadata_path.read_text())
+            export.dat_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            payload = json.loads(export.metadata_path.read_text(encoding="utf-8"))
             plot = payload["figures"][export.png_path.name]["plot"]
             plot.update(xlim=[1.55, 1.95], split_scale=asdict(SplitColorScale(
                 1.683333, 1., 8., 2., 9., split_x2=1.75, middle_vmin=1., middle_vmax=10.)))
-            export.metadata_path.write_text(json.dumps(payload))
+            export.metadata_path.write_text(json.dumps(payload), encoding="utf-8")
             record = FigureIndex(self.root).find_png(export.png_path)[0]
             prior = DataCube(energies, gates, -data, "Gate", "Previous", "DRR")
             self.bridge.selectWorkflow("drr")
@@ -510,7 +510,7 @@ def isolated():
             self.assertTrue(state._flags["fix.axis.xmin"])
 
             plot["split_scale"]["split_x"] = 1.5
-            export.metadata_path.write_text(json.dumps(payload))
+            export.metadata_path.write_text(json.dumps(payload), encoding="utf-8")
             malformed = FigureIndex(self.root).find_png(export.png_path)[0]
             self.bridge._deckcraft_open((0, str(self.root)), target, malformed)
             wait(lambda: not self.bridge._busy)
@@ -526,7 +526,7 @@ def isolated():
                 with self.assertRaisesRegex(OSError, "test render failure"):
                     save_figure_edit(record, cube, params, {})
             self.assertEqual(set(record.png_path.parent.iterdir()), before)
-            record.dat_path.write_text("changed")
+            record.dat_path.write_text("changed", encoding="utf-8")
             with self.assertRaises(ValueError):
                 save_figure_edit(record, cube, params, {})
             self.assertEqual(set(record.png_path.parent.iterdir()), before)

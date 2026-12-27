@@ -31,7 +31,7 @@ def write_scan(root):
     waves = [f"{w:.5f}" for w in 1239.841984 / ENERGY]
     lamp, noise = 4000 * np.exp(-((ENERGY - 1.8) / .15) ** 2) + 500, np.random.default_rng(4)
     path = folder / "YZ900~bg-6to6x17_tg-6to6x17~760nm_0.1sx20~pa_PIXIS.csv"
-    with path.open("w", newline="") as stream:
+    with path.open("w", newline="", encoding="utf-8") as stream:
         rows = csv.writer(stream)
         rows.writerow(["Vbg_axis_a_set", "Vtg_axis_b_set", "Vbg_set", "Vtg_set", *waves])
         for bg in GATES:
@@ -39,7 +39,7 @@ def write_scan(root):
                 rc = (.3 + .01 * bg) * line(1.775, .006, .4) + .03 * line(moving(bg, tg), .004, np.pi / 2) + noise.normal(0, .001, len(ENERGY))
                 rows.writerow([bg, tg, bg, tg, *np.round(lamp * (1 + rc), 3)])
     reference = references / "YZ900_pa_760nm_0.1sx20_Nback_PIXIS.csv"
-    with reference.open("w", newline="") as stream:
+    with reference.open("w", newline="", encoding="utf-8") as stream:
         csv.writer(stream).writerows([waves, np.round(lamp, 3)])
     return path, reference
 

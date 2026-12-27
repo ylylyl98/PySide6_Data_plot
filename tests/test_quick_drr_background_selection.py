@@ -63,9 +63,9 @@ def _isolated():
             self.folder.mkdir()
             self.names = tuple(f"YZ383_p2n1_9T_1.67KREF_730nmc_0p3sx10_RotIn94deg_BNbackground_repeat_{index:02}.csv" for index in range(8))
             for name in (*self.names, "measurement.csv"):
-                (self.folder / name).write_text("Vbg,Vtg,1.5,1.6\n0,0,10,20\n")
+                (self.folder / name).write_text("Vbg,Vtg,1.5,1.6\n0,0,10,20\n", encoding="utf-8")
             self.external = self.root / "external_BNbackground.csv"
-            self.external.write_text("Vbg,Vtg,1.5,1.6\n0,0,10,20\n")
+            self.external.write_text("Vbg,Vtg,1.5,1.6\n0,0,10,20\n", encoding="utf-8")
             settings = QSettings(str(self.root / "test.ini"), QSettings.Format.IniFormat)
             self.bridge = DrrBackgroundBridge(settings=settings)
             self.addCleanup(self.bridge.close)
@@ -138,7 +138,7 @@ def _isolated():
                 self.bridge.invoke("refresh")
                 self.wait()
                 self.assertEqual(inspect.call_count, first_count)
-                with (self.folder / self.names[0]).open("a") as stream:
+                with (self.folder / self.names[0]).open("a", encoding="utf-8") as stream:
                     stream.write("1,1,11,21\n")
                 self.bridge.invoke("refresh")
                 self.wait()

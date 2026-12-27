@@ -29,7 +29,7 @@ def synthetic():
 def write_csv(path, cube):
     header = 'Vbg,Vtg,' + ','.join(f'{1240/e:.15g}' for e in cube.energy)
     np.savetxt(path, np.column_stack([cube.gate, np.zeros(len(cube.gate)), cube.Z]),
-               delimiter=',', header=header, comments='', fmt='%.15g')
+               delimiter=',', header=header, comments='', fmt='%.15g', encoding="utf-8")
 
 
 class FittedBackgroundTests(unittest.TestCase):
@@ -91,7 +91,7 @@ class FittedBackgroundTests(unittest.TestCase):
                 exported = load_dat(root/name)
                 np.testing.assert_allclose(exported.Z, reference.background(), rtol=1e-11)
                 self.assertEqual(exported.gate_label, 'BG (V)')
-                metadata = json.loads((root/name).with_suffix('.metadata.json').read_text())
+                metadata = json.loads((root/name).with_suffix('.metadata.json').read_text(encoding="utf-8"))
                 self.assertEqual(metadata['processing']['settings']['spline_intervals'], 8)
                 original = read_reference_raw(folder, reference, y_axis='bg')
                 self.assertEqual(original.Z.shape, exported.Z.shape)

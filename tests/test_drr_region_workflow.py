@@ -41,7 +41,7 @@ class RegionWorkflowTests(unittest.TestCase):
                                  ('region_back.csv', [25, 30])]:
             (self.root / filename).write_text(
                 'Vbg,Vtg,' + ','.join(str(v) for v in np.linspace(740, 780, 81)) + '\n'
-                + '\n'.join(f'{i},0,' + ','.join([str(v)] * 81) for i, v in enumerate(values)) + '\n')
+                + '\n'.join(f'{i},0,' + ','.join([str(v)] * 81) for i, v in enumerate(values)) + '\n', encoding="utf-8")
         settings = QSettings(str(self.root / 'settings.ini'), QSettings.IniFormat)
         settings.setValue(MainWindow.SETTINGS_AUTO_UPDATE_CHECK, False)
         with patch.object(MainWindow, '_restore_last_folder', lambda _self: None), patch(

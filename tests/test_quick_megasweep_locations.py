@@ -22,7 +22,7 @@ with TemporaryDirectory() as directory:
     paths = {name: root / name for name in ('experiment','pl','reflection','transport','background','manual')}
     for path in paths.values(): path.mkdir()
     files = {name: paths[name] / (name + '.csv') for name in ('pl','reflection','transport','background')}
-    for path in files.values(): path.write_text('x,y,700,710\n0,0,1,2\n')
+    for path in files.values(): path.write_text('x,y,700,710\n0,0,1,2\n', encoding='utf-8')
     settings_file = root / 'test.ini'
     settings = QSettings(str(settings_file), QSettings.IniFormat)
     bridge = MegasweepBridge(settings=settings, session_directory=root/'sessions')

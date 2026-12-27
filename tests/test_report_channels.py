@@ -57,11 +57,11 @@ def _exercise():
                 z = 10 + 10*gate[:, None] / (1+((x-1.6)/.005)**2) + index
                 path = root / f"sample_PL_{key}.csv"
                 np.savetxt(path, np.column_stack((gate, gate*.3, gate*0, z)), delimiter=",", comments="",
-                           header="Vbg,Vtg,Vbias," + ",".join(map(str,1240/x)))
+                           header="Vbg,Vtg,Vbias," + ",".join(map(str,1240/x)), encoding="utf-8")
                 files[key] = str(path)
                 sweep = root / f"power_{key}.csv"
                 np.savetxt(sweep, np.column_stack((gate, gate, z)), delimiter=",", comments="",
-                           header="Power_uW,stage_pos," + ",".join(map(str,x)))
+                           header="Power_uW,stage_pos," + ",".join(map(str,x)), encoding="utf-8")
                 results[key] = load_power_series_cube(str(root), [sweep.name])
             cubes = load_compare_cubes(str(root), CompareSelection.from_mapping(files))
             outputs = export_compare_panels(str(root), cubes=cubes, source_files=files, params=params,
@@ -82,7 +82,7 @@ def _exercise():
             prepare(root, saved, None, "cmp")(compare)
             wait(compare)
             assert compare._values["yAxis"] == "advanced" and compare._values["yA"] == 1.5
-            Path(files["KKp"]).write_text("changed")
+            Path(files["KKp"]).write_text("changed", encoding="utf-8")
             with unittest.TestCase().assertRaises(ValueError):
                 prepare(root, outputs[0], None, "cmp")
 
@@ -113,11 +113,11 @@ def _exercise():
                         power.invoke("export")
                         wait(power)
                         assert power.snapshot["resultPaths"]
-                    elif json.loads(metadata.read_text())["operation"] == "Power Dependent VP":
+                    elif json.loads(metadata.read_text(encoding="utf-8"))["operation"] == "Power Dependent VP":
                         assert power.snapshot["mode"] == "vp"
-            row = json.loads(metadata.read_text())
+            row = json.loads(metadata.read_text(encoding="utf-8"))
             row["sources"][0]["name"] = "../escape.csv"
-            metadata.write_text(json.dumps(row))
+            metadata.write_text(json.dumps(row), encoding="utf-8")
             with unittest.TestCase().assertRaises(ValueError):
                 prepare(root, png, metadata, "power")
         finally:

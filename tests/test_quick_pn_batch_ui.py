@@ -78,7 +78,7 @@ def isolated():
             gates=np.linspace(-2,2,9) if gate is None else np.full(4,gate)
             values=150+np.linspace(-1,1,len(wave))[None,:]**2+np.zeros((len(gates),len(wave)))
             if gate is None: values+=5*gates[:,None]
-            np.savetxt(path,np.column_stack((gates,gates,values)),delimiter=',',header='Vbg,Vtg,'+','.join(map(str,wave)),comments='')
+            np.savetxt(path,np.column_stack((gates,gates,values)),delimiter=',',header='Vbg,Vtg,'+','.join(map(str,wave)),comments='', encoding="utf-8")
             os.utime(path,(stamp,stamp));return path.name
         def wait(self,predicate,timeout=30):
             deadline=time.monotonic()+timeout

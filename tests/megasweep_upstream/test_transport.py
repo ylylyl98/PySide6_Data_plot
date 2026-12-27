@@ -46,14 +46,14 @@ class TransportTests(unittest.TestCase):
         self.path.with_name('scan_metadata.json').write_text(json.dumps({'params': {
             'axis_slow': 'Gate', 'axis_fast': 'Bias',
             'gate_start': 0, 'gate_stop': 2, 'gate_step': 1,
-            'bias_start': 1, 'bias_stop': 2, 'bias_step': 1}}))
+            'bias_start': 1, 'bias_stop': 2, 'bias_step': 1}}), encoding="utf-8")
         data = transport.load_transport_csv(self.path)
         result = transport.transport_map(data, 'Gate', 'Bias', 'Signal')
         self.assertEqual(result['Z2D'].shape, (3, 2))
         self.assertTrue(np.isnan(result['Z2D'][2]).all())
 
     def test_duplicate_coordinates_require_pass_selection(self):
-        with self.path.open('a') as f:
+        with self.path.open('a', encoding="utf-8") as f:
             f.write('0,1,99,,2,reverse\n')
         data = transport.load_transport_csv(self.path)
         with self.assertRaisesRegex(ValueError, 'duplicate|Duplicate'):
@@ -77,9 +77,9 @@ class TransportTests(unittest.TestCase):
                 transport.transport_map(data, *axes)
 
     def test_nearby_distinct_coordinates_do_not_collapse_to_metadata_cell(self):
-        self.path.write_text('X,Y,Z\n0,0,10\n0.0000001,0,20\n')
+        self.path.write_text('X,Y,Z\n0,0,10\n0.0000001,0,20\n', encoding="utf-8")
         self.path.with_name('scan_metadata.json').write_text(json.dumps({'params': {
-            'axis_fast': 'X', 'x_start': 0, 'x_stop': 1, 'x_step': 1}}))
+            'axis_fast': 'X', 'x_start': 0, 'x_stop': 1, 'x_step': 1}}), encoding="utf-8")
         result = transport.transport_map(transport.load_transport_csv(self.path), 'X', 'Y', 'Z')
         np.testing.assert_array_equal(result['Z2D'][:, 0], [10, 20])
 

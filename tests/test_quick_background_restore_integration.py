@@ -71,7 +71,7 @@ def _isolated():
             path.parent.mkdir(parents=True, exist_ok=True)
             np.savetxt(path, np.column_stack((np.zeros_like(gate) if constant else gate*.5,
                 np.zeros_like(gate) if constant else gate, values)), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="", encoding="utf-8")
             return path
 
         def bridge(self, *, select_folder=True):

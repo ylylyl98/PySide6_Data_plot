@@ -115,7 +115,7 @@ def _run_isolated():
             profile = np.linspace(-1., 1., len(wave))
             values = 130 + 15 * gate[:, None] + 4 * profile[None, :] ** 2
             np.savetxt(path, np.column_stack((gate * .5, gate, values)), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="", encoding="utf-8")
             return path.resolve()
 
         def owner(self, workflow="pl", *, gated=False):

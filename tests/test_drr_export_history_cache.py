@@ -13,12 +13,12 @@ class ExportHistoryCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / 'a.metadata.json'
-            path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='old')))
+            path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='old')), encoding="utf-8")
             _drr_export_index(root)
             snapshot = {}
             with patch('core.export.json.load', wraps=json.load) as read:
                 first = _drr_export_index(root, snapshot=snapshot)
-                path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='new-value')))
+                path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='new-value')), encoding="utf-8")
                 second = _drr_export_index(root, snapshot=snapshot)
                 self.assertEqual(read.call_count, 1)
             self.assertEqual(first['a.metadata.json']['fingerprint'], 'old')
@@ -28,9 +28,9 @@ class ExportHistoryCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'a.metadata.json').write_text(json.dumps(
-                dict(operation='DR/R', analysis_fingerprint='a')))
+                dict(operation='DR/R', analysis_fingerprint='a')), encoding="utf-8")
             for broken in ('{', '[]', '{"version":1,"entries":[]}'):
-                (root / '.drr-export-index.json').write_text(broken)
+                (root / '.drr-export-index.json').write_text(broken, encoding="utf-8")
                 _cached_drr_export_record.cache_clear()
                 with patch.object(Path, 'replace', side_effect=PermissionError):
                     self.assertEqual(_existing_drr_result(root, analysis_fingerprint='a')[0], 'a')
@@ -40,7 +40,7 @@ class ExportHistoryCacheTests(unittest.TestCase):
             root = Path(folder)
             for index in range(12):
                 (root / f'{index}.metadata.json').write_text(json.dumps(
-                    dict(operation='DR/R', analysis_fingerprint=str(index))))
+                    dict(operation='DR/R', analysis_fingerprint=str(index))), encoding="utf-8")
             self.assertIsNone(_existing_drr_result(root, analysis_fingerprint='missing'))
             _cached_drr_export_record.cache_clear()
             original = Path.read_text
@@ -58,10 +58,10 @@ class ExportHistoryCacheTests(unittest.TestCase):
             root = Path(folder)
             for name, fingerprint in [('a', 'raw'), ('b', 'second')]:
                 (root / f'{name}.metadata.json').write_text(json.dumps(
-                    dict(operation='DR/R', analysis_fingerprint=fingerprint)))
+                    dict(operation='DR/R', analysis_fingerprint=fingerprint)), encoding="utf-8")
             for index in range(80):
                 (root / f'z{index}.metadata.json').write_text(json.dumps(
-                    dict(operation='DR/R', analysis_fingerprint=f'unrelated-{index}')))
+                    dict(operation='DR/R', analysis_fingerprint=f'unrelated-{index}')), encoding="utf-8")
             self.assertIsNone(_existing_drr_result(root, analysis_fingerprint='absent'))
             with patch.object(Path, 'read_text', side_effect=AssertionError('reopened unchanged history')):
                 self.assertEqual(_existing_drr_result(root, analysis_fingerprint='second')[0], 'b')
@@ -70,19 +70,19 @@ class ExportHistoryCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / 'a.metadata.json'
-            path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='old')))
+            path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='old')), encoding="utf-8")
             self.assertEqual(_existing_drr_result(root, analysis_fingerprint='old')[0], 'a')
-            path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='changed-value')))
+            path.write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='changed-value')), encoding="utf-8")
             self.assertIsNone(_existing_drr_result(root, analysis_fingerprint='old'))
             self.assertEqual(_existing_drr_result(root, analysis_fingerprint='changed-value')[0], 'a')
             path.unlink()
             self.assertIsNone(_existing_drr_result(root, analysis_fingerprint='changed-value'))
-            (root/'new.metadata.json').write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='new')))
+            (root/'new.metadata.json').write_text(json.dumps(dict(operation='DR/R', analysis_fingerprint='new')), encoding="utf-8")
             self.assertEqual(_existing_drr_result(root, analysis_fingerprint='new')[0], 'new')
 
     def test_unrelated_non_drr_source_schema_is_skipped(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root/'other.metadata.json').write_text(json.dumps(
-                dict(operation='Other', sources=['raw.csv'], processing={})))
+                dict(operation='Other', sources=['raw.csv'], processing={})), encoding="utf-8")
             self.assertIsNone(_existing_drr_result(root, analysis_fingerprint='absent'))

@@ -26,7 +26,7 @@ class QuickDrrExportNamesTests(unittest.TestCase):
     def write(self,name,varying=False,offset=0,gate_value=0):
         path=self.root/name;wave=np.linspace(630,690,41);gate=np.linspace(-2,2,9) if varying else np.full(4,gate_value)
         data=150+offset+5*gate[:,None]+np.linspace(-1,1,41)[None,:]**2
-        np.savetxt(path,np.column_stack((gate,gate,data)),delimiter=',',header='Vbg,Vtg,'+','.join(map(str,wave)),comments='')
+        np.savetxt(path,np.column_stack((gate,gate,data)),delimiter=',',header='Vbg,Vtg,'+','.join(map(str,wave)),comments='', encoding="utf-8")
         return path
     def products(self,kind,files,*,measurements=None,assignments=(),raw=None,second=2,window=9):
         samples=tuple(str(x) for x in (measurements or (self.m,)))

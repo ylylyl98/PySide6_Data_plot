@@ -31,7 +31,7 @@ def exercise(root):
     source = root / "mcd" / "sample.csv"
     source.parent.mkdir()
     energy = np.linspace(1.6, 1.8, 151)
-    with source.open("w", newline="") as stream:
+    with source.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(["B_T", "angle_deg", *list(1239.841984 / energy)])
         for field in np.r_[np.linspace(-1, 1, 9), np.linspace(.75, -1, 8)]:
@@ -99,12 +99,12 @@ def exercise(root):
                 old["processing"].pop("input_signatures")
                 old.pop("png")
                 old.pop("csv_sha256")
-                metadata.write_text(json.dumps(old))
+                metadata.write_text(json.dumps(old), encoding="utf-8")
                 prepare(root, target, metadata, workflow)(child)
                 wait(child)
                 case.assertEqual(child._values["peakPanel"], "result")
                 old["analysis_identity"]["feature"]["locations"][0]["energy_ev"] += .05
-                metadata.write_text(json.dumps(old))
+                metadata.write_text(json.dumps(old), encoding="utf-8")
                 with case.assertRaisesRegex(ValueError, "locations"):
                     prepare(root, target, metadata, workflow)
                 metadata.write_bytes(original)
@@ -122,13 +122,13 @@ def exercise(root):
             case.assertEqual(metadata.read_bytes(), original)
             payload = json.loads(original)
             payload["source_descriptor"]["path"] = "../sample.csv"
-            metadata.write_text(json.dumps(payload))
+            metadata.write_text(json.dumps(payload), encoding="utf-8")
             with case.assertRaises(ValueError):
                 prepare(root, target, metadata, workflow)
             payload = json.loads(original)
             processing = payload["processing"] if peak else payload["settings"]["processing"]
             processing["dark_neg_file"] = "../other.csv"
-            metadata.write_text(json.dumps(payload))
+            metadata.write_text(json.dumps(payload), encoding="utf-8")
             with case.assertRaises(ValueError):
                 prepare(root, target, metadata, workflow)
             metadata.write_bytes(original)

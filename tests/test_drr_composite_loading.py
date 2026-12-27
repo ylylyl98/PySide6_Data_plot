@@ -155,7 +155,7 @@ class CompositeLoadingTests(unittest.TestCase):
                 elif failure == 'invalid_json':
                     metadata.write_text('{', encoding='utf-8')
                 elif failure == 'invalid_version':
-                    payload = json.loads(metadata.read_text())
+                    payload = json.loads(metadata.read_text(encoding="utf-8"))
                     payload['schema_version'] = 999
                     metadata.write_text(json.dumps(payload), encoding='utf-8')
                 else:

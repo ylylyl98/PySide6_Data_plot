@@ -100,7 +100,7 @@ class BackgroundSettingsWorkflowTests(unittest.TestCase):
         self.bn = prefix+'BNbackground_001.csv'
         for name, stamp, row in ((self.measurement, 1000, '1,1'), (self.bn, 900, '0,0')):
             path = self.root/name
-            path.write_text('Vbg,Vtg,740,760,780\n0,0,10,11,12\n'+row+',11,12,13\n')
+            path.write_text('Vbg,Vtg,740,760,780\n0,0,10,11,12\n'+row+',11,12,13\n', encoding="utf-8")
             os.utime(path, (stamp, stamp))
         self.owner = _Owner(self.root, self.measurement, self.bn)
 

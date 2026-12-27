@@ -43,7 +43,7 @@ class DataFileTests(unittest.TestCase):
         names = [f"{stem}_PL_{x}.png" for x in ("linear", "log")]
         for name in names:
             self.image(folder / name)
-        dat.write_text("Energy\t1\t2\n1\t3\t4\n2\t5\t6\n" + stem)
+        dat.write_text("Energy\t1\t2\n1\t3\t4\n2\t5\t6\n" + stem, encoding="utf-8")
         plot = dict(xlim=[1, 2], ylim=[1, 2], title=stem, xlabel="Energy", ylabel="TG (V)", vmin=3, vmax=6, cmap="viridis", cbar_label="PL")
         payload = dict(operation="PL", outputs=[*names, dat.name], sources=[dict(role="measurement", name=f"Initial Data/PL/{stem}.csv",
                        modified_utc="2026-12-20T00:00:00Z")], processing={},
@@ -61,14 +61,14 @@ class DataFileTests(unittest.TestCase):
         (folder / "shg.xlsx").write_bytes(b"workbook")
         (folder / "analysis_settings.json").write_text(json.dumps(dict(
             workflow="SHG", created_utc="2026-12-20T00:00:00Z", outputs=[*names, "shg.xlsx"],
-            inputs=[dict(role="measurement", filename="YZ900_p1_7mW900nm_450nmc.csv", modified_utc="2026-12-20T00:00:00Z")])))
+            inputs=[dict(role="measurement", filename="YZ900_p1_7mW900nm_450nmc.csv", modified_utc="2026-12-20T00:00:00Z")])), encoding="utf-8")
         return folder / "shg.xlsx"
 
     def megasweep(self, stem="rc_at_1.65eV"):
         table = self.processed / "Megasweep" / "YZ900_pa_scan" / f"{stem}.csv"
         self.image(table.with_suffix(".png"))
         table.write_text("Vbg_set,Vtg_set,RC\n0,0,1\n", encoding="utf-8")
-        table.with_suffix(".json").write_text(json.dumps(dict(source_path="YZ900_pa_scan.csv", mode="Reflection", kind="map", parameters={})))
+        table.with_suffix(".json").write_text(json.dumps(dict(source_path="YZ900_pa_scan.csv", mode="Reflection", kind="map", parameters={})), encoding="utf-8")
         return table
 
     def link(self, automatic=False):
@@ -158,7 +158,7 @@ class DataFileTests(unittest.TestCase):
         old = self.pl(SOURCE + "_older")
         payload = read_json(old.with_suffix(".metadata.json"))
         del payload["pl_display_output"]  # Before DPTK recorded it, the image still named its DAT.
-        old.with_suffix(".metadata.json").write_text(json.dumps(payload))
+        old.with_suffix(".metadata.json").write_text(json.dumps(payload), encoding="utf-8")
         self.link()
         self.start()
         found = {f["title"]: {v.get("dat_sha256") for v in f["versions"]} for f in self.index()["figures"]}

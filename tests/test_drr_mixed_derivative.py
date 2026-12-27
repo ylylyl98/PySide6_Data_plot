@@ -47,7 +47,7 @@ class MixedDerivativeTests(unittest.TestCase):
         cube = DataCube(x, y, 3*y[:, None]*x[None, :], 'Bias (V)', 'mixed test', 'DR/R')
         params = HeatmapParams(cube.title, 'Energy', cube.gate_label, 'DR/R', -5, 5, (1, 2), (-1, 1))
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, 'source.csv').write_text('test source')
+            Path(tmp, 'source.csv').write_text('test source', encoding="utf-8")
             loaded = LoadedState('DRR', tmp, primary_file='source.csv', selected_files=['source.csv'], cube=cube)
             options = ExportOptions(mode='DRR', params=params, drr_cube=cube, drr_raw_cube=cube, drr_raw_params=params,
                                     drr_second_sg_window=7, drr_second_sg_polyorder=2, drr_second_y_window=5)
@@ -55,7 +55,7 @@ class MixedDerivativeTests(unittest.TestCase):
             out = Path(tmp, 'Processed Data/DRR')
             dat = next(out.glob('*dXdY*.dat'))
             np.testing.assert_allclose(np.loadtxt(dat, skiprows=1)[:, 1:], 3., atol=1e-8)
-            metadata = json.loads(dat.with_suffix('.metadata.json').read_text())
+            metadata = json.loads(dat.with_suffix('.metadata.json').read_text(encoding="utf-8"))
             self.assertEqual(metadata['processing']['savgol_window_y'], 5)
             self.assertEqual(metadata['processing']['savgol_window'], 7)
             self.assertEqual(metadata['processing']['derivative_axes'], 'XY')

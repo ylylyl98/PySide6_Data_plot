@@ -186,7 +186,7 @@ class BnMatchPlanTests(unittest.TestCase):
         for index, marker in enumerate((BN_MARKER, COMPOSITE_MARKER), 5):
             name = self.write(f'BNbackground_{index:03d}.csv', 999)
             path = self.root/name
-            path.write_text(marker+','+path.read_text())
+            path.write_text(marker+','+path.read_text(encoding="utf-8"), encoding="utf-8")
             generated.append(name)
         for candidate in (wrong_grid, wrong_angle, *generated):
             with self.subTest(candidate=candidate):
@@ -205,7 +205,7 @@ class BnMatchPlanTests(unittest.TestCase):
 
     def test_profiles_only_selected_measurements_and_bn_csvs(self):
         unrelated = self.root/'unrelated.csv'
-        unrelated.write_text('Not a spectral CSV\n')
+        unrelated.write_text('Not a spectral CSV\n', encoding="utf-8")
         reads = []
         def inspect(path, **kwargs):
             reads.append(Path(path).resolve().relative_to(self.root.resolve()).as_posix())
@@ -244,7 +244,7 @@ class BnMatchPlanTests(unittest.TestCase):
         self.assertFalse(plan_is_current(plan))
         plan = self.plan()
         old = log.stat()
-        log.write_text(log.read_text().replace('00:15:00', '00:15:01'))
+        log.write_text(log.read_text(encoding="utf-8").replace('00:15:00', '00:15:01'), encoding="utf-8")
         os.utime(log, ns=(old.st_atime_ns, old.st_mtime_ns))
         self.assertFalse(plan_is_current(plan))
         plan = self.plan()

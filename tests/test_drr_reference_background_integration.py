@@ -124,7 +124,7 @@ class ReferenceBackgroundIntegrationTests(unittest.TestCase):
             path = Path(directory)/export_references(directory, [reference])[0]
             saved = load_dat(path)
             np.testing.assert_allclose(saved.Z, reference.background(), rtol=1e-11)
-            exported = json.loads(path.with_suffix('.metadata.json').read_text())['processing']
+            exported = json.loads(path.with_suffix('.metadata.json').read_text(encoding="utf-8"))['processing']
             self.assertEqual(exported['diagnostics']['reference_texture']['source_metadata'], metadata)
             self.assertTrue(exported['fringe_reference_used'])
 

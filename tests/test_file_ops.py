@@ -15,10 +15,10 @@ class FileOpsTests(unittest.TestCase):
     def test_list_root_csvs_uses_natural_sort(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)
-            (p / "run_10.csv").write_text("x")
-            (p / "run_2.csv").write_text("x")
-            (p / "run_1.csv").write_text("x")
-            (p / "note.txt").write_text("ignored")
+            (p / "run_10.csv").write_text("x", encoding="utf-8")
+            (p / "run_2.csv").write_text("x", encoding="utf-8")
+            (p / "run_1.csv").write_text("x", encoding="utf-8")
+            (p / "note.txt").write_text("ignored", encoding="utf-8")
 
             self.assertEqual(
                 list_root_csvs(str(p)),
@@ -28,8 +28,8 @@ class FileOpsTests(unittest.TestCase):
     def test_archive_and_restore_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)
-            (p / "a.csv").write_text("a")
-            (p / "b.csv").write_text("b")
+            (p / "a.csv").write_text("a", encoding="utf-8")
+            (p / "b.csv").write_text("b", encoding="utf-8")
 
             moved = archive_all(str(p), "archive")
             self.assertEqual(moved, 2)
@@ -46,7 +46,7 @@ class FileOpsTests(unittest.TestCase):
             root = p / "root"
             root.mkdir()
             outside = p / "outside.csv"
-            outside.write_text("outside")
+            outside.write_text("outside", encoding="utf-8")
 
             moved = archive_selected(str(root), ["../outside.csv"], "archive")
 

@@ -453,7 +453,7 @@ class FollowedMapTests(unittest.TestCase):
         contrast = scan([(self.center, self.strength, .003, 0), (1.79, .3 + .1 * np.tanh(BG), .006, 0)])
         self.background = self.folder / "YZ900_Nback.csv"
         wave = [f"{w:.6f}" for w in 1239.841984 / ENERGY]
-        self.background.write_text("\n".join((",".join(wave), ",".join(["1000"] * ENERGY.size))) + "\n")
+        self.background.write_text("\n".join((",".join(wave), ",".join(["1000"] * ENERGY.size))) + "\n", encoding="utf-8")
         self.data = dict(mode="Reflection", source_path=str(self.folder / "YZ900.csv"), Intensity=1000 * (1 + contrast), energy=ENERGY,
                          wavelength=np.array(wave, float), x_data=BG, y_data=TG, x_name=NAMES[0], y_name=NAMES[1], top_gate_axis="y",
                          axis_space="gate")
@@ -561,19 +561,19 @@ class FollowedMapTests(unittest.TestCase):
         spectra, window = self.data["Intensity"] / 1000 - 1, (ENERGY >= 1.82) & (ENERGY <= 1.87)
         np.testing.assert_allclose(np.sort(fixed["data"]["z_flat"]), np.sort(np.ptp(spectra[:, window], axis=1)))
         first = export_result(fixed, out)
-        recipe = json.loads(Path(first[2]).read_text())["parameters"]
+        recipe = json.loads(Path(first[2]).read_text(encoding="utf-8"))["parameters"]
         self.assertFalse({"p2p_mode", "track_energy", "peak_groups"} & set(recipe), "A map in a fixed range changed its record")
         self.assertEqual(export_result(self.map(view="rc_p2p", rc_feature="track", track_energy=self.mark), out), first)
         saved = {}
         for name, values in (("p2p", dict(view="rc_p2p", p2p_mode="peak")), ("place", dict(view="rc_peak", rc_feature="track")),
                              ("auto", dict(view="rc_peak", rc_feature="auto"))):
             png = Path(export_result(self.map(track_energy=self.mark, **values), out)[1])
-            saved[name] = fields(png, json.loads(png.with_suffix(".json").read_text()))
+            saved[name] = fields(png, json.loads(png.with_suffix(".json").read_text(encoding="utf-8")))
         self.assertEqual([saved[n].get("map_baseline") for n in ("p2p", "place", "auto")], ["linear", None, None])
         self.assertEqual({name: (f["map_method"], f.get("peak_energy_ev"), f["energy_range_ev"]) for name, f in saved.items()},
                          {"p2p": ("tracked_peak", self.mark, [1.82, 1.87]), "place": ("tracked_peak", self.mark, [1.82, 1.87]),
                           "auto": ("auto", None, [1.82, 1.87])})
-        self.assertEqual(fields(Path(first[1]), json.loads(Path(first[2]).read_text()))["map_method"], "fixed_range")
+        self.assertEqual(fields(Path(first[1]), json.loads(Path(first[2]).read_text(encoding="utf-8")))["map_method"], "fixed_range")
         self.assertFalse([p.name for p in out.iterdir() if "_00" in p.name])
 
     def test_directions_in_which_a_peak_can_jump(self):

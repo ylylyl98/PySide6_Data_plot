@@ -98,7 +98,7 @@ def _run_isolated():
                     spectra[5] = 500. + (spectra[5] - 500.) * 1.15
                 path = self.root / (channel + ".csv")
                 np.savetxt(path, np.column_stack((power, spectra)), delimiter=",",
-                    header="power_uW," + ",".join(map(str, energy)), comments="")
+                    header="power_uW," + ",".join(map(str, energy)), comments="", encoding="utf-8")
                 files.append(path.name)
                 cubes[channel] = DataCube(energy.copy(), power.copy(), spectra, "Power (uW)", channel, "PL (a.u.)")
                 records[channel] = tuple(PowerSweepPoint(path.name, float(p), float(index), index + 2,

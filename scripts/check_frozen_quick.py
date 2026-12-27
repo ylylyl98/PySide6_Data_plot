@@ -83,7 +83,7 @@ def create_fixtures(root):
     for key, cube in (("pl", pl), ("drr", drr)):
         path = root / (key + ".dat")
         header = "Energy (eV)\t" + "\t".join(format(float(value), ".12g") for value in gate)
-        np.savetxt(path, np.column_stack((energy, cube.Z.T)), delimiter="\t", header=header, comments="", fmt="%.12g")
+        np.savetxt(path, np.column_stack((energy, cube.Z.T)), delimiter="\t", header=header, comments="", fmt="%.12g", encoding="utf-8")
         path.with_suffix(".metadata.json").write_text(json.dumps(dict(operation="PL" if key == "pl" else "DRR",
             y_axis_label=cube.gate_label, y_axis_unit=cube.gate_unit, y_axis_semantic=cube.y_axis_semantic,
             plot=dict(title=cube.title, cbar_label=cube.cbar_label))), encoding="utf-8")
@@ -96,7 +96,7 @@ def create_fixtures(root):
         intensity = 100. + index * 12. + (gate[:, None] + 2.) * 7. + 80. * peak
         table = np.column_stack((gate, gate * .3 + 1., np.zeros_like(gate), intensity))
         header = "Vbg,Vtg,Vbias," + ",".join(format(1240. / value, ".12g") for value in energy)
-        np.savetxt(path, table, delimiter=",", header=header, comments="", fmt="%.12g")
+        np.savetxt(path, table, delimiter=",", header=header, comments="", fmt="%.12g", encoding="utf-8")
         channels.append(path)
     output["compare"] = tuple(channels)
     output["drr_csv"] = root / "synthetic_REF_730nmc.csv"

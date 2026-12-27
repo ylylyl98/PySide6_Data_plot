@@ -131,7 +131,7 @@ class BackgroundStructureTests(unittest.TestCase):
             files=export_references(directory,[cached])
             saved=load_dat(Path(directory)/files[0])
             np.testing.assert_allclose(saved.Z,ref.background(),rtol=1e-11)
-            payload=json.loads((Path(directory)/files[0]).with_suffix('.metadata.json').read_text())['processing']
+            payload=json.loads((Path(directory)/files[0]).with_suffix('.metadata.json').read_text(encoding="utf-8"))['processing']
             np.testing.assert_array_equal(payload['log_texture'],ref.log_texture)
             self.assertEqual(len(payload['protected_regions_by_gate_eV']),len(raw.gate))
             # Corrupted masks cannot silently become valid cached results.

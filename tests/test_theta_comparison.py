@@ -13,11 +13,11 @@ def entry(root, name, theta, field):
     result = records(folder)
     for record in result:
         write_curved_trace(record)
-        rows = list(csv.reader(record.trace_path.read_text().splitlines()))
+        rows = list(csv.reader(record.trace_path.read_text(encoding="utf-8").splitlines()))
         for row in rows[1:]:
             for i in (1,2,3,5,6,7):
                 row[i] = str(float(row[i])/(record.temperature_setpoint_k-theta))
-        with record.trace_path.open('w', newline='') as f:
+        with record.trace_path.open('w', newline='', encoding="utf-8") as f:
             csv.writer(f).writerows(rows)
     return dict(series_id=name, group='Group 1', fixed_conditions={'Doping':6.3,'E-field':field}, records=result)
 
@@ -200,7 +200,7 @@ class ThetaComparisonTests(unittest.TestCase):
                 self.assertEqual(dialog.table.rowCount(),2)
                 target=dialog.export_to(folder)
                 self.assertEqual(target.parent.name,'Theta_CW_comparison')
-                payload=json.loads((target/'comparison.json').read_text())
+                payload=json.loads((target/'comparison.json').read_text(encoding="utf-8"))
                 self.assertEqual(len(payload['rows']),2)
                 self.assertTrue((target/'theta_efield.png').is_file())
                 dialog.halfwidth.setValue(.3)

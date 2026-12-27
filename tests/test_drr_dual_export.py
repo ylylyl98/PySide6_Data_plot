@@ -76,11 +76,11 @@ class DrrDualExportTests(unittest.TestCase):
                 )
             )
             self.assertEqual(
-                json.loads(result["raw_dat"].with_suffix(".metadata.json").read_text())["processing"]["derivative_order"],
+                json.loads(result["raw_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))["processing"]["derivative_order"],
                 None,
             )
             self.assertEqual(
-                json.loads(result["second_dat"].with_suffix(".metadata.json").read_text())["processing"]["derivative_order"],
+                json.loads(result["second_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))["processing"]["derivative_order"],
                 2,
             )
 
@@ -137,7 +137,7 @@ class DrrDualExportTests(unittest.TestCase):
                 self.assertEqual(both[product + '_dat'], original[product + '_dat'])
                 self.assertEqual(both[product + '_png'], original[product + '_png'])
                 self.assertTrue(both[product + '_png_wide'].name.endswith('_2.0x.png'))
-                record = json.loads(both[product + '_dat'].with_suffix('.metadata.json').read_text())
+                record = json.loads(both[product + '_dat'].with_suffix('.metadata.json').read_text(encoding="utf-8"))
                 self.assertEqual({v['plot']['png_width_scale'] for v in record['figures'].values()}, {1., 2.})
             again = export_drr_pair_pngs_and_dat(**wide_kwargs, include_original_png=True)
             self.assertEqual(again, both)
@@ -185,7 +185,7 @@ class DrrDualExportTests(unittest.TestCase):
                 metadata_processing_raw={"derivative_order": None, "savgol_window": 5, "savgol_polyorder": 2},
                 metadata_processing_second={"derivative_order": 2, "savgol_window": 5, "savgol_polyorder": 2},
             )
-            raw_metadata = json.loads(first["raw_dat"].with_suffix(".metadata.json").read_text())
+            raw_metadata = json.loads(first["raw_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
 
             d2_w7, _ = apply_sg_derivative_energy(raw, derivative=2, window_length=7, polyorder=2)
             changed = export_drr_pair_pngs_and_dat(
@@ -201,10 +201,10 @@ class DrrDualExportTests(unittest.TestCase):
             self.assertEqual(changed["raw_png"], first["raw_png"])
             self.assertNotEqual(changed["second_dat"], first["second_dat"])
             self.assertEqual(
-                json.loads(changed["raw_dat"].with_suffix(".metadata.json").read_text()),
+                json.loads(changed["raw_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8")),
                 raw_metadata,
             )
-            changed_metadata = json.loads(changed["second_dat"].with_suffix(".metadata.json").read_text())
+            changed_metadata = json.loads(changed["second_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(changed_metadata["processing"]["savgol_window"], 7)
 
     def test_paired_export_writes_raw_and_second_products(self):
@@ -272,7 +272,7 @@ class DrrDualExportTests(unittest.TestCase):
             )
             second_dat = next((path for path in (root / "Processed Data" / "DRR").glob("*d2E*.dat")), None)
             self.assertIsNotNone(second_dat)
-            metadata = json.loads(second_dat.with_suffix(".metadata.json").read_text())
+            metadata = json.loads(second_dat.with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["plot"]["split_scale"]["left_vmax"], -0.1)
             self.assertEqual(metadata["plot"]["split_scale"]["right_vmin"], 0.1)
 

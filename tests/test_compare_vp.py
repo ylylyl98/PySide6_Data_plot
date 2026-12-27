@@ -424,7 +424,7 @@ class CompareExportTests(unittest.TestCase):
             self.assertTrue(any(name.startswith("VP_") and "_Bkg1_C_Lin.png" in name for name in names))
 
             kk_dat = next(Path(tmp, "Processed Data", name) for name in names if name.startswith("KK_") and name.endswith(".dat"))
-            text = kk_dat.read_text()
+            text = kk_dat.read_text(encoding="utf-8")
             lines = text.splitlines()
             data_lines = [line for line in lines if not line.startswith("#")]
             self.assertIn("# panel=KK", lines)
@@ -441,11 +441,11 @@ class CompareExportTests(unittest.TestCase):
                         params=params, scale_tag="linear", clip_outliers=not legacy,
                         correction_background=1.0, export_vp=False, export_clipped_data=legacy,
                     )
-                    exported = next(path for path in outputs if path.suffix == ".dat").read_text()
+                    exported = next(path for path in outputs if path.suffix == ".dat").read_text(encoding="utf-8")
                     self.assertIn("# numeric_data_policy=" + ("display_clipped" if legacy else "background_corrected_full"), exported)
                     self.assertIn("2\t5\t5" if legacy else "2\t8\t6", exported)
             vp_dat = next(Path(tmp, "Processed Data", name) for name in names if name.startswith("VP_") and name.endswith(".dat"))
-            vp_lines = vp_dat.read_text().splitlines()
+            vp_lines = vp_dat.read_text(encoding="utf-8").splitlines()
             self.assertEqual(vp_lines[0], "# panel=VP")
             self.assertIn("Photon energy\t0\t1", vp_lines)
 

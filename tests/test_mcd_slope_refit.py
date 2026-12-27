@@ -12,7 +12,7 @@ def write_curved_trace(record):
     # Inner points: y=2B+1; outer points bend. Return branch: y=-3B+4.
     fields = [-.3, -.2, -.1, 0., .1, .2, .3]
     inc = [-.2, .6, .8, 1., 1.2, 1.4, 2.2]
-    with record.trace_path.open('w', newline='') as handle:
+    with record.trace_path.open('w', newline='', encoding="utf-8") as handle:
         writer = csv.writer(handle)
         columns = []
         for suffix in ('increasing', 'decreasing'):

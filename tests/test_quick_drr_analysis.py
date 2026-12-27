@@ -333,7 +333,7 @@ def isolated():
             x = np.linspace(1,1.1,31)
             z = np.sin(x*100+field)
             dat = path.with_name(path.name.removesuffix(".metadata.json")+".dat")
-            dat.write_text("Energy\t0\t1\t2\n"+"\n".join(f"{energy}\t{value}\t{value*2}\t{value*3}" for energy,value in zip(x,z)))
+            dat.write_text("Energy\t0\t1\t2\n"+"\n".join(f"{energy}\t{value}\t{value*2}\t{value*3}" for energy,value in zip(x,z)), encoding="utf-8")
             return path
 
         def test_processed_selection_and_search_do_not_reread_membership_or_history(self):
@@ -385,15 +385,15 @@ def isolated():
             self.bridge.openComparison(key); self.idle()
             old = {dataset.key for dataset in self.bridge.datasets.values()}
             dat = one.with_name(one.name.removesuffix(".metadata.json")+".dat")
-            dat.write_text(dat.read_text().replace("\t0\t1\t2","\t0\t1\t3"))
+            dat.write_text(dat.read_text(encoding="utf-8").replace("\t0\t1\t2","\t0\t1\t3"), encoding="utf-8")
             self.bridge.openComparison(key); self.idle()
             self.assertNotEqual({dataset.key for dataset in self.bridge.datasets.values()},old)
 
         def test_raw_recipe_reload_and_snapshot_handoff(self):
             sample = self.root/"sample_TG-1.087BG=18.csv"
-            sample.write_text("Vbg,Vtg,700,710,720,730,740\n0,18,2,4,6,4,2\n1,19.087,4,8,12,8,4\n")
+            sample.write_text("Vbg,Vtg,700,710,720,730,740\n0,18,2,4,6,4,2\n1,19.087,4,8,12,8,4\n", encoding="utf-8")
             background = self.root/"background.csv"
-            background.write_text("Vbg,Vtg,700,710,720,730,740\n0,0,1,2,3,2,1\n0,0,3,6,9,6,3\n")
+            background.write_text("Vbg,Vtg,700,710,720,730,740\n0,0,1,2,3,2,1\n0,0,3,6,9,6,3\n", encoding="utf-8")
             before = sample.read_bytes(),background.read_bytes()
             self.bridge.openFiles("backgrounds",[str(background)])
             self.bridge.openFiles("measurements",[str(sample)]); self.idle()
@@ -529,7 +529,7 @@ def isolated():
             wait(lambda: startup.poll() is not None,timeout=90)
             stdout,stderr = startup.communicate()
             self.assertEqual(startup.returncode,0,stdout+stderr)
-            state = json.loads(report.read_text())
+            state = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(state["application"],"QGuiApplication")
             self.assertFalse(state["widgetsImported"])
             self.assertEqual(state["warnings"],[])

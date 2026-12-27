@@ -606,10 +606,10 @@ class QuickDrrWorkflowTests(unittest.TestCase):
         source, next_source = self.csv(), self.csv("next_measurement.csv", offset=7.)
         references = self.csv("unknown_reference_a.csv", offset=40.), self.csv("unknown_reference_b.csv", offset=50.)
         for gate, reference in enumerate(references):
-            lines = reference.read_text().splitlines()
+            lines = reference.read_text(encoding="utf-8").splitlines()
             rows = [line.split(",") for line in lines[1:]]
             reference.write_text(lines[0] + "\n" + "\n".join(
-                ",".join([str(gate), str(gate), "0", *row[3:]]) for row in rows) + "\n")
+                ",".join([str(gate), str(gate), "0", *row[3:]]) for row in rows) + "\n", encoding="utf-8")
         context = background.BackgroundContext(str(self.root), (str(source),), "tg", 9, 2)
         next_context = replace(context, measurements=(str(next_source),))
         draft = background.BackgroundDraft(kind="custom", files=tuple(map(str, references)), which="all", fixed=True)
@@ -635,10 +635,10 @@ class QuickDrrWorkflowTests(unittest.TestCase):
         source, next_source = self.csv(), self.csv("next_measurement.csv", offset=7.)
         references = self.csv("reference_a.csv", offset=40.), self.csv("reference_b.csv", offset=50.)
         for reference in references:
-            lines = reference.read_text().splitlines()
+            lines = reference.read_text(encoding="utf-8").splitlines()
             rows = [line.split(",") for line in lines[1:]]
             reference.write_text(lines[0] + "\n" + "\n".join(
-                ",".join(["0", "0", "0", *row[3:]]) for row in rows) + "\n")
+                ",".join(["0", "0", "0", *row[3:]]) for row in rows) + "\n", encoding="utf-8")
         context = background.BackgroundContext(str(self.root), (str(source),), "tg", 9, 2)
         next_context = replace(context, measurements=(str(next_source),))
         draft = background.BackgroundDraft(kind="custom", files=tuple(map(str, references)), which="all", fixed=True)
@@ -746,7 +746,7 @@ class QuickDrrWorkflowTests(unittest.TestCase):
             self.assertTrue(all(not Path(row["name"]).is_absolute() for row in metadata["sources"]))
             self.assertEqual({row["name"] for row in metadata["sources"] if row["role"] == "background"},
                 {path.name for path in (*backgrounds, regional)})
-        backgrounds[1].write_text(backgrounds[1].read_text() + "\n")
+        backgrounds[1].write_text(backgrounds[1].read_text(encoding="utf-8") + "\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "changed since loading"):
             self.export(products)
 
@@ -775,7 +775,7 @@ class QuickDrrWorkflowTests(unittest.TestCase):
         self.assertEqual(metadata["processing"]["numerical_path"], "fitted_raw_average")
         self.assertEqual(metadata["processing"]["selection_method"], "fitted_sample")
         self.assertEqual(metadata["processing"]["fitted_background_files"], [str(denominator.relative_to(self.root))])
-        self.assertEqual(json.loads(denominator.with_suffix(".metadata.json").read_text())["operation"], "Fitted background")
+        self.assertEqual(json.loads(denominator.with_suffix(".metadata.json").read_text(encoding="utf-8"))["operation"], "Fitted background")
 
     def test_self_first_and_imported_exports_keep_distinct_recipe_provenance(self):
         for file, mode, expected in ((self.csv(), "self-first", "Self (first frame)"), (self.dat(), "external", "Imported map")):

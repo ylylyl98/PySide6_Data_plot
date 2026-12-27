@@ -290,7 +290,7 @@ class PnStoreTests(unittest.TestCase):
             self.store.prepare(DrrPnPair(("Pbackground.csv",), (str(self.root / "Pbackground.csv"),)),
                                algorithm_version="v1")
         path = self.root / "Nbackground.csv"
-        path.write_text(path.read_text().replace("700.000000", "699.000000"), encoding="utf-8")
+        path.write_text(path.read_text(encoding="utf-8").replace("700.000000", "699.000000"), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "native spectral"):
             self.key()
 
@@ -319,14 +319,14 @@ class PnStoreTests(unittest.TestCase):
         path = self.root / "external_generated.csv"
         save_composite_background(path, document)
         metadata_path = composite_metadata_path(path)
-        metadata = json.loads(metadata_path.read_text())
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         metadata["historical_note"] = "Previously evaluated, no new generation"
         metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
         original = path.read_bytes(), metadata_path.read_bytes()
         imported = self.store.import_saved(path, self.pair, algorithm_version="historical-v64",
                                           settings={"frozen": True}, provenance={"evaluation": "user selected"})
         self.assertEqual(original, (path.read_bytes(), metadata_path.read_bytes()))
-        stored_metadata = json.loads(imported.metadata_path.read_text())
+        stored_metadata = json.loads(imported.metadata_path.read_text(encoding="utf-8"))
         self.assertEqual(stored_metadata["pn_generation"]["imported_from"]["metadata"]["historical_note"],
                          metadata["historical_note"])
         np.testing.assert_array_equal(compose_background(read_composite_background(imported.csv_path))[1],
@@ -344,7 +344,7 @@ class PnStoreTests(unittest.TestCase):
         key = self.key()
         version = self.store.save(self.document(key), key)
         path = self.root / "sample1.csv"
-        path.write_text(path.read_text().replace("700.000000", "698.000000"), encoding="utf-8")
+        path.write_text(path.read_text(encoding="utf-8").replace("700.000000", "698.000000"), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "different native grids"):
             self.store.mark_used(version.version_id, measurements=("sample1.csv",))
         self.assertIsNone(self.store.last_used(self.pair))

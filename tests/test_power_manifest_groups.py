@@ -22,10 +22,10 @@ class ManifestGroupsTests(unittest.TestCase):
                     for condition, gate in ((1, '+2p64'), (2, '-2p64')):
                         for angle, seq in ((24, 1), (69, 4)):
                             name = f'run{run}_c{condition}_rot2_+{angle}_s{seq}_rep{repeat}_Vbg{gate}.csv'
-                            (root / name).write_text('Power_uW,1.4,1.5,stage_pos\n1,2,3,0\n2,3,4,1\n')
+                            (root / name).write_text('Power_uW,1.4,1.5,stage_pos\n1,2,3,0\n2,3,4,1\n', encoding="utf-8")
                             rows.append(dict(file=name, condition_index=condition, repeat=repeat,
                                              rotation_requested={'rot2': angle}))
-                (root / f'run_manifest_{run}.json').write_text(json.dumps({'conditions': rows}))
+                (root / f'run_manifest_{run}.json').write_text(json.dumps({'conditions': rows}), encoding="utf-8")
             sources = data_io.get_power_series_sources(folder, discover_power_files(folder))
             groups = group_power_measurement_sources(folder, sources)
             self.assertEqual(len(groups), 8)

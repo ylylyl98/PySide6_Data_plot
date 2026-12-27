@@ -29,10 +29,10 @@ class LookupTests(TestCase):
     def setup_files(self, tmp):
         root = Path(tmp)/'experiment'; folder = root/'Processed Data'/'PL'; folder.mkdir(parents=True)
         png = folder/'test_linear.png'; png.write_bytes(image())
-        (folder/'data.dat').write_text('data')
+        (folder/'data.dat').write_text('data', encoding="utf-8")
         meta = folder/'data.metadata.json'
         payload = {'operation':'PL','outputs':['data.dat',png.name], 'figures':{png.name:{'data_file':'data.dat','plot':{'title':'old'}}}}
-        meta.write_text(json.dumps(payload))
+        meta.write_text(json.dumps(payload), encoding="utf-8")
         return root,png,meta,payload
 
     def test_restart_hint_validates_pixels_and_metadata_without_full_lookup(self):
@@ -40,23 +40,23 @@ class LookupTests(TestCase):
             root,png,meta,payload = self.setup_files(tmp); cache=Path(tmp)/'cache'
             first = PictureLookup(root,cache); record=first.find_png(png)[0]
             second = PictureLookup(root,cache)
-            payload['figures'][png.name]['plot']['title']='updated';meta.write_text(json.dumps(payload))
+            payload['figures'][png.name]['plot']['title']='updated';meta.write_text(json.dumps(payload), encoding="utf-8")
             with mock.patch.object(second.index,'lookup_image',side_effect=AssertionError('unexpected full scan')):
                 result,digest = second.match(image(),record.record_id)
             self.assertEqual(result[0].plot['title'],'updated'); self.assertEqual(len(digest),64)
             png.write_bytes(image('blue'))
             self.assertEqual(second.match(image(),record.record_id)[0],[])
-            payload['display_save_pending']=True; meta.write_text(json.dumps(payload))
+            payload['display_save_pending']=True; meta.write_text(json.dumps(payload), encoding="utf-8")
             self.assertEqual(second.find_png(png),[])
 
     def test_outside_hint_rejected_and_malformed_cache_ignored(self):
         with TemporaryDirectory() as tmp:
             root,png,meta,payload=self.setup_files(tmp); cache=Path(tmp)/'cache'
             first=PictureLookup(root,cache); record=first.find_png(png)[0]
-            first.cache_path.write_text(json.dumps({'version':1,'records':{record.record_id:'../outside.png'}}))
+            first.cache_path.write_text(json.dumps({'version':1,'records':{record.record_id:'../outside.png'}}), encoding="utf-8")
             second=PictureLookup(root,cache)
             self.assertEqual(second._hints,{})
-            first.cache_path.write_text('{bad json')
+            first.cache_path.write_text('{bad json', encoding="utf-8")
             self.assertEqual(PictureLookup(root,cache)._hints,{})
 
     def test_untagged_duplicate_pixels_preserved(self):
@@ -65,6 +65,6 @@ class LookupTests(TestCase):
             other=png.with_name('other_linear.png');other.write_bytes(image())
             payload['outputs'].append(other.name)
             payload['figures'][other.name]={'data_file':'data.dat','plot':{}}
-            meta.write_text(json.dumps(payload))
+            meta.write_text(json.dumps(payload), encoding="utf-8")
             records,_=PictureLookup(root,Path(tmp)/'cache').match(image())
             self.assertEqual({r.png_path.name for r in records},{png.name,other.name})

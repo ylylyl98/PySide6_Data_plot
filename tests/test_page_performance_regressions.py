@@ -21,7 +21,7 @@ class PagePerformanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             names = [f"sweep_{index}.csv" for index in range(4)]
             for name in names:
-                Path(tmp, name).write_text("Power_uW,600,620,640\n1,10,20,30\n2,20,40,60\n")
+                Path(tmp, name).write_text("Power_uW,600,620,640\n1,10,20,30\n2,20,40,60\n", encoding="utf-8")
             sources = data_io.get_power_series_sources(tmp, names)
             signatures = tuple((name, Path(tmp, name).stat().st_size,
                                 Path(tmp, name).stat().st_mtime_ns) for name in names)
@@ -39,7 +39,7 @@ class PagePerformanceTests(unittest.TestCase):
                 read.assert_not_called()
                 np.testing.assert_array_equal(again.cube.Z, loaded.cube.Z)
             changed = Path(tmp, names[1])
-            changed.write_text("Power_uW,600,620,640\n3,30,60,90\n4,40,80,120\n")
+            changed.write_text("Power_uW,600,620,640\n3,30,60,90\n4,40,80,120\n", encoding="utf-8")
             stamp = changed.stat().st_mtime_ns + 1_000_000_000
             os.utime(changed, ns=(stamp, stamp))
             with patch.object(data_io.pd, "read_csv", wraps=data_io.pd.read_csv) as read:

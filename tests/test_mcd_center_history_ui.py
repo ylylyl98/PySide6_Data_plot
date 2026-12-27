@@ -110,7 +110,7 @@ class CenterHistoryUiTests(unittest.TestCase):
             out.mkdir(parents=True)
             (out / 'result_MCD_settings_saved.json').write_text(json.dumps({
                 'workflow': 'MCD', 'source_file': 'a.csv', 'created_utc': '2026-09-14',
-                'mcd_b': {'center_ev': 1.65, 'width_mev': 5}}))
+                'mcd_b': {'center_ev': 1.65, 'width_mev': 5}}), encoding="utf-8")
             w._refresh_saved_mcd_centers(())
             for _ in range(100):
                 QTest.qWait(20)

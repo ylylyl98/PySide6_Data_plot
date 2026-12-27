@@ -85,7 +85,7 @@ def save_single_pair_products(payload, version):
                              ('original_d2', derivatives[0]), ('calibrated_d2', derivatives[1])]:
             path = temporary / (role + '.dat')
             np.savetxt(path, np.column_stack([energy, values.T]), delimiter='\t',
-                       header=header, comments='', fmt='%.12g')
+                       header=header, comments='', fmt='%.12g', encoding="utf-8")
             paths[role + '_dat'] = path
             check_load_cancelled()
         # Keep the full measured wavelength grid so this background can be inspected independently.
@@ -209,7 +209,7 @@ def _save_trend_comparison(directory, payload, config):
     paths = {}
     path = directory / 'trend_backgrounds.csv'
     np.savetxt(path, np.column_stack([energy, *(candidates[name] for name in names)]),
-               delimiter=',', header='energy_eV,' + ','.join(names), comments='', fmt='%.17g')
+               delimiter=',', header='energy_eV,' + ','.join(names), comments='', fmt='%.17g', encoding="utf-8")
     paths['trend_backgrounds_csv'] = path
     header = 'Photon energy(eV)\t' + '\t'.join(format(v, '.12g') for v in gates)
     maps = np.stack([raw / candidates[name] - 1 for name in names])
@@ -221,7 +221,7 @@ def _save_trend_comparison(directory, payload, config):
             check_load_cancelled()
             path = directory / (name + '_' + product + '.dat')
             np.savetxt(path, np.column_stack([energy, data.T]), delimiter='\t',
-                       header=header, comments='', fmt='%.12g')
+                       header=header, comments='', fmt='%.12g', encoding="utf-8")
             paths[name + '_' + product + '_dat'] = path
     with matplotlib_font_context():
         fig = Figure(figsize=(5*len(names), 7), layout='constrained')

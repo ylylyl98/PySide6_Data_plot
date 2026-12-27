@@ -13,7 +13,7 @@ class DrrCatalogLayerTests(unittest.TestCase):
             root = Path(tmp)
             paths = [root / 'one.csv', root / 'two.csv']
             for path in paths:
-                path.write_text('Vbg,700,701\n0,1,2\n1,2,3\n')
+                path.write_text('Vbg,700,701\n0,1,2\n1,2,3\n', encoding="utf-8")
             cache = DrrSourceCache(root / 'cache.json', load_on_init=False)
             full = discover_drr_sources(root, cache=cache, include_history=False)
             with patch.object(sources, 'drr_source_paths', side_effect=AssertionError('enumerated siblings')):
@@ -27,7 +27,7 @@ class DrrCatalogLayerTests(unittest.TestCase):
             root=Path(tmp);initial=root/'Initial Data';ref=initial/'REF'
             ref.mkdir(parents=True)
             old=initial/'old_REF.csv';new=ref/'new_REF.csv'
-            for path in (old,new):path.write_text('Vbg,700,701\n0,1,2\n1,2,3\n')
+            for path in (old,new):path.write_text('Vbg,700,701\n0,1,2\n1,2,3\n', encoding="utf-8")
             self.assertEqual(set(drr_source_paths(root)), {old.resolve(), new.resolve()})
             self.assertEqual(len(discover_drr_sources(root,include_history=False)),2)
 
@@ -36,13 +36,13 @@ class DrrCatalogLayerTests(unittest.TestCase):
             root = Path(tmp)
             pl = root / "Initial Data" / "PL"
             pl.mkdir(parents=True)
-            (pl / "sample.csv").write_text("Vbg,700,701\n0,1,2\n")
+            (pl / "sample.csv").write_text("Vbg,700,701\n0,1,2\n", encoding="utf-8")
             legacy = root / "legacy.xlsx"
             legacy.touch()
             self.assertEqual(len(drr_source_paths(root)), 2)
             ref = pl.parent / "ref"
             ref.mkdir()
-            (ref / "sample.csv").write_text("Vbg,700,701\n0,1,2\n")
+            (ref / "sample.csv").write_text("Vbg,700,701\n0,1,2\n", encoding="utf-8")
             self.assertEqual(set(drr_source_paths(root)), {legacy.resolve(), (ref / "sample.csv").resolve()})
             self.assertEqual(set(drr_source_paths(root, include_all=True)),
                              {legacy.resolve(), (ref / "sample.csv").resolve(), (pl / "sample.csv").resolve()})
@@ -117,7 +117,7 @@ class DrrCatalogLayerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "sample_back.csv"
-            source.write_text("Vbg,700,701\n0,1,2\n1,2,3\n")
+            source.write_text("Vbg,700,701\n0,1,2\n1,2,3\n", encoding="utf-8")
             with patch("core.drr_sources._read_drr_metadata", side_effect=AssertionError("history read")):
                 base = discover_drr_sources(root, include_history=False)
             self.assertEqual(base[0].classification, "background")
@@ -127,13 +127,13 @@ class DrrCatalogLayerTests(unittest.TestCase):
             meta.write_text(json.dumps({"operation": "DR/R", "sources": [
                 {"source_path": "sample_back.csv", "role": "measurement"},
                 {"source_path": "Initial Data/PL/external.csv", "role": "background"}
-            ], "processing": {"baseline_selection": "External"}}))
+            ], "processing": {"baseline_selection": "External"}}), encoding="utf-8")
             with patch("core.drr_sources.inspect_csv_gate", side_effect=AssertionError("source read")):
                 overlay = refresh_drr_source_history(root, base)
                 self.assertTrue(overlay[0].processed)
                 self.assertEqual(overlay[0].classification, "measurement")
                 self.assertEqual(overlay[0].linked_backgrounds, ("Initial Data/PL/external.csv",))
-                meta.write_text(json.dumps({"sources": [{"source_path": "sample_back.csv", "role": "background"}]}))
+                meta.write_text(json.dumps({"sources": [{"source_path": "sample_back.csv", "role": "background"}]}), encoding="utf-8")
                 corrected = refresh_drr_source_history(root, overlay)
                 self.assertFalse(corrected[0].processed)
                 self.assertEqual(corrected[0].metadata_role, "background")
@@ -200,7 +200,7 @@ class DrrCatalogPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'experiment'
             root.mkdir()
-            (root / 'measurement.csv').write_text('Vbg,700,701\n0,1,2\n1,2,3\n')
+            (root / 'measurement.csv').write_text('Vbg,700,701\n0,1,2\n1,2,3\n', encoding="utf-8")
             events = []
             def preview(sources):
                 self.assertEqual(events, [])
@@ -232,8 +232,8 @@ class DrrCatalogPersistenceTests(unittest.TestCase):
             ref.mkdir(parents=True)
             pl.mkdir()
             content = "Vbg,700,701\n0,1,2\n1,2,3\n"
-            (ref / "measurement.csv").write_text(content)
-            (pl / "measurement.csv").write_text(content)
+            (ref / "measurement.csv").write_text(content, encoding="utf-8")
+            (pl / "measurement.csv").write_text(content, encoding="utf-8")
             inspection = DrrSourceCache(Path(tmp) / "inspection.json", load_on_init=False)
             with patch.dict("os.environ", {"LOCALAPPDATA": str(Path(tmp) / "cache")}):
                 selected = catalog.load_drr_catalog(root, inspection)
@@ -257,15 +257,15 @@ class DrrCatalogPersistenceTests(unittest.TestCase):
             ref.mkdir(parents=True)
             pl.mkdir()
             content = "Vbg,700,701\n0,1,2\n1,2,3\n"
-            (ref / "measurement.csv").write_text(content)
+            (ref / "measurement.csv").write_text(content, encoding="utf-8")
             inspection = DrrSourceCache(Path(tmp) / "inspection.json", load_on_init=False)
             with patch.dict("os.environ", {"LOCALAPPDATA": str(Path(tmp) / "cache")}):
                 original = catalog.load_drr_catalog(root, inspection)
                 with patch.object(catalog, "discover_drr_sources", wraps=catalog.discover_drr_sources) as discover:
-                    (pl / "pl.csv").write_text(content)
+                    (pl / "pl.csv").write_text(content, encoding="utf-8")
                     self.assertEqual(catalog.load_drr_catalog(root, inspection), original)
                     self.assertEqual(discover.call_count, 0)
-                    (ref / "new.csv").write_text(content)
+                    (ref / "new.csv").write_text(content, encoding="utf-8")
                     refreshed = catalog.load_drr_catalog(root, inspection)
                     self.assertEqual(len(refreshed), 2)
                     self.assertEqual(discover.call_count, 1)
@@ -277,7 +277,7 @@ class DrrCatalogPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "experiment"
             root.mkdir()
-            (root / "measurement.csv").write_text("Vbg,700,701\n0,1,2\n1,2,3\n")
+            (root / "measurement.csv").write_text("Vbg,700,701\n0,1,2\n1,2,3\n", encoding="utf-8")
             inspection = DrrSourceCache(Path(tmp) / "inspection.json", load_on_init=False)
             with patch.dict("os.environ", {"LOCALAPPDATA": str(Path(tmp) / "cache")}):
                 with patch.object(catalog, "discover_drr_sources", wraps=catalog.discover_drr_sources) as discover:
@@ -285,7 +285,7 @@ class DrrCatalogPersistenceTests(unittest.TestCase):
                     self.assertEqual(discover.call_count, 1)
                     history = root / "Processed Data" / "DRR"
                     history.mkdir(parents=True)
-                    (history / "saved.dat").write_text("saved data")
+                    (history / "saved.dat").write_text("saved data", encoding="utf-8")
                     (history / "saved.png").write_bytes(b"image")
                     with patch.object(catalog, "refresh_drr_source_history", wraps=catalog.refresh_drr_source_history) as overlay:
                         preview = []
@@ -293,7 +293,7 @@ class DrrCatalogPersistenceTests(unittest.TestCase):
                         self.assertEqual(preview, [original])
                         self.assertEqual(overlay.call_count, 0)
                         meta = history / "saved.metadata.json"
-                        meta.write_text(json.dumps({"sources": [{"source_path": "measurement.csv", "role": "measurement"}]}))
+                        meta.write_text(json.dumps({"sources": [{"source_path": "measurement.csv", "role": "measurement"}]}), encoding="utf-8")
                         saved = catalog.load_drr_catalog(root, inspection)
                         self.assertTrue(saved[0].processed)
                         self.assertEqual(overlay.call_count, 1)

@@ -165,7 +165,7 @@ def _run_isolated():
             values = 130 + offset + 15 * gate[:, None] + 4 * shape[None, :] ** 2 + 3 * gate[:, None] * shape[None, :]
             path = self.root / name
             np.savetxt(path, np.column_stack((gate*.5, gate, values)), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="", encoding="utf-8")
             return path
 
         def open_drr_background(self):
@@ -281,7 +281,7 @@ def _run_isolated():
             candidate = baseline * 1.1
             bn = self.root / "sample_BNbackground.csv"
             np.savetxt(bn, np.column_stack((np.zeros((3, 2)), np.tile(baseline, (3, 1)))), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="", encoding="utf-8")
             original = np.loadtxt(source, delimiter=",", skiprows=1)[:, 2:][:, ::-1]
             identity = dict(schema_version=1, root=str(self.root),
                 measurements=source_records(self.root, context.measurements),
@@ -370,7 +370,7 @@ def _run_isolated():
             candidate = baseline * 1.1
             bn = self.root / "sample_BNbackground.csv"
             np.savetxt(bn, np.column_stack((np.zeros((3, 2)), np.tile(baseline, (3, 1)))), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="", encoding="utf-8")
             original = np.loadtxt(source, delimiter=",", skiprows=1)[:, 2:][:, ::-1]
             identity = dict(schema_version=1, root=str(self.root), measurements=source_records(self.root, context.measurements),
                 baseline_files=source_records(self.root, (bn.name,)), baseline_which="all", spectral_columns=wave.tolist(),
@@ -661,7 +661,7 @@ def _run_isolated():
             signal = 10 + powers[:, None] * 10 / (1 + (2 * (energy[None, :] - 1.6) / .008) ** 2)
             path = self.root / "sample_KK.csv"
             np.savetxt(path, np.column_stack((powers, np.arange(12), signal)), delimiter=",",
-                header="Power_uW,stage_pos," + ",".join(map(str, energy)), comments="")
+                header="Power_uW,stage_pos," + ",".join(map(str, energy)), comments="", encoding="utf-8")
             window, default_surface = self.make_native_window()
             self.bridge.setSourcePath(str(self.root))
             self.bridge.acceptFiles("power", "single", [QUrl.fromLocalFile(str(path))])
@@ -698,7 +698,7 @@ def _run_isolated():
             from PySide6.QtCore import QMetaObject
             energy = np.linspace(1.5, 1.9, 201)
             source = self.root / "synthetic_MCD.csv"
-            with source.open("w", newline="") as stream:
+            with source.open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.writer(stream)
                 writer.writerow(["B_T", "angle_deg", *list(1239.841984 / energy)])
                 for field in np.r_[np.linspace(-2, 2, 21), np.linspace(1.8, -2, 20)]:
@@ -899,7 +899,7 @@ def _run_isolated():
             path = motion / "sample_1100nm_450nmc_motion_sweep_stage.csv"
             np.savetxt(path, np.column_stack((angles, angles, np.zeros_like(angles), np.ones_like(angles), np.ones_like(angles), spectra)),
                 delimiter=",", header="rot2_requested,rot2_actual,position_error,move_ok,acquisition_ok," +
-                    ",".join(f"{value:.8f}" for value in wave), comments="")
+                    ",".join(f"{value:.8f}" for value in wave), comments="", encoding="utf-8")
             window, default_surface = self.make_native_window()
             self.bridge.setSourcePath(str(self.root))
             self.click_item(window, self.qml_item(window, "app_parameter_choose-single"))
@@ -1175,7 +1175,7 @@ def _run_isolated():
                 path = folder / f"sample_PL_{name}.csv"
                 values = 100 + index * 20 + (gate[:, None] + 3) * 7 + 50 * np.exp(-((energy[None, :] - 2.15) / .1) ** 2)
                 np.savetxt(path, np.column_stack((gate, gate * .3 + 1, np.zeros_like(gate), values)),
-                    delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(f"{1240 / value:.12g}" for value in energy), comments="")
+                    delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(f"{1240 / value:.12g}" for value in energy), comments="", encoding="utf-8")
                 paths.append(QUrl.fromLocalFile(str(path)))
             self.bridge.selectWorkflow("cmp")
             child = self.bridge.workflowBridge

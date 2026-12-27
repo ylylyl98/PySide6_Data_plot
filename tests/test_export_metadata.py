@@ -84,7 +84,7 @@ class ExportMetadataTests(unittest.TestCase):
             self.assertEqual(second["dat"].stem, "sample_PL_01_linear")
             self.assertEqual(second["png_linear"].stem, "sample_PL_01_linear")
             self.assertEqual(second["png_log"].stem, "sample_PL_01_log")
-            payload = json.loads(second["dat"].with_suffix(".metadata.json").read_text())
+            payload = json.loads(second["dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(
                 {item["filename"] for item in payload["output_manifest"]},
                 {path.name for path in second.values()},
@@ -267,9 +267,9 @@ class ExportMetadataTests(unittest.TestCase):
                 metadata_processing={"mode": "Self"},
             )
             metadata_path = first['dat'].with_suffix('.metadata.json')
-            legacy = json.loads(metadata_path.read_text())
+            legacy = json.loads(metadata_path.read_text(encoding="utf-8"))
             legacy.pop('figures')
-            metadata_path.write_text(json.dumps(legacy))
+            metadata_path.write_text(json.dumps(legacy), encoding="utf-8")
             png_time = first['png'].stat().st_mtime_ns
             second = export_drr_png_and_dat(
                 tmp, cube=cube, params=params, export_base="sample", processed_name=output_folder,
@@ -283,7 +283,7 @@ class ExportMetadataTests(unittest.TestCase):
             self.assertEqual(second["png"], first["png"])
             self.assertEqual(second.save_status, "reused")
             self.assertEqual(second['png'].stat().st_mtime_ns, png_time)
-            self.assertIn(first['png'].name, json.loads(metadata_path.read_text())['figures'])
+            self.assertIn(first['png'].name, json.loads(metadata_path.read_text(encoding="utf-8"))['figures'])
             self.assertEqual(len(list(first["dat"].parent.glob("*.dat"))), 1)
             self.assertEqual(len(list(first["dat"].parent.glob("*.png"))), 1)
 
@@ -326,7 +326,7 @@ class ExportMetadataTests(unittest.TestCase):
             self.assertEqual(first['png'].stat().st_mtime_ns, png_stat)
             self.assertEqual(len(list(second["dat"].parent.glob("*.dat"))), 1)
             self.assertEqual(len(list(second['dat'].parent.glob('*.metadata.json'))), 1)
-            payload = json.loads(second["dat"].with_suffix(".metadata.json").read_text())
+            payload = json.loads(second["dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(payload['figures'][first['png'].name]['plot']['vmin'], -1.)
             self.assertEqual(payload['figures'][second['png'].name]['plot']['vmin'], -.5)
             self.assertIn(first['png'].name, payload['outputs'])
@@ -340,7 +340,7 @@ class ExportMetadataTests(unittest.TestCase):
             third_params = HeatmapParams(**{**first_params.__dict__, 'xlim': (1.2, 1.8)})
             third = export_drr_png_and_dat(tmp, params=third_params, **kwargs)
             self.assertNotEqual(third['png'], first['png'])
-            payload = json.loads(third['dat'].with_suffix('.metadata.json').read_text())
+            payload = json.loads(third['dat'].with_suffix('.metadata.json').read_text(encoding="utf-8"))
             self.assertEqual(len(payload['figures']), 3)
             self.assertEqual(payload['figures'][first['png'].name]['plot']['xlim'], [1., 2.])
             repaired = export_drr_png_and_dat(tmp, params=first_params, **kwargs)

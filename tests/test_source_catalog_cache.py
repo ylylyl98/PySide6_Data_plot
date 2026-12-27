@@ -56,7 +56,7 @@ class SourceCatalogCacheTests(unittest.TestCase):
         source = DrrSource('a', 'a.csv', 'g', '', 1., False, spectral_grid=grid)
         items = [replace(source, source=str(i)) for i in range(30)]
         self.cache().refresh(lambda: items)
-        record = json.loads(self.cache().path.read_text())
+        record = json.loads(self.cache().path.read_text(encoding="utf-8"))
         self.assertEqual(len(record['grids']), 1)
         self.assertLess(self.cache().path.stat().st_size, 40000)
         from core.source_catalog_cache import _DRR_SNAPSHOTS
@@ -74,7 +74,7 @@ class SourceCatalogCacheTests(unittest.TestCase):
         items = [replace(source, source=str(i), gate_grid=tuple(grid)) for i in range(30)]
         items.append(replace(source, source='zero', gate_grid=tuple((x, 0.) for x, _ in grid)))
         self.cache().refresh(lambda: items)
-        record = json.loads(self.cache().path.read_text())
+        record = json.loads(self.cache().path.read_text(encoding="utf-8"))
         self.assertEqual((record['schema'], len(record['shared'])), (3, 1))
         self.assertLess(self.cache().path.stat().st_size, 40000)
         _DRR_SNAPSHOTS.clear()
@@ -90,16 +90,16 @@ class SourceCatalogCacheTests(unittest.TestCase):
         cache = self.cache()
         cache.cache_root.mkdir()
         cache.path.write_text(json.dumps(dict(schema=2, folder=cache._identity, namespace=cache.namespace,
-                                              inventory=[], payload=_encode(items), grids=[])))
+                                              inventory=[], payload=_encode(items), grids=[])), encoding="utf-8")
         restored = cache.read()
         self.assertEqual(restored, items)
         self.assertIs(restored[0].gate_grid, restored[2].gate_grid)
-        self.assertEqual(json.loads(cache.path.read_text())['schema'], 3)
+        self.assertEqual(json.loads(cache.path.read_text(encoding="utf-8"))['schema'], 3)
         _DRR_SNAPSHOTS.clear()
         self.assertEqual(cache.read(), items)
 
     def test_deferred_write_certifies_the_snapshot_when_the_caller_runs_it(self):
-        (self.folder / 'a.csv').write_text('data')
+        (self.folder / 'a.csv').write_text('data', encoding="utf-8")
         jobs = []
         self.assertEqual(self.cache().refresh(lambda: ['new'], defer_write=jobs.append), ['new'])
         self.assertIsNone(self.cache().read())
@@ -117,7 +117,7 @@ class SourceCatalogCacheTests(unittest.TestCase):
         source = DrrSource('a', 'a.csv', 'g', '', 1., False)
         self.cache().refresh(lambda: [source])
         self.cache().read()
-        self.cache().path.write_text('{broken')
+        self.cache().path.write_text('{broken', encoding="utf-8")
         self.assertIsNone(self.cache().read())
 
     def test_legacy_snapshot_migrates_without_losing_grid_values(self):
@@ -126,19 +126,19 @@ class SourceCatalogCacheTests(unittest.TestCase):
         cache = self.cache()
         cache.cache_root.mkdir()
         cache.path.write_text(json.dumps(dict(schema=1, folder=cache._identity,
-                                              namespace=cache.namespace, inventory=[], payload=_encode([source]))))
+                                              namespace=cache.namespace, inventory=[], payload=_encode([source]))), encoding="utf-8")
         self.assertEqual(cache.read(), [source])
-        self.assertEqual(json.loads(cache.path.read_text())['schema'], 2)
+        self.assertEqual(json.loads(cache.path.read_text(encoding="utf-8"))['schema'], 2)
         self.assertEqual(cache.read(), [source])
 
     def test_custom_inventory_ignores_unrelated_outputs(self):
         cache = SourceCatalogCache(str(self.folder), 'custom', self.cache_root, inventory_provider=lambda: [['raw.csv', 1, 2]])
         cache.refresh(lambda: ['raw'])
-        (self.folder / 'output.dat').write_text('new')
+        (self.folder / 'output.dat').write_text('new', encoding="utf-8")
         self.assertEqual(cache.refresh(lambda: self.fail('unchanged raw files')), ['raw'])
 
     def test_restart_reuses_payload_without_builder(self):
-        (self.folder / 'a.csv').write_text('data')
+        (self.folder / 'a.csv').write_text('data', encoding="utf-8")
         self.assertEqual(self.cache().refresh(lambda: {'files': ['a.csv']}), {'files': ['a.csv']})
         restarted = self.cache()
         self.assertEqual(restarted.read(), {'files': ['a.csv']})
@@ -146,20 +146,20 @@ class SourceCatalogCacheTests(unittest.TestCase):
 
     def test_changed_added_deleted_file_invalidates(self):
         path = self.folder / 'a.csv'
-        path.write_text('a')
+        path.write_text('a', encoding="utf-8")
         self.cache().refresh(lambda: 1)
-        path.write_text('longer')
+        path.write_text('longer', encoding="utf-8")
         self.assertEqual(self.cache().refresh(lambda: 2), 2)
         extra = self.folder / 'nested'
         extra.mkdir()
-        (extra / 'metadata.json').write_text('{}')
+        (extra / 'metadata.json').write_text('{}', encoding="utf-8")
         self.assertEqual(self.cache().refresh(lambda: 3), 3)
         path.unlink()
         self.assertEqual(self.cache().refresh(lambda: 4), 4)
 
     def test_malformed_cache_recovers(self):
         self.cache().refresh(lambda: 'old')
-        next(self.cache_root.glob('*.json')).write_text('{broken')
+        next(self.cache_root.glob('*.json')).write_text('{broken', encoding="utf-8")
         self.assertIsNone(self.cache().read())
         self.assertEqual(self.cache().refresh(lambda: 'new'), 'new')
 
@@ -193,9 +193,9 @@ class SourceCatalogCacheTests(unittest.TestCase):
     def test_unknown_cached_type_is_rejected(self):
         self.cache().refresh(lambda: 'old')
         path = self.cache().path
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text(encoding="utf-8"))
         record['payload'] = {'type': 'os.system', 'value': 'anything'}
-        path.write_text(json.dumps(record))
+        path.write_text(json.dumps(record), encoding="utf-8")
         self.assertIsNone(self.cache().read())
         self.assertEqual(self.cache().refresh(lambda: 'safe'), 'safe')
 
@@ -271,9 +271,9 @@ class SourceCatalogCacheTests(unittest.TestCase):
 
     def test_file_changing_during_builder_is_not_certified(self):
         path = self.folder / 'a.csv'
-        path.write_text('a')
+        path.write_text('a', encoding="utf-8")
         def build():
-            path.write_text('new content')
+            path.write_text('new content', encoding="utf-8")
             return 'possibly stale'
         self.assertEqual(self.cache().refresh(build), 'possibly stale')
         self.assertIsNone(self.cache().read())
@@ -288,7 +288,7 @@ class SourceCatalogCacheTests(unittest.TestCase):
                 self.assertEqual(cache.refresh(lambda: 'unnecessary'), 'catalog')
                 metadata = self.folder / 'Processed Data' / mode / 'result.metadata.json'
                 metadata.parent.mkdir(parents=True, exist_ok=True)
-                metadata.write_text('{"saved": true}')
+                metadata.write_text('{"saved": true}', encoding="utf-8")
                 self.assertEqual(cache.refresh(lambda: 'updated'), 'updated')
                 image.unlink()
 

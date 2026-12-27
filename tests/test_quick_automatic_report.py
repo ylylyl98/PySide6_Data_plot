@@ -48,7 +48,7 @@ def exercise(temp):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         cfg = dict(library.config(), port=sock.getsockname()[1])
-    config.write_text(json.dumps(cfg))
+    config.write_text(json.dumps(cfg), encoding="utf-8")
 
     def sample(name, days=0):
         ref = data / name / "Initial Data" / "REF"
@@ -59,7 +59,7 @@ def exercise(temp):
             signal = 130 + 15*gates[:, None] + 4*np.linspace(-1., 1., 41)[None, :]**2
             path = ref / f"{name}_p1_1.67KREF_{detector}.csv"
             np.savetxt(path, np.column_stack((np.zeros(9), gates, np.zeros(9), signal)), delimiter=",",
-                       header="Vbg,Vtg,Vbias," + ",".join(map(str, waves)), comments="")
+                       header="Vbg,Vtg,Vbias," + ",".join(map(str, waves)), comments="", encoding="utf-8")
             os.utime(path, (time.time() - days*86400,)*2)
         AutomaticReportTests.acquired(data / name, days)
         return data / name
@@ -101,7 +101,7 @@ def exercise(temp):
     def publish():
         """The background publisher, without its waiting times."""
         marker = config.with_name(watcher.MARKER_NAME)
-        marker.write_text("a"*32)
+        marker.write_text("a"*32, encoding="utf-8")
         with patch.object(watcher, "_POLL_SECONDS", 0), patch.object(automatic, "_RETRY_SECONDS", 0):
             thread = Thread(target=watcher.watch, args=(config, "a"*32))
             thread.start()

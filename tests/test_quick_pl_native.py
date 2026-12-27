@@ -76,13 +76,13 @@ def isolated():
                 rows.append(1+3*.004**2/((x-center)**2+.004**2)+2*.006**2/((x-(1.84+offset))**2+.006**2))
             z=np.asarray(rows);path=self.root/name
             path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_text("X\t"+"\t".join(map(str,y))+"\n"+"\n".join("\t".join(map(str,[energy,*z[:,index]])) for index,energy in enumerate(x))+"\n")
+            path.write_text("X\t"+"\t".join(map(str,y))+"\n"+"\n".join("\t".join(map(str,[energy,*z[:,index]])) for index,energy in enumerate(x))+"\n", encoding="utf-8")
             return path,DataCube(x,y,z,"Y",name,"PL")
         def csv(self,name="sample_PL_TG.csv",gain=1.,tg_offset=0.):
             wave=np.linspace(700,750,101);bg=np.arange(5.);tg=bg*2+tg_offset
             spectra=1+gain*(1+bg[:,None]*.1)*np.exp(-((wave[None,:]-725)/3)**2)
             path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True)
-            np.savetxt(path,np.column_stack((bg,tg,spectra)),delimiter=",",header="Vbg,Vtg,"+",".join(map(str,wave)),comments="")
+            np.savetxt(path,np.column_stack((bg,tg,spectra)),delimiter=",",header="Vbg,Vtg,"+",".join(map(str,wave)),comments="", encoding="utf-8")
             return path
         def load(self,path=None):
             path=path or self.write_dat()[0]
@@ -103,7 +103,7 @@ def isolated():
             np.testing.assert_allclose(self.bridge._cube.gate,np.arange(5.)*7+.5)
             self.assertTrue(self.bridge._pl_source_hashes())
             before=self.bridge._cube.Z.copy()
-            path.write_text(path.read_text().replace("Vbg","Vbg ",1))
+            path.write_text(path.read_text(encoding="utf-8").replace("Vbg","Vbg ",1), encoding="utf-8")
             operation=self.bridge._pl_export_request()
             with self.assertRaisesRegex(ValueError,"changed"):operation()
             np.testing.assert_array_equal(self.bridge._cube.Z,before)
@@ -332,7 +332,7 @@ def isolated():
             one=self.csv("first_PL_TG.csv");two=self.csv("second_PL_TG.csv");ref=self.csv("reference_REF_TG.csv")
             self.write_dat("Processed Data/PL/saved.dat")
             folder=self.root/"Processed Data/PL"
-            (folder/"status.metadata.json").write_text(json.dumps(dict(operation="PL",created_utc="2026-10-24T12:00:00Z",sources=[dict(role="measurement",source_relative_path=one.name)])))
+            (folder/"status.metadata.json").write_text(json.dumps(dict(operation="PL",created_utc="2026-10-24T12:00:00Z",sources=[dict(role="measurement",source_relative_path=one.name)])), encoding="utf-8")
             catalog=self.bridge._source_catalog
             catalog.open("pl",str(self.root),[],False);wait(lambda:not catalog.snapshot["busy"])
             self.assertEqual(catalog.filesModel.rowCount(),2)

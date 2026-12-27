@@ -58,7 +58,7 @@ class SliceBatchReportTests(unittest.TestCase):
                                                       "slice_color_scale", "slice_movie", "slice_batch_latest", "title", "product")},
                          dict(slice_varying_axis="TG", slice_fixed_unit="V", slice_quantity="DRR", map_background="N", slice_count=4,
                               slice_color_scale="shared", slice_movie="fixed_BG_DRR.mp4", slice_batch_latest=True, title="fixed_BG_DRR_N", product="Slices"))
-        view = json.loads((folder / "settings.json").read_text())["view"]
+        view = json.loads((folder / "settings.json").read_text(encoding="utf-8"))["view"]
         self.assertEqual([figure["vmin"], figure["vmax"]], view["clim"])
         self.assertNotIn("lever_arm_ratio", figure)
         bound = figure["versions"][-1]["data_file"]

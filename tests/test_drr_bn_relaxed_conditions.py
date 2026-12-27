@@ -18,7 +18,7 @@ class BnRelaxedConditionsTests(unittest.TestCase):
     def write(self, name, stamp, *, varying=False, grid='740,760,780'):
         path = self.root / (name + '.csv')
         path.write_text(f'Vbg,Vtg,{grid}\n0,0,10,11,12\n' +
-                        ('1,1,11,12,13\n' if varying else '0,0,11,12,13\n'))
+                        ('1,1,11,12,13\n' if varying else '0,0,11,12,13\n'), encoding="utf-8")
         os.utime(path, (stamp, stamp))
         return path.name
 
@@ -79,7 +79,7 @@ class BnRelaxedConditionsTests(unittest.TestCase):
             override_bn_match(self.plan(), (self.measurement,), second)
         with self.assertRaises(ValueError):
             override_bn_match(plan, (self.measurement,), 'unselected.csv')
-        self.root.joinpath(first).write_text('changed')
+        self.root.joinpath(first).write_text('changed', encoding="utf-8")
         with self.assertRaises(ValueError):
             override_bn_match(plan, (self.measurement,), second)
 

@@ -83,19 +83,19 @@ class SurveyTests(Case):
         auto._ledger(self.root).unlink()
         payload = dict(operation="PL", created_utc="2000-01-01T00:00:00+00:00", sources=[dict(name=item.name)])
         saved = self.out / "old_linear.metadata.json"
-        saved.write_text(json.dumps(payload))
+        saved.write_text(json.dumps(payload), encoding="utf-8")
         self.assertEqual(self.survey()[0], path.name)   # That result belongs to an earlier measurement of this name.
-        saved.write_text(json.dumps({**payload, "created_utc": "2100-01-01T00:00:00+00:00"}))
+        saved.write_text(json.dumps({**payload, "created_utc": "2100-01-01T00:00:00+00:00"}), encoding="utf-8")
         self.assertEqual(self.survey(), (None, {}))
 
     def test_a_damaged_record_stops_and_stays(self):
         gate_run(self.root, [NAME], laser=660.)
         path = auto._ledger(self.root)
         path.parent.mkdir()
-        path.write_text("{")
+        path.write_text("{", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Cannot read"):
             self.survey()
-        self.assertEqual(path.read_text(), "{")
+        self.assertEqual(path.read_text(encoding="utf-8"), "{")
 
     def test_nothing_is_opened_without_a_new_file(self):
         gate_run(self.root, [NAME], laser=660.)
@@ -148,7 +148,7 @@ class SavingTests(Case):
         return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
 
     def metadata(self):
-        return [json.loads(p.read_text()) for p in sorted(self.out.glob("*.metadata.json"))]
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(self.out.glob("*.metadata.json"))]
 
     def test_every_csv_gets_its_maps_once_without_touching_a_page(self):
         first, = gate_run(self.root, [NAME], laser=660.)
@@ -324,7 +324,7 @@ class SavingTests(Case):
         manual, = set(self.packages()) - {automatic}
         for name in ("shg_angular.png", "shg_polar.png"):
             self.assertEqual((automatic / name).read_bytes(), (manual / name).read_bytes(), name)
-        a, b = (json.loads((x / "analysis_settings.json").read_text()) for x in (automatic, manual))
+        a, b = (json.loads((x / "analysis_settings.json").read_text(encoding="utf-8")) for x in (automatic, manual))
         self.assertEqual(a.pop("saved_by"), "Auto Save")
         for payload in (a, b):
             payload.pop("created_utc"), payload.pop("package")
@@ -375,7 +375,7 @@ class SavingTests(Case):
         bridge = self.shg()
         package, = self.packages()
         self.assertTrue((package / "shg_angular.png").is_file() and (package / "shg_polar.png").is_file())
-        self.assertIsNone(json.loads((package / "analysis_settings.json").read_text())["angular_fit"])
+        self.assertIsNone(json.loads((package / "analysis_settings.json").read_text(encoding="utf-8"))["angular_fit"])
         self.assertEqual(bridge.shgAutoSave["text"], f"Saved SHG images without an angle: {path.name}")
 
     def test_sweeps_are_never_paired_and_a_comparison_replaces_none(self):
@@ -385,7 +385,7 @@ class SavingTests(Case):
         settings = ShgSettings(automatic_window=True, automatic_multiplier=True, protect_peak=True)
         export_shg(load_shg(ShgRequest(str(self.root), "compare", tuple(zip(("reference", "sample"), map(str, pair))), settings, ShgFitSettings())))
         self.shg()
-        modes = sorted(json.loads((p / "analysis_settings.json").read_text())["mode"] for p in self.packages())
+        modes = sorted(json.loads((p / "analysis_settings.json").read_text(encoding="utf-8"))["mode"] for p in self.packages())
         self.assertEqual(modes, ["SHG Compare / Twist Angle", "SHG Processing", "SHG Processing"])
 
     def test_shg_and_pl_have_their_own_switches_and_reasons(self):

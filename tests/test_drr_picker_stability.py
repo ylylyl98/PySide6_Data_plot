@@ -533,7 +533,7 @@ class DrrPickerStabilityTests(unittest.TestCase):
             from pathlib import Path
             self.window.current_folder = folder
             name = "sample_REF.csv"
-            Path(folder, name).write_text("Vbg,740,760\n0,1,2\n")
+            Path(folder, name).write_text("Vbg,740,760\n0,1,2\n", encoding="utf-8")
             self.window.drr_available_sources = [replace(
                 self.window.drr_available_sources[0], source=name, filename=name,
                 processed=True,

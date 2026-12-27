@@ -174,14 +174,14 @@ class CanonicalParseTests(unittest.TestCase):
     def test_same_size_timestamp_change_invalidates(self):
         self.load()
         stat = self.path.stat()
-        self.path.write_text(self.path.read_text().replace('10,20', '11,21'), encoding='utf-8')
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace('10,20', '11,21'), encoding='utf-8')
         os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1000000000))
         np.testing.assert_array_equal(self.load(y_axis='BG')['Z'], [[21, 11], [40, 30]])
 
     def test_same_size_rewrite_with_restored_mtime_invalidates(self):
         self.load()
         stat = self.path.stat()
-        self.path.write_text(self.path.read_text().replace('10,20', '11,21'), encoding='utf-8')
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace('10,20', '11,21'), encoding='utf-8')
         os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         np.testing.assert_array_equal(self.load(y_axis='BG')['Z'], [[21, 11], [40, 30]])
 

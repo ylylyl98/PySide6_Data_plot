@@ -39,12 +39,12 @@ def write_scan(root, *, ratio=RATIO):
                 begun = start + i * timedelta(seconds=4)
                 rows.writerow(["run", i + 1, backend, begun.isoformat(), begun.isoformat(), 0, 0, 0, tg, bg, tg, bg, 0.0,
                                "nan", "nan", bg, tg, "nan", 0, 0, "nan", *(100 + 5 * tg + bg + .5 * np.arange(len(waves)))])
-        with (references / f"{root.name}_pa_{condition}_Nback_{suffix}.csv").open("w", newline="") as stream:
+        with (references / f"{root.name}_pa_{condition}_Nback_{suffix}.csv").open("w", newline="", encoding="utf-8") as stream:
             csv.writer(stream).writerows([header[21:], [100.] * len(waves)])
         tables[suffix] = path
     record = folder / "made-up.experiment.metadata.json"
     record.write_text(json.dumps(dict(experiment_type="gate_map_2d", status="completed",
-        settings=dict(requested=dict(ratio=ratio)), files=[dict(path=p.name) for p in tables.values()])))
+        settings=dict(requested=dict(ratio=ratio)), files=[dict(path=p.name) for p in tables.values()])), encoding="utf-8")
     return tables
 
 
@@ -70,20 +70,20 @@ class GateMapPageTests(unittest.TestCase):
             table = write_scan(Path(folder) / "YZ900")["PIXIS"]
             self.assertEqual(recorded_ratio(table), RATIO)
             record, = table.parent.glob("*.experiment.metadata.json")
-            good = json.loads(record.read_text())
+            good = json.loads(record.read_text(encoding="utf-8"))
             for change in (dict(files=[dict(path="another.csv")]), dict(settings={}), dict(files=None),
                            dict(settings=dict(requested=dict(ratio=-1))), dict(settings=dict(requested=dict(ratio="x")))):
                 with self.subTest(change=change):
-                    record.write_text(json.dumps({**good, **change}))
+                    record.write_text(json.dumps({**good, **change}), encoding="utf-8")
                     self.assertIsNone(recorded_ratio(table))
             # Copied files share one time, and the record can be the last of many.
-            record.write_text(json.dumps(good))
+            record.write_text(json.dumps(good), encoding="utf-8")
             for i in range(12):
-                (table.parent / f"a{i:02d}.experiment.metadata.json").write_text(json.dumps(dict(good, files=[])))
+                (table.parent / f"a{i:02d}.experiment.metadata.json").write_text(json.dumps(dict(good, files=[])), encoding="utf-8")
             for path in table.parent.iterdir():
                 os.utime(path, (1_700_000_000,) * 2)
             self.assertEqual(recorded_ratio(table), RATIO)
-            record.write_text("{")
+            record.write_text("{", encoding="utf-8")
             self.assertIsNone(recorded_ratio(table))
 
     def test_saved_settings_name_only_what_they_state(self):
@@ -93,9 +93,9 @@ class GateMapPageTests(unittest.TestCase):
             payload = dict(kind="map", mode="PL", parameters=dict(view="intensity", energy_min=1.5, energy_max=1.4))
             self.assertEqual(fields(png, payload), dict(map_quantity="intensity", energy_range_ev=[1.4, 1.5]))
             for header, coordinates in (("BackGate,TopGate", "BG-TG"), ("Vtg,Vbg", "BG-TG"), ("Doping,Electric field", "D-E")):
-                png.with_suffix(".csv").write_text(header + ",RC\n")
+                png.with_suffix(".csv").write_text(header + ",RC\n", encoding="utf-8")
                 self.assertEqual(fields(png, payload)["map_coordinates"], coordinates)
-            png.with_suffix(".csv").write_text("x_set,y_set,RC\n")
+            png.with_suffix(".csv").write_text("x_set,y_set,RC\n", encoding="utf-8")
             self.assertEqual(fields(png, dict(payload, parameters=dict(view="ibias"))), dict(map_quantity="ibias"))
             self.assertEqual(fields(png, dict(payload, kind="slice")), dict(slice_quantity="PL"))
             for other in ({}, dict(payload, parameters=None), dict(payload, parameters=dict(view=[]))):

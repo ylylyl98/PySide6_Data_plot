@@ -69,7 +69,7 @@ class CompositeBackgroundDialogTests(unittest.TestCase):
         energy = self.energy if energy is None else energy
         header = "Vbg,Vtg," + ",".join(f"{value:.17g}" for value in 1240. / energy[::-1])
         rows = [f"{i},0," + ",".join([str(value)] * len(energy)) for i, value in enumerate(values)]
-        (self.root / name).write_text("\n".join([header, *rows]) + "\n")
+        (self.root / name).write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
 
     def source(self, key, intensity, *, files=None):
         return CompositeSource(key, key + ".csv", files or (str(self.root / (key + ".csv")),), "last",
@@ -277,7 +277,7 @@ class CompositeBackgroundDialogTests(unittest.TestCase):
 
     def test_appended_csv_destination_requires_its_own_overwrite_confirmation(self):
         path = self.root / "existing.csv"
-        path.write_text("preserve existing file")
+        path.write_text("preserve existing file", encoding="utf-8")
         dialog = self.dialog(initial_document=self.document())
         with patch("ui_qt.drr_composite_background_dialog.QFileDialog.getSaveFileName",
                    return_value=(str(path.with_suffix("")), "CSV")), \
@@ -286,7 +286,7 @@ class CompositeBackgroundDialogTests(unittest.TestCase):
         confirm.assert_called_once()
         self.assertIsNone(dialog._worker)
         self.assertIsNone(dialog.saved_path)
-        self.assertEqual(path.read_text(), "preserve existing file")
+        self.assertEqual(path.read_text(encoding="utf-8"), "preserve existing file")
 
     def test_cancel_pending_source_read_ignores_late_result(self):
         release, started = threading.Event(), threading.Event()

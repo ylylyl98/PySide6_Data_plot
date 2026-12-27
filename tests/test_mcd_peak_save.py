@@ -57,7 +57,7 @@ class McdPeakSaveTests(unittest.TestCase):
         with Image.open(png) as image:
             self.assertGreater(image.width, 1000)
             image.verify()
-        self.assertEqual(json.loads(Path(first["sidecar_path"]).read_text())["png"], png.name)
+        self.assertEqual(json.loads(Path(first["sidecar_path"]).read_text(encoding="utf-8"))["png"], png.name)
         png.write_bytes(b"user file")
         before = self.preserved_bytes(first)
         with self.assertRaisesRegex(ValueError, "unverified"):
@@ -74,8 +74,8 @@ class McdPeakSaveTests(unittest.TestCase):
         self.assertIn("pos_P_E1.700000eV_inc_Raw_RawR_ValleySplitting", Path(first["csv_path"]).stem)
         self.assertNotIn("peak_shift_20", Path(first["csv_path"]).name)
         self.assertEqual(len(list(Path(first["package_dir"]).glob("*.csv"))), 1)
-        self.assertEqual(len(json.loads(self.index.read_text())["exports"]), 1)
-        metadata = json.loads(Path(first["sidecar_path"]).read_text())
+        self.assertEqual(len(json.loads(self.index.read_text(encoding="utf-8"))["exports"]), 1)
+        metadata = json.loads(Path(first["sidecar_path"]).read_text(encoding="utf-8"))
         self.assertIn("created_utc", metadata)
         self.assertEqual(metadata["analysis_id"], first["analysis_id"])
 
@@ -90,7 +90,7 @@ class McdPeakSaveTests(unittest.TestCase):
         second = self.save(changed)
         self.assertEqual(first["csv_path"], second["csv_path"])
         self.assertNotEqual(before, Path(second["csv_path"]).read_bytes())
-        self.assertEqual(json.loads(Path(second["sidecar_path"]).read_text())["processing"]["peakProminence"], .05)
+        self.assertEqual(json.loads(Path(second["sidecar_path"]).read_text(encoding="utf-8"))["processing"]["peakProminence"], .05)
 
     def test_peaks_methods_result_types_sources_and_pairs_remain_separate(self):
         variants = [deepcopy(self.snapshot) for _ in range(7)]
@@ -161,7 +161,7 @@ class McdPeakSaveTests(unittest.TestCase):
         values[1]["selected"] = ("pos", 2, "B increasing", "peak")
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(self.save, values))
-        self.assertEqual(len(json.loads(self.index.read_text())["exports"]), 2)
+        self.assertEqual(len(json.loads(self.index.read_text(encoding="utf-8"))["exports"]), 2)
         self.assertTrue(all(Path(row["csv_path"]).is_file() for row in results))
 
     def test_custom_output_roots_match_mcd_structure(self):
@@ -182,7 +182,7 @@ class McdPeakSaveTests(unittest.TestCase):
         before = old.read_bytes()
         self.save()
         self.assertEqual(old.read_bytes(), before)
-        self.assertEqual(len(json.loads(self.index.read_text())["exports"]), 2)
+        self.assertEqual(len(json.loads(self.index.read_text(encoding="utf-8"))["exports"]), 2)
         self.assertEqual(peak_shift_history_status(self.folder, self.snapshot["source_descriptor"])[0], "processed")
 
     def test_csv_failure_leaves_previous_pair_and_history_untouched(self):

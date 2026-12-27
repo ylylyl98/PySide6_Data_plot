@@ -13,7 +13,7 @@ class MegasweepCoreTests(unittest.TestCase):
             path = Path(directory) / 'pl.csv'
             path.write_text('Vbg,Vtg,700,710,720,730,740,750,760,Note\n'
                             '0,0,1,2,3,4,5,6,7,a\n0,1,8,,10,11,12,13,14,b\n'
-                            '1,0,,inf,-inf,,,,,c\n1,1,9,1,3,4,8,6,7,d\n')
+                            '1,0,,inf,-inf,,,,,c\n1,1,9,1,3,4,8,6,7,d\n', encoding="utf-8")
             full = load_dataset(path)
             compact = load_dataset(path, retain_tables=False)
             self.assertNotIn('df', compact)

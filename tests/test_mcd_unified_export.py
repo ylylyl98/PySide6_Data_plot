@@ -157,7 +157,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
         snapshot["provenance"]["save_scope"] = "retained"
         with tempfile.TemporaryDirectory() as raw:
             result = export_mcd_analysis(snapshot, raw)
-            metadata = json.loads(Path(result["metadata_json"]).read_text())
+            metadata = json.loads(Path(result["metadata_json"]).read_text(encoding="utf-8"))
             self.assertEqual(metadata["windows"], [])
             self.assertNotIn("trace_csv", result)
             self.assertFalse(list(Path(result["revision_dir"]).glob("*MCD_vs_B*")))
@@ -173,7 +173,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
         snapshot["windows"] = []
         with tempfile.TemporaryDirectory() as raw:
             result = export_mcd_analysis(snapshot, raw)
-            metadata = json.loads(Path(result["metadata_json"]).read_text())
+            metadata = json.loads(Path(result["metadata_json"]).read_text(encoding="utf-8"))
             self.assertEqual(metadata["windows"][0]["window_id"], "current")
             self.assertTrue(Path(result["xlsx"]).is_file())
             self.assertNotIn("trace_csv", result)
@@ -185,7 +185,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             result = export_mcd_analysis(snapshot, raw)
             self.assertTrue(result["export_id"])
-            self.assertEqual(result["export_id"], json.loads(Path(result["metadata_json"]).read_text())["export_id"])
+            self.assertEqual(result["export_id"], json.loads(Path(result["metadata_json"]).read_text(encoding="utf-8"))["export_id"])
             self.assertTrue(Path(result["xlsx"]).is_file())
             self.assertTrue(Path(result["mcd_map_dat"]).is_file())
             self.assertEqual({Path(path).stem.removesuffix('_' + result['export_id']) for path in result["plot_pngs"]}, {"MCD_map", "MCD_vs_B_w1", "MCD_vs_B_w2", "feature_energy", "feature_shift"})
@@ -205,7 +205,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
             inc_value_column = mcd_headers.index(next(value for value in mcd_headers if str(value).startswith("MCD_corrected_signed_mean_increasing"))) + 1
             self.assertAlmostEqual(float(workbook["MCD"].cell(3, inc_value_column).value), 0.5)
             self.assertTrue(any(str(value).startswith("Energy_eV_peak") for value in [cell.value for cell in workbook["Energy"][1]]))
-            metadata = json.loads(Path(result["metadata_json"]).read_text())
+            metadata = json.loads(Path(result["metadata_json"]).read_text(encoding="utf-8"))
             self.assertEqual(metadata["links"][0]["state"], "ambiguous")
             self.assertEqual(metadata["settings"]["feature_method"], "Raw spectrum")
             self.assertEqual(metadata["source"]["repeat"], "repeat02")
@@ -286,14 +286,14 @@ class UnifiedMcdExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             first = export_mcd_analysis(snapshot, raw)
             package = Path(first['package_dir'])
-            metadata = json.loads(Path(first['metadata_json']).read_text())
+            metadata = json.loads(Path(first['metadata_json']).read_text(encoding="utf-8"))
             old_id = first['export_id']
             revision_id = old_id + '_r02'
             for name in metadata['outputs']:
                 (package / name.replace(old_id, revision_id)).write_bytes((package / name).read_bytes())
             metadata.update(export_id=revision_id, revision=2,
                             outputs=[name.replace(old_id, revision_id) for name in metadata['outputs']])
-            (package / Path(first['metadata_json']).name.replace(old_id, revision_id)).write_text(json.dumps(metadata))
+            (package / Path(first['metadata_json']).name.replace(old_id, revision_id)).write_text(json.dumps(metadata), encoding="utf-8")
             saved = export_mcd_analysis(snapshot, raw)
             self.assertEqual(saved['export_id'], old_id)
             self.assertEqual(len(list(package.glob('result_MCD_settings_*.json'))), 1)
@@ -378,7 +378,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
         snapshot["mcd"] = dict(snapshot["mcd"], fields_t=np.asarray([-1.0, 1.0, 1.0, -1.0]), branches=np.asarray(["B increasing", "B increasing", "B decreasing", "B decreasing"]), values=np.arange(12.0).reshape(4, 3))
         with tempfile.TemporaryDirectory() as raw:
             output = export_mcd_analysis(snapshot, raw)
-            lines = Path(output["mcd_map_dat"]).read_text().splitlines()
+            lines = Path(output["mcd_map_dat"]).read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines[2].split("\t")[1:], ["-1", "1", "1", "-1"])
             columns = json.loads(lines[1].split("=", 1)[1])
             self.assertEqual([item["branch"] for item in columns], ["B increasing", "B increasing", "B decreasing", "B decreasing"])
@@ -405,7 +405,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
             splitting_headers = [cell.value for cell in workbook["Splitting"][1]]
             self.assertEqual(len([header for header in energy_headers if str(header).startswith("Energy_eV")]), 2)
             self.assertEqual(len([header for header in splitting_headers if str(header).startswith("Splitting_meV")]), 2)
-            metadata = json.loads(Path(output["metadata_json"]).read_text())
+            metadata = json.loads(Path(output["metadata_json"]).read_text(encoding="utf-8"))
             self.assertIn("slopes", metadata)
             self.assertEqual(len(metadata["windows"]), 2)
 
@@ -438,7 +438,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
             self.assertEqual(slope_headers, ["Region", "B range (T)", "Inc slope", "Inc SE", "Dec slope", "Dec SE"])
             energy_headers = [cell.value for cell in workbook["Energy"][1]]
             self.assertEqual(len([header for header in energy_headers if str(header).startswith("Energy_eV")]), 2)
-            metadata = json.loads(Path(output["metadata_json"]).read_text())
+            metadata = json.loads(Path(output["metadata_json"]).read_text(encoding="utf-8"))
             self.assertEqual(len(metadata["slopes"]["fits"]), len(slopes["fits"]))
             self.assertIn("field_min_t", metadata["slopes"]["fits"][0])
             self.assertIn("field_max_t", metadata["slopes"]["fits"][0])
@@ -500,7 +500,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
             self.assertTrue(np.allclose(loaded.energy, [1.1, 1.9]))
             self.assertTrue(np.allclose(loaded.gate, [0.25, 0.75]))
             self.assertTrue(np.allclose(loaded.Z, [[4.0, 5.0], [6.0, 7.0]]))
-            metadata = json.loads(Path(output["metadata_json"]).read_text())
+            metadata = json.loads(Path(output["metadata_json"]).read_text(encoding="utf-8"))
             self.assertEqual(metadata["map"]["name"], "B increasing")
 
     def test_visible_branch_keeps_direct_retained_trace_values_aligned(self):
@@ -574,7 +574,7 @@ class UnifiedMcdExportTests(unittest.TestCase):
             workbook = load_workbook(output["xlsx"], data_only=True)
             self.assertFalse(any("decreasing" in str(cell.value).casefold() for cell in workbook["MCD"][1]))
             self.assertFalse(any("decreasing" in str(cell.value).casefold() for cell in workbook["Slopes"][1]))
-            dat_header = Path(output["mcd_map_dat"]).read_text().splitlines()[2]
+            dat_header = Path(output["mcd_map_dat"]).read_text(encoding="utf-8").splitlines()[2]
             self.assertEqual(dat_header.split("\t")[1:], ["0", "1", "2"])
 
 

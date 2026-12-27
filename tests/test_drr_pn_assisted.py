@@ -96,7 +96,7 @@ class AssistedFileTests(unittest.TestCase):
         wrong = {**assessment, "assessed_background_sha256": "0"*64}
         with self.assertRaisesRegex(ValueError, "background values differ"):
             A.save_assessment(self.folder, version, wrong)
-        self.assertEqual(json.loads(path.read_text())["background_version_id"], version.version_id)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["background_version_id"], version.version_id)
         other = A.assess_assisted_result(self.folder, result, request, windows=(13,))
         self.assertNotEqual(path, A.save_assessment(self.folder, version, other))
         self.assertEqual(request.key.fingerprint, self.prepare().key.fingerprint)

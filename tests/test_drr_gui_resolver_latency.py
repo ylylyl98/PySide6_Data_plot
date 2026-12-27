@@ -126,7 +126,7 @@ class DrrGuiResolverLatencyTests(unittest.TestCase):
         window.drr_memory_centers_chk.setChecked(False)
         for name in ('first.csv', 'latest.csv'):
             (self.root / name).write_text('Vbg,Vtg,600,620,640,660,680,700,720,740\n'
-                '0,0,10,12,14,16,18,20,22,24\n1,0,20,24,28,32,36,40,44,48\n')
+                '0,0,10,12,14,16,18,20,22,24\n1,0,20,24,28,32,36,40,44,48\n', encoding="utf-8")
         entered, release = threading.Event(), threading.Event()
         gui_thread = threading.get_ident()
         resolving, errors = [], []

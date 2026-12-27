@@ -26,7 +26,7 @@ class ComparisonTests(unittest.TestCase):
             paths=[]
             for i,b in enumerate((0,1,1)):
                 p=Path(folder)/f'{i}.metadata.json'
-                p.write_text(json.dumps({'sources':[{'role':'measurement','filename':f'YZ365_p5n2_{b}T_1.67KREF_720nmc_Rot49deg_TG-1.087BG=18.csv'}],'processing':{}}))
+                p.write_text(json.dumps({'sources':[{'role':'measurement','filename':f'YZ365_p5n2_{b}T_1.67KREF_720nmc_Rot49deg_TG-1.087BG=18.csv'}],'processing':{}}), encoding="utf-8")
                 paths.append(p)
             groups,entries=build_catalog(paths)
             self.assertEqual(len(groups),1)

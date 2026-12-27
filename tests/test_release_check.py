@@ -66,14 +66,14 @@ class ReleaseCheckTests(unittest.TestCase):
         linked = self.root / "linked"
         self.git("worktree", "add", "-q", "--detach", str(linked), self.base)
         self.check()
-        (linked / "not-pushed").write_text("pending")
+        (linked / "not-pushed").write_text("pending", encoding="utf-8")
         self.assertIn("not-pushed", self.check(status=1))
         self.assertNotIn("not-pushed", self.check("--ci"))
         (linked / "not-pushed").unlink()
         other = self.root / "other clone"
         self.git("clone", "-q", str(self.repo), str(other))
         self.check("--checkout", str(other))
-        (other / "pending").write_text("pending")
+        (other / "pending").write_text("pending", encoding="utf-8")
         self.check("--checkout", str(other), status=1)
         self.git("config", "--local", "--add", "dptk.releaseCheckout", str(other))
         line = f"HEAD {self.base} refs/heads/main {self.base}\n"
@@ -106,14 +106,14 @@ class ReleaseCheckTests(unittest.TestCase):
 
         push("main", 0)
         path = self.repo / "pending"
-        path.write_text("new")
+        path.write_text("new", encoding="utf-8")
         push("feature", 0)
         self.assertIn("?? pending", push("codex/main-check/test", 1))
         self.git("add", "pending")
         self.assertIn("A  pending", push("main", 1))
-        path.write_text("edited")
+        path.write_text("edited", encoding="utf-8")
         self.assertIn("AM pending", push("main", 1))
-        self.assertEqual(path.read_text(), "edited")
+        self.assertEqual(path.read_text(encoding="utf-8"), "edited")
 
 
 if __name__ == "__main__":

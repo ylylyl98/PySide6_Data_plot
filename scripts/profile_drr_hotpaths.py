@@ -147,12 +147,12 @@ def main():
         values = np.random.default_rng(19).normal(size=(301, energy.size))
         csv_path = root / 'synthetic.csv'
         np.savetxt(csv_path, np.column_stack((np.arange(len(values)), values)), delimiter=',',
-                   header='Vbg,' + ','.join(map(str, 1240 / energy)), comments='')
+                   header='Vbg,' + ','.join(map(str, 1240 / energy)), comments='', encoding="utf-8")
         history = root / 'history'
         history.mkdir()
         for index in range(766):
             (history / f'{index:04}.metadata.json').write_text(json.dumps(
-                dict(operation='DR/R', analysis_fingerprint=str(index))))
+                dict(operation='DR/R', analysis_fingerprint=str(index))), encoding="utf-8")
         expected = {}
         for name, (sources, processing, exporting) in versions.items():
             profile, scan = measure(lambda: sources.inspect_csv_gate_profile(csv_path, max_rows=None), args.trials)

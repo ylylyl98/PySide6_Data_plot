@@ -87,9 +87,9 @@ class ReportWatchTests(unittest.TestCase):
         self.configure(one=True)
         self.export()
         with patch.object(ReportLibrary, "run") as run:
-            self.simulate({2: lambda: self.marker.write_text("b" * 32)}, 30)
+            self.simulate({2: lambda: self.marker.write_text("b" * 32, encoding="utf-8")}, 30)
             self.assertEqual(self.now, 2)
-            self.marker.write_text(self.session)
+            self.marker.write_text(self.session, encoding="utf-8")
             self.simulate({4: self.disabled.touch}, 30)
             self.assertEqual(self.now, 4)
             self.disabled.unlink()
@@ -116,9 +116,9 @@ class ReportWatchTests(unittest.TestCase):
             worker.close.assert_called_once()
 
     def test_detached_supervisor_does_not_restart_a_revoked_session(self):
-        for revoke in (self.disabled.touch, lambda: self.marker.write_text("b" * 32)):
+        for revoke in (self.disabled.touch, lambda: self.marker.write_text("b" * 32, encoding="utf-8")):
             with self.subTest(revoke=revoke):
-                self.marker.write_text(self.session)
+                self.marker.write_text(self.session, encoding="utf-8")
                 self.disabled.unlink(missing_ok=True)
                 with (patch("multiprocessing.get_context") as context,
                       patch.object(watcher.time, "sleep", side_effect=lambda _: revoke())):
@@ -143,7 +143,7 @@ class ReportWatchTests(unittest.TestCase):
         runs = []
 
         def unrelated():
-            (self.out / "layout.json").write_text("{}")
+            (self.out / "layout.json").write_text("{}", encoding="utf-8")
             (self.out / "report.png").touch()
             (self.png.parent / ".staged.png").touch()
             (self.png.parent / "ignored.txt").touch()

@@ -47,7 +47,7 @@ class ReportBackgroundTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.add_report(auto=True)
         self.assertTrue(service.start())
-        session = self.marker.read_text().strip()
+        session = self.marker.read_text(encoding="utf-8").strip()
         self.assertRegex(session, r"^[0-9a-f]{32}$")
         self.launch.assert_called_once_with(self.command, self.folder, session)
         self.assertTrue(service.start())
@@ -59,9 +59,9 @@ class ReportBackgroundTests(unittest.TestCase):
     def test_app_restart_replaces_the_watcher_session(self):
         self.add_report(auto=True)
         self.assertTrue(self.service().start())
-        old = self.marker.read_text()
+        old = self.marker.read_text(encoding="utf-8")
         self.assertTrue(self.service().start())
-        self.assertNotEqual(self.marker.read_text(), old)
+        self.assertNotEqual(self.marker.read_text(encoding="utf-8"), old)
         self.assertEqual(self.launch.call_count, 2)
 
     def test_unexpected_exit_rotates_session_and_backs_off_repeated_failures(self):
@@ -71,19 +71,19 @@ class ReportBackgroundTests(unittest.TestCase):
         with patch.object(report_background, "monotonic", return_value=0) as clock:
             service = self.service()
             self.assertTrue(service.start())
-            sessions = [self.marker.read_text()]
+            sessions = [self.marker.read_text(encoding="utf-8")]
             for process, now in ((first, 5), (second, 10)):
                 process.poll.return_value = 1
                 clock.return_value = now
                 service._check_process()
-                sessions.append(self.marker.read_text())
+                sessions.append(self.marker.read_text(encoding="utf-8"))
             third.poll.return_value = 1
             clock.return_value = 15
             service._check_process()
             self.assertEqual(self.launch.call_count, 3)
             clock.return_value = 20
             service._check_process()
-            sessions.append(self.marker.read_text())
+            sessions.append(self.marker.read_text(encoding="utf-8"))
             self.assertEqual(self.launch.call_count, 4)
             self.assertEqual(len(set(sessions)), 4)
 
@@ -95,19 +95,19 @@ class ReportBackgroundTests(unittest.TestCase):
         self.marker.write_text("b" * 32 + "\n", encoding="utf-8")
         service._check_process()
         self.assertFalse(service.start())
-        self.assertEqual(self.marker.read_text().strip(), "b" * 32)
+        self.assertEqual(self.marker.read_text(encoding="utf-8").strip(), "b" * 32)
         self.launch.assert_called_once()
 
         current = self.service()
         self.assertTrue(current.start())
-        marker = self.marker.read_text()
+        marker = self.marker.read_text(encoding="utf-8")
         self.disabled.touch()
         current._check_process()
         self.assertEqual(self.launch.call_count, 2)
         self.disabled.unlink()
         current.close()
         current._check_process()
-        self.assertEqual(self.marker.read_text(), marker)
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), marker)
         self.assertEqual(self.launch.call_count, 2)
 
     def test_clean_exit_is_not_restarted(self):
@@ -140,7 +140,7 @@ class ReportBackgroundTests(unittest.TestCase):
         self.assertFalse(service.supported)
         self.assertFalse(service.start())
         self.assertFalse(service.setEnabled(False))
-        self.assertEqual(self.marker.read_text(), "existing\n")
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), "existing\n")
         self.assertFalse(self.disabled.exists())
         self.launch.assert_not_called()
 
@@ -150,7 +150,7 @@ class ReportBackgroundTests(unittest.TestCase):
         messages = []
         self.launch.side_effect = OSError("launch failed")
         self.assertFalse(self.service(status=messages.append).start())
-        self.assertEqual(self.marker.read_text(), "a" * 32 + "\n")
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), "a" * 32 + "\n")
         self.assertIn("launch failed", messages[0])
 
     def test_detached_launch_uses_null_handles_and_a_separate_process_group(self):

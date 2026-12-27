@@ -34,12 +34,12 @@ class ReportProjectTests(unittest.TestCase):
         self.output.mkdir(parents=True)
         self.config = self.parent / "config.json"
         self.legacy = {"a"*64: dict(png="existing.png", preview="legacy.assets/old.png")}
-        self.config.write_text(json.dumps(dict(port=54321, figures=self.legacy)))
+        self.config.write_text(json.dumps(dict(port=54321, figures=self.legacy)), encoding="utf-8")
         self.lib = ReportLibrary(self.config)
         self.subdir = self.root / "Processed Data" / "PL"
         self.subdir.mkdir(parents=True)
         self.dat = self.subdir / "test_linear.dat"
-        self.dat.write_text("X\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n4\t4\t5\t6\n")
+        self.dat.write_text("X\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n4\t4\t5\t6\n", encoding="utf-8")
         self.png = self.subdir / "test_log.png"
         Image.new("RGB", (60, 36), "teal").save(self.png)
         self.meta = self.dat.with_suffix(".metadata.json")
@@ -48,7 +48,7 @@ class ReportProjectTests(unittest.TestCase):
         self.payload = dict(operation="PL", outputs=[self.dat.name, self.png.name],
                             sources=[dict(role="measurement", filename="YZ301_pan1_9T_3.6KREF_RotIn30deg.csv")],
                             figures={self.png.name: dict(plot=plot, data_file=self.dat.name)})
-        self.meta.write_text(json.dumps(self.payload))
+        self.meta.write_text(json.dumps(self.payload), encoding="utf-8")
 
     def link(self):
         return self.lib.run("link", "", dict(root=str(self.root), output=str(self.output)))[0]
@@ -111,7 +111,7 @@ class ReportProjectTests(unittest.TestCase):
         self.assertNotIn("token", visible[1])
         self.assertEqual(read_json(report.layout_path), layout)
         before = report.html.read_bytes()
-        report.layout_path.write_text("{")
+        report.layout_path.write_text("{", encoding="utf-8")
         with self.assertRaises(ValueError):
             self.lib.run("import", report.id, {})
         self.assertEqual(before, report.html.read_bytes())
@@ -147,7 +147,7 @@ class ReportProjectTests(unittest.TestCase):
         self.assertEqual(load_link(other.path, token)[2].cmap, "viridis")
         saved_layout = read_json(moved.layout_path)
         saved_layout["figures"][f["id"]] = {"title": "New title"}
-        moved.layout_path.write_text(json.dumps(saved_layout))
+        moved.layout_path.write_text(json.dumps(saved_layout), encoding="utf-8")
         # Keep the writer lock and publishing notes of this run out of the user's profile.
         subprocess.run([sys.executable, "-B", "-m", "core.report", str(copy)], check=True, capture_output=True,
                        env=dict(os.environ, LOCALAPPDATA=str(self.parent)))
@@ -155,16 +155,16 @@ class ReportProjectTests(unittest.TestCase):
 
     def test_conflicting_sample_and_preexisting_html_are_preserved(self):
         html = self.output / "YZ301 Report.html"
-        html.write_text("user HTML")
+        html.write_text("user HTML", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "already contains"):
             self.link()
-        self.assertEqual(html.read_text(), "user HTML")
+        self.assertEqual(html.read_text(encoding="utf-8"), "user HTML")
         self.output = self.parent / "other"
         self.output.mkdir()
         report = self.link()
         before = report.html.read_bytes()
         self.payload["sources"][0]["filename"] = "YZ302_pa.csv"
-        self.meta.write_text(json.dumps(self.payload))
+        self.meta.write_text(json.dumps(self.payload), encoding="utf-8")
         self.lib.run("auto", report.id, dict(workflow="pl"), paths=[self.dat, self.png])
         self.assertEqual(before, report.html.read_bytes())
         with self.assertRaisesRegex(ValueError, "different sample"):
@@ -177,7 +177,7 @@ class ReportProjectTests(unittest.TestCase):
             png = folder / "shg_polar.png"
             Image.new("RGB", (30, 20), color).save(png)
             (folder / "analysis_settings.json").write_text(json.dumps(dict(
-                workflow="SHG", outputs=[png.name], inputs=[dict(role="measurement", name="YZ301_pa.csv")])))
+                workflow="SHG", outputs=[png.name], inputs=[dict(role="measurement", name="YZ301_pa.csv")])), encoding="utf-8")
             return png
 
         original = export("set1", "blue")
@@ -235,7 +235,7 @@ class ReportProjectTests(unittest.TestCase):
         self.assertEqual(model(report)["device"], "YZ301")
         self.assertEqual(len(model(report)["figures"]), 1)
         self.payload["sources"][0]["filename"] = "YZ302_pa.csv"
-        (batch / self.meta.name).write_text(json.dumps(self.payload))
+        (batch / self.meta.name).write_text(json.dumps(self.payload), encoding="utf-8")
         self.lib.run("auto", report.id, {"workflow":"pl"}, paths=paths)
         self.assertEqual(len(model(report)["figures"]), 1)
 
@@ -256,10 +256,10 @@ class ReportProjectTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.lib.run("figure", report.id, override)
         self.assertEqual({p:p.read_bytes() for p in before}, before)
-        report.html.write_text("A manual update")
+        report.html.write_text("A manual update", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "HTML changed"):
             self.lib.run("figure", report.id, override)
-        self.assertEqual(report.html.read_text(), "A manual update")
+        self.assertEqual(report.html.read_text(encoding="utf-8"), "A manual update")
 
     def test_interrupted_publication_resumes_only_on_the_pc_that_started_it(self):
         report = self.link()
@@ -284,10 +284,10 @@ class ReportProjectTests(unittest.TestCase):
         # Another PC can see the same pair of files while the page is still syncing.
         with self.assertRaisesRegex(ValueError, "HTML changed"):
             Report(self.output, report.device).publish(force=True)
-        report.html.write_text("A manual update")
+        report.html.write_text("A manual update", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "HTML changed"):
             self.lib.run("refresh", report.id, {})
-        self.assertEqual((report.html.read_text(), report.catalog.read_bytes()), ("A manual update", catalog))
+        self.assertEqual((report.html.read_text(encoding="utf-8"), report.catalog.read_bytes()), ("A manual update", catalog))
         report.html.write_bytes(stale)
         self.lib.run("startup", report.id, {})
         self.assertEqual(model(report)["figures"][0]["title"], "Edited")

@@ -54,7 +54,7 @@ def _isolated():
                 values += 5 * gates[:, None]
             path = self.root / (self.prefix + suffix + ".csv")
             np.savetxt(path, np.column_stack((gates, gates, values)), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, waves)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, waves)), comments="", encoding="utf-8")
             os.utime(path, (stamp, stamp))
             return path.name
 

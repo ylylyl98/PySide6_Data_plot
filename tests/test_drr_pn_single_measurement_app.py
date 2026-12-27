@@ -115,7 +115,7 @@ class SingleMeasurementAppTests(unittest.TestCase):
                              (self.files[0], samples[0])):
             gates = np.arange(len(values)) if name == self.files[0] else np.zeros(len(values))
             np.savetxt(self.root/name, np.column_stack((gates, gates, values)), delimiter=',',
-                       header='Vbg,Vtg,' + columns, comments='')
+                       header='Vbg,Vtg,' + columns, comments='', encoding="utf-8")
         request = self.request()
         result = app.generate_reconstruction_background(self.root, self.pair, request=request)
         self.assertEqual(result.report['training_shape'], [1, 9, 301])

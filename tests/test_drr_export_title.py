@@ -225,7 +225,7 @@ class DrrExportTitleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             paths = export_drr_png_and_dat(folder, cube=cube, params=params, export_base='sample_session003_END')
             self.assertEqual(paths['png'].stem, 'sample_session003_END')
-            data = json.loads(paths['dat'].with_suffix('.metadata.json').read_text())
+            data = json.loads(paths['dat'].with_suffix('.metadata.json').read_text(encoding="utf-8"))
             self.assertEqual(data['plot']['title'], params.title)
             self.assertEqual(data['display_title'], 'sample')
 

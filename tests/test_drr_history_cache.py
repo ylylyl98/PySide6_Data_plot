@@ -16,7 +16,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
             measurements = ('a.csv', 'b.csv', 'c.csv')
             backgrounds = ('first.csv', 'second.csv')
             for name in (*measurements, *backgrounds):
-                (root / name).write_text(name)
+                (root / name).write_text(name, encoding="utf-8")
             (history / 'one.metadata.json').write_text(json.dumps({
                 'operation': 'DR/R',
                 'sources': [
@@ -28,7 +28,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
                     'drr_background_assignments': [
                         {'measurement': str(root / name), 'baseline_files': list(backgrounds),
                          'baseline_mode': 'External', 'baseline_which': 'all'}
-                        for name in measurements]}}))
+                        for name in measurements]}}), encoding="utf-8")
             with patch.object(sources, '_metadata_source_name',
                               wraps=sources._metadata_source_name) as resolve:
                 records = sources._read_drr_metadata(root, require_drr_operation=True)[1]
@@ -50,8 +50,8 @@ class DrrHistoryCacheTests(unittest.TestCase):
             measurements = ('a.csv', 'b.csv')
             backgrounds = ('background.csv',)
             for name in (*measurements, *backgrounds):
-                (old / name).write_text('old ' + name)
-                (new / name).write_text('new ' + name)
+                (old / name).write_text('old ' + name, encoding="utf-8")
+                (new / name).write_text('new ' + name, encoding="utf-8")
             # The recorded assignment spelling differs from its descriptor;
             # only canonical path identity connects them.
             def alias(name):
@@ -65,7 +65,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
                 'processing': {'baseline_selection': 'External',
                     'drr_background_assignments': [
                         {'measurement': alias(name), 'baseline_files': [alias(backgrounds[0])]}
-                        for name in measurements]}}))
+                        for name in measurements]}}), encoding="utf-8")
             first = sources._read_drr_metadata(root, require_drr_operation=True)[1][0]
             self.assertEqual(first.measurement_files, tuple('old/' + name for name in measurements))
             self.assertEqual(tuple(item.baseline_files for item in first.member_assignments),
@@ -83,8 +83,8 @@ class DrrHistoryCacheTests(unittest.TestCase):
             history = root / 'Processed Data' / 'DRR'
             history.mkdir(parents=True)
             first, second = root / 'first.csv', root / 'second.csv'
-            first.write_text('first')
-            second.write_text('different second')
+            first.write_text('first', encoding="utf-8")
+            second.write_text('different second', encoding="utf-8")
             alias = root / 'alias.csv'
             try:
                 alias.symlink_to(first)
@@ -94,7 +94,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
                 'operation': 'DR/R',
                 'sources': [{'role': 'measurement', 'source_path': str(alias)}],
                 'processing': {'drr_background_assignments': [
-                    {'measurement': str(alias), 'baseline_mode': 'Self (last frame)'}]}}))
+                    {'measurement': str(alias), 'baseline_mode': 'Self (last frame)'}]}}), encoding="utf-8")
             record = sources._read_drr_metadata(root, require_drr_operation=True)[1][0]
             self.assertEqual(record.measurement_files, ('first.csv',))
             self.assertEqual(record.member_assignments[0].measurement_file, 'first.csv')
@@ -111,10 +111,10 @@ class DrrHistoryCacheTests(unittest.TestCase):
             history.mkdir(parents=True)
             for name in ('a', 'b'):
                 (history / f'{name}.metadata.json').write_text(json.dumps({
-                    'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': name + '.csv'}]}))
+                    'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': name + '.csv'}]}), encoding="utf-8")
             sources._read_drr_metadata(root)
             (history / 'a.metadata.json').write_text(json.dumps({
-                'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': 'changed.csv'}]}))
+                'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': 'changed.csv'}]}), encoding="utf-8")
             with patch.object(sources.json, 'loads', wraps=json.loads) as parse:
                 records = sources._read_drr_metadata(root)[1]
             self.assertEqual(parse.call_count, 1)
@@ -128,10 +128,10 @@ class DrrHistoryCacheTests(unittest.TestCase):
             raw = root / 'Initial Data'
             raw.mkdir()
             for name in ('a', 'b', 'c'):
-                (raw / f'{name}.csv').write_text(name)
+                (raw / f'{name}.csv').write_text(name, encoding="utf-8")
                 (history / f'{name}.metadata.json').write_text(json.dumps({
-                    'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': f'Initial Data/{name}.csv'}]}))
-            (history / 'other.metadata.json').write_text(json.dumps({'operation': 'PL', 'sources': []}))
+                    'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': f'Initial Data/{name}.csv'}]}), encoding="utf-8")
+            (history / 'other.metadata.json').write_text(json.dumps({'operation': 'PL', 'sources': []}), encoding="utf-8")
 
             def restart():
                 # What a new process starts with: nothing parsed, nothing seeded.
@@ -146,7 +146,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
                 first = sources._read_drr_metadata(root)
             self.assertEqual(len(first[1]), 3)
             (history / 'a.metadata.json').write_text(json.dumps({
-                'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': 'Initial Data/changed.csv'}]}))
+                'operation': 'DR/R', 'sources': [{'role': 'measurement', 'name': 'Initial Data/changed.csv'}]}), encoding="utf-8")
             restart()
             with sources.drr_history_store(store), patch.object(
                     sources, '_parse_drr_metadata_uncached', wraps=sources._parse_drr_metadata_uncached) as parse:
@@ -174,7 +174,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
             history.mkdir(parents=True)
             (history / 'one.metadata.json').write_text(json.dumps({
                 'operation': 'DR/R', 'sources': [
-                    {'role': 'measurement', 'name': 'measurement.csv'}]}))
+                    {'role': 'measurement', 'name': 'measurement.csv'}]}), encoding="utf-8")
             with patch('core.drr_catalog.load_drr_catalog', return_value=[]):
                 _scan_drr_catalog_worker(tmp, None, progress=None, log=None)
             with patch.object(sources.json, 'loads', wraps=json.loads) as parse:
@@ -188,7 +188,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
             history.mkdir(parents=True)
             metadata = history / 'one.metadata.json'
             metadata.write_text(json.dumps({'operation': 'DR/R', 'sources': [
-                {'role': 'measurement', 'name': 'measurement.csv'}]}))
+                {'role': 'measurement', 'name': 'measurement.csv'}]}), encoding="utf-8")
             with patch.object(sources.json, 'loads', wraps=json.loads) as parse:
                 roles, records = sources._read_drr_metadata(root)
                 roles.clear()
@@ -206,7 +206,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
             metadata = history / 'one.metadata.json'
             def write(path, name):
                 path.write_text(json.dumps({'operation': 'DR/R', 'sources': [
-                    {'role': 'measurement', 'name': name}]}))
+                    {'role': 'measurement', 'name': name}]}), encoding="utf-8")
             write(metadata, 'a.csv')
             self.assertEqual(sources._read_drr_metadata(root)[1][0].measurement_files, ('a.csv',))
             write(metadata, 'longer.csv')
@@ -225,11 +225,11 @@ class DrrHistoryCacheTests(unittest.TestCase):
             old = root / 'old.csv'
             new = root / 'Initial Data' / 'new.csv'
             new.parent.mkdir()
-            old.write_text('old')
-            new.write_text('new')
+            old.write_text('old', encoding="utf-8")
+            new.write_text('new', encoding="utf-8")
             (history / 'one.metadata.json').write_text(json.dumps({
                 'operation': 'DR/R', 'sources': [{'role': 'measurement',
-                    'source_path': str(old), 'name': 'Initial Data/new.csv'}]}))
+                    'source_path': str(old), 'name': 'Initial Data/new.csv'}]}), encoding="utf-8")
             self.assertEqual(sources._read_drr_metadata(root)[1][0].measurement_files, ('old.csv',))
             old.unlink()
             self.assertEqual(sources._read_drr_metadata(root)[1][0].measurement_files, ('Initial Data/new.csv',))
@@ -240,7 +240,7 @@ class DrrHistoryCacheTests(unittest.TestCase):
             history = root / 'Processed Data' / 'DRR'
             history.mkdir(parents=True)
             (history / 'one.metadata.json').write_text(json.dumps({'sources': [
-                {'role': 'measurement', 'name': 'legacy.csv'}]}))
+                {'role': 'measurement', 'name': 'legacy.csv'}]}), encoding="utf-8")
             self.assertEqual(len(sources._read_drr_metadata(root)[1]), 1)
             self.assertEqual(sources._read_drr_metadata(root, require_drr_operation=True)[1], [])
 
@@ -252,11 +252,11 @@ class DrrHistoryCacheTests(unittest.TestCase):
             old = root / 'old.csv'
             new = root / 'Initial Data' / 'new.csv'
             new.parent.mkdir()
-            old.write_text('old')
-            new.write_text('new')
+            old.write_text('old', encoding="utf-8")
+            new.write_text('new', encoding="utf-8")
             (history / 'one.metadata.json').write_text(json.dumps({
                 'operation': 'DR/R', 'sources': [{'role': 'measurement',
-                    'source_path': str(old), 'name': 'Initial Data/new.csv'}]}))
+                    'source_path': str(old), 'name': 'Initial Data/new.csv'}]}), encoding="utf-8")
             parse = sources._parse_drr_metadata
             def moving_parse(*args, **kwargs):
                 result = parse(*args, **kwargs)

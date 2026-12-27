@@ -112,7 +112,7 @@ class CompositeBackgroundTests(unittest.TestCase):
         source = C.load_composite_source(self.root, [path], key='wl')
         document = C.CompositeBackground((source,), 'wl')
         self.save(document)
-        with self.output.open(newline='') as stream:
+        with self.output.open(newline='', encoding="utf-8") as stream:
             rows = list(csv.reader(stream))
         self.assertEqual(tuple(rows[0][4:]), columns)
         np.testing.assert_array_equal(np.asarray(rows[1][4:], float), [7.123456789012345, 9., 11.])

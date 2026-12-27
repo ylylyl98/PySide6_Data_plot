@@ -119,7 +119,7 @@ def main(temp):
     names = files()
     assert names == sorted(f"{stem}{ext}" for stem in ("rc_p2p_1.82-1.86eV", "rc_position_auto_1.82-1.86eV") for ext in (".csv", ".png", ".json")), names
     folder = next((root / "Processed Data").rglob("*.png")).parent
-    p2p, position = (json.loads((folder / name).read_text()) for name in names if name.endswith(".json"))
+    p2p, position = (json.loads((folder / name).read_text(encoding="utf-8")) for name in names if name.endswith(".json"))
     assert (p2p["parameters"]["view"], position["parameters"]["view"]) == ("rc_p2p", "rc_peak")
     assert (position["parameters"]["vmin"], position["parameters"]["vmax"], position["parameters"]["cmap"]) == (1.83, 1.85, "RdBu")
     for key in ("energy_min", "energy_max", "background_role", "xmin", "ymin", "transformed", "tg_is_y"):

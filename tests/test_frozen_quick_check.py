@@ -30,12 +30,12 @@ import base64,json,os,sys
 from pathlib import Path
 arguments=sys.argv[1:]
 if {write_outputs!r}:
-    Path(arguments[arguments.index('--report')+1]).write_text({json.dumps(json.dumps(self.shell_report()))})
+    Path(arguments[arguments.index('--report')+1]).write_text({json.dumps(json.dumps(self.shell_report()))}, encoding='utf-8')
     Path(arguments[arguments.index('--capture')+1]).write_bytes(base64.b64decode({PNG!r}))
 if {log_error!r}:
     logs=Path(os.environ['LOCALAPPDATA'])/'DPTK'/'logs'
     logs.mkdir(parents=True)
-    (logs/'app-test.log').write_text("Qt: TypeError: late shutdown callback failed")
+    (logs/'app-test.log').write_text("Qt: TypeError: late shutdown callback failed", encoding='utf-8')
 ''']
 
     def test_matrix_covers_workflows_scientific_inputs_and_standalones(self):

@@ -159,7 +159,7 @@ class SavedGroupBackgroundTests(unittest.TestCase):
     def test_malformed_latest_assignment_does_not_restore_older_or_flat_union(self):
         self.export('old', ('a.csv',), ('old.csv',), stamp=1000)
         path = self.export('latest', ('a.csv',), ('latest.csv',), stamp=2000)
-        payload = json.loads(path.read_text())
+        payload = json.loads(path.read_text(encoding="utf-8"))
         payload['processing']['drr_background_assignments'] = None
         path.write_text(json.dumps(payload), encoding='utf-8')
         os.utime(path, (2000, 2000))

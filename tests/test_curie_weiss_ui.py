@@ -19,7 +19,7 @@ def records(root):
         path = root / f'{i}.json'
         trace = root / f'{i}.csv'
         slope = 2 / (t + 4)
-        with trace.open('w', newline='') as handle:
+        with trace.open('w', newline='', encoding="utf-8") as handle:
             writer = csv.writer(handle)
             writer.writerow(['B_increasing_T', 'corrected_signed_mean_increasing',
                              'B_decreasing_T', 'corrected_signed_mean_decreasing'])
@@ -45,7 +45,7 @@ class CurieWeissUiTests(unittest.TestCase):
                 self.assertEqual(panel.method_comparison[-1]['status'],'unavailable')
                 self.assertEqual(panel.method_table.rowCount(),3)
                 target=panel.export_method_comparison(Path(folder)/'comparison.json')
-                saved=json.loads(target.read_text())
+                saved=json.loads(target.read_text(encoding="utf-8"))
                 self.assertEqual(len(saved['rows']),3)
                 self.assertEqual(len(saved['points']),6)
                 failed=[replace(r,increasing_slope_per_t=None) for r in rr]
@@ -53,7 +53,7 @@ class CurieWeissUiTests(unittest.TestCase):
                 panel.refit()
                 self.assertTrue(panel.method_export_btn.isEnabled())
                 failure_path=panel.export_method_comparison(Path(folder)/'failed.json')
-                failure=json.loads(failure_path.read_text())
+                failure=json.loads(failure_path.read_text(encoding="utf-8"))
                 self.assertEqual(len(failure['rows']),3)
                 self.assertEqual(failure['points'],[])
                 panel.set_series('empty',[],{},('B increasing',))
@@ -106,7 +106,7 @@ class CurieWeissUiTests(unittest.TestCase):
                 record.settings_path.write_text(json.dumps({'slopes': [dict(
                     branch='B increasing', region='low', status='ok',
                     center_ev=record.center_ev, width_mev=record.width_mev,
-                    slope=record.increasing_slope_per_t, slope_se=.001)]}))
+                    slope=record.increasing_slope_per_t, slope_se=.001)]}), encoding="utf-8")
             panel = CurieWeissPanel()
             try:
                 panel.set_series('s', r, {x.record_id:'G' for x in r}, ('B increasing',))
@@ -127,7 +127,7 @@ class CurieWeissUiTests(unittest.TestCase):
                 apply_display_theme(panel.figure, LIGHT_PUBLICATION_THEME)
                 self.assertEqual(annotation.get_color(), LIGHT_PUBLICATION_THEME.text)
                 target = panel.export_to(Path(folder))
-                payload = json.loads((target/'fit.json').read_text())
+                payload = json.loads((target/'fit.json').read_text(encoding="utf-8"))
                 self.assertEqual(payload['fit_method'], 'inverse')
                 self.assertIn('inverse_slope_se', payload['points'][0])
                 panel.method_combo.setCurrentIndex(panel.method_combo.findData('slope'))
@@ -156,7 +156,7 @@ class CurieWeissUiTests(unittest.TestCase):
                 panel.refit()
                 self.assertEqual(panel.results['B increasing']['n'], 4)
                 destination = panel.export_to(Path(folder))
-                saved = json.loads((destination / 'fit.json').read_text())
+                saved = json.loads((destination / 'fit.json').read_text(encoding="utf-8"))
                 self.assertEqual(saved['results']['B increasing']['n'], 4)
                 with (destination/'points.csv').open(encoding='utf-8-sig') as handle:
                     self.assertEqual(len(list(csv.DictReader(handle))), 8)
@@ -279,13 +279,13 @@ class CurieWeissUiTests(unittest.TestCase):
             for record in r:
                 write_curved_trace(record)
                 # Give each temperature a different amplitude while keeping curvature.
-                text = record.trace_path.read_text()
+                text = record.trace_path.read_text(encoding="utf-8")
                 rows = list(csv.reader(text.splitlines()))
                 factor = 1/(record.temperature_setpoint_k + 4)
                 for row in rows[1:]:
                     for i in (1,2,3,5,6,7):
                         row[i] = str(float(row[i])*factor)
-                with record.trace_path.open('w', newline='') as handle:
+                with record.trace_path.open('w', newline='', encoding="utf-8") as handle:
                     csv.writer(handle).writerows(rows)
             panel = CurieWeissPanel()
             try:
@@ -298,7 +298,7 @@ class CurieWeissUiTests(unittest.TestCase):
                 panel.b_max.setValue(.3)
                 # Export must flush the pending refit and use the new bounds.
                 target = panel.export_to(Path(folder))
-                payload = json.loads((target/'fit.json').read_text())
+                payload = json.loads((target/'fit.json').read_text(encoding="utf-8"))
                 self.assertEqual(payload['field_range_t'], [-.3,.3])
                 first = next(p for p in payload['points'] if p['record_id']=='0' and p['branch']=='B increasing')
                 self.assertAlmostEqual(first['slope'], 23/49)
@@ -310,7 +310,7 @@ class CurieWeissUiTests(unittest.TestCase):
                 self.assertEqual(len(curves), len(r))
                 with (target/'MCD_vs_B'/curves[0]['csv_file']).open(encoding='utf-8-sig') as handle:
                     curve = list(csv.DictReader(handle))
-                with r[0].trace_path.open() as handle:
+                with r[0].trace_path.open(encoding="utf-8") as handle:
                     original = list(csv.DictReader(handle))
                 self.assertEqual(len(curve), len(original))
                 for actual, expected in zip(curve, original):

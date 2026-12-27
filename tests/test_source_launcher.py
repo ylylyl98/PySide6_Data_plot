@@ -66,7 +66,7 @@ class SourceUpdateTests(unittest.TestCase):
         self.upstream_commit()
         result = launcher.safe_update(self.checkout)
         self.assertFalse(result.skipped, result)
-        self.assertEqual((self.checkout / "app.txt").read_text(), "updated")
+        self.assertEqual((self.checkout / "app.txt").read_text(encoding="utf-8"), "updated")
         self.assertEqual(self.call(self.checkout, "status", "--porcelain"), "")
         self.assertEqual(self.call(self.checkout, "rev-parse", "HEAD"), self.call(self.seed, "rev-parse", "HEAD"))
 
@@ -82,7 +82,7 @@ class SourceUpdateTests(unittest.TestCase):
                 if mode == "staged":
                     self.call(self.checkout, "add", "app.txt")
                 self.assert_preserved()
-                self.assertEqual(path.read_text(), "local")
+                self.assertEqual(path.read_text(encoding="utf-8"), "local")
                 if mode != "untracked":
                     self.call(self.checkout, "restore", "--staged", "--worktree", "app.txt")
 
@@ -117,7 +117,7 @@ class SourceUpdateTests(unittest.TestCase):
         self.call(self.checkout, "fetch", "team")
         self.call(self.checkout, "remote", "set-url", "team", str(self.remote / "missing"))
         self.assert_preserved()
-        self.assertEqual((self.checkout / "app.txt").read_text(), "original")
+        self.assertEqual((self.checkout / "app.txt").read_text(encoding="utf-8"), "original")
 
     def test_git_operation_in_progress(self):
         self.upstream_commit()
@@ -128,7 +128,7 @@ class SourceUpdateTests(unittest.TestCase):
         self.upstream_commit("ignored-local.txt", "remote")
         (self.checkout / "ignored-local.txt").write_text("precious local", encoding="utf-8")
         self.assert_preserved()
-        self.assertEqual((self.checkout / "ignored-local.txt").read_text(), "precious local")
+        self.assertEqual((self.checkout / "ignored-local.txt").read_text(encoding="utf-8"), "precious local")
 
     def test_change_during_fetch_is_rechecked(self):
         self.upstream_commit()
@@ -142,7 +142,7 @@ class SourceUpdateTests(unittest.TestCase):
 
         with patch.object(launcher, "git", side_effect=concurrent_change):
             self.assert_preserved()
-        self.assertEqual((self.checkout / "app.txt").read_text(), "edited during fetch")
+        self.assertEqual((self.checkout / "app.txt").read_text(encoding="utf-8"), "edited during fetch")
 
     def test_fetch_timeout_is_a_skip(self):
         with patch.object(launcher.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 45)):
@@ -258,7 +258,7 @@ class WindowsSourceTests(unittest.TestCase):
             entry.write_text(content, encoding="utf-8")
             (fixture.seed / "run_qt.py").write_text(
                 'import json, os\nfrom pathlib import Path\n'
-                'Path("receipt.json").write_text(json.dumps({"cwd":os.getcwd(), "version":Path("app.txt").read_text()}), encoding="utf-8")\n',
+                'Path("receipt.json").write_text(json.dumps({"cwd":os.getcwd(), "version":Path("app.txt").read_text(encoding="utf-8")}), encoding="utf-8")\n',
                 encoding="utf-8")
             (fixture.seed / "requirements.txt").write_text("", encoding="utf-8")
             with (fixture.seed / ".gitignore").open("a", encoding="utf-8") as stream:
@@ -314,7 +314,7 @@ class WindowsSourceTests(unittest.TestCase):
             wait_receipt("relaunch updated")
             # Verify updated Python entry code, not just updated data, is loaded.
             fresh_code = (fixture.seed / "run_qt.py").read_text(encoding="utf-8").replace(
-                'Path("app.txt").read_text()', '"fresh application code"')
+                'Path("app.txt").read_text(encoding="utf-8")', '"fresh application code"')
             fixture.upstream_commit("run_qt.py", fresh_code)
             os.startfile(copied)
             wait_receipt("fresh application code")

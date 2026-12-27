@@ -96,7 +96,7 @@ class BnInjectionAuditTests(unittest.TestCase):
             return dict(center_ev=kwargs['center_ev'], model_switched=False)
         with TemporaryDirectory() as tmp:
             root = Path(tmp); sample = root/'sample.csv'; bn = root/'bn.csv'
-            sample.write_text('sample'); bn.write_text('bn')
+            sample.write_text('sample', encoding="utf-8"); bn.write_text('bn', encoding="utf-8")
             with patch.object(benchmark, '_parse_raw_spectrum', side_effect=parse), \
                  patch.object(benchmark, 'inspect_csv_spectral_grid', return_value=1240/e), \
                  patch.object(benchmark, '_draw'), \
@@ -114,16 +114,16 @@ class BnInjectionAuditTests(unittest.TestCase):
             self.assertTrue(summary['preview_only'])
             self.assertTrue(summary['candidate_generated'])
             self.assertEqual(summary['report_file'], 'report.json')
-            self.assertEqual(json.loads((root/'out'/'report.json').read_text())['single_pair_scope']['model'], 'gap_preview')
+            self.assertEqual(json.loads((root/'out'/'report.json').read_text(encoding="utf-8"))['single_pair_scope']['model'], 'gap_preview')
             self.assertFalse(summary['eligible'])
             self.assertEqual(summary['audit_target'], 'selected_preview_candidate')
             self.assertTrue(summary['gap_module_sha256'])
             with np.load(root/'out'/'arrays.npz') as data:
                 np.testing.assert_allclose(data['candidate_background'], candidate)
                 np.testing.assert_allclose(data['candidate_drr'], z/candidate-1)
-            self.assertIn('gap_preview_intensity', (root/'out'/'gap_preview_background.csv').read_text())
+            self.assertIn('gap_preview_intensity', (root/'out'/'gap_preview_background.csv').read_text(encoding="utf-8"))
             self.assertTrue((root/'out'/'gap_preview_d2.dat').is_file())
-            self.assertEqual(json.loads((root/'out'/'summary.json').read_text())['benchmark_method'], 'gap')
+            self.assertEqual(json.loads((root/'out'/'summary.json').read_text(encoding="utf-8"))['benchmark_method'], 'gap')
 
     def test_reversed_axis_retains_response_and_invalid_ranges_fail(self):
         evaluator, _ = self.evaluator()

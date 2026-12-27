@@ -48,7 +48,7 @@ def child(tmp):
                          + 80 * np.exp(-((energy[None, :] - 2.15 - index * .025) / .1) ** 2))
             table = np.column_stack((gate, gate * .3 + 1, np.zeros_like(gate), intensity))
             header = 'Vbg,Vtg,Vbias,' + ','.join(f'{1240 / value:.12g}' for value in energy)
-            np.savetxt(path, table, delimiter=',', header=header, comments='')
+            np.savetxt(path, table, delimiter=',', header=header, comments='', encoding="utf-8")
             samples[sample].append(str(path.resolve()))
 
     QQuickStyle.setStyle('Basic')

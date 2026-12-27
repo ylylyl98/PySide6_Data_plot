@@ -97,8 +97,8 @@ class DrrExportBaseTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch('core.export._save_heatmap_png_atomic',
                                                side_effect=lambda path, *a, **k: Path(path).write_bytes(b'png')):
             root = Path(tmp)
-            (root / 'a.csv').write_text('first')
-            (root / 'b.csv').write_text('second')
+            (root / 'a.csv').write_text('first', encoding="utf-8")
+            (root / 'b.csv').write_text('second', encoding="utf-8")
             cube = DataCube(energy=np.array([1., 2.]), gate=np.array([0.]), Z=np.array([[.1, .2]]),
                             gate_label='Gate', title='DR/R', cbar_label='DR/R')
             params = HeatmapParams(title='DR/R', xlabel='Energy', ylabel='Gate', cbar_label='DR/R',
@@ -122,8 +122,8 @@ class DrrExportBaseTests(unittest.TestCase):
             self.assertEqual([item['dat'].stem for item in (first, second, third)],
                              [base, base + '_01', base + '_02'])
             self.assertEqual(first['dat'].read_bytes(), original_dat)
-            self.assertEqual(json.loads(first['dat'].with_suffix('.metadata.json').read_text())['processing']['sg_window'], 21)
-            self.assertEqual(json.loads(second['dat'].with_suffix('.metadata.json').read_text())['processing']['sg_window'], 23)
+            self.assertEqual(json.loads(first['dat'].with_suffix('.metadata.json').read_text(encoding="utf-8"))['processing']['sg_window'], 21)
+            self.assertEqual(json.loads(second['dat'].with_suffix('.metadata.json').read_text(encoding="utf-8"))['processing']['sg_window'], 23)
             self.assertEqual(export('a.csv', 23, 'Regrid')['dat'], second['dat'])
 
 

@@ -66,7 +66,7 @@ def _isolated():
             if gate is None:
                 values += 5 * g[:, None]
             np.savetxt(path, np.column_stack((g, g, values)), delimiter=",",
-                       header="Vbg,Vtg," + ",".join(map(str, waves)), comments="")
+                       header="Vbg,Vtg," + ",".join(map(str, waves)), comments="", encoding="utf-8")
             os.utime(path, (stamp, stamp))
             return path
 

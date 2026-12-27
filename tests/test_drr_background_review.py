@@ -117,7 +117,7 @@ class BackgroundReviewTests(unittest.TestCase):
         _, recovered = self.fit()
         self.assertFalse(recovered.cache_hit)
         file_as_directory = self.root/'blocked'
-        file_as_directory.write_text('file')
+        file_as_directory.write_text('file', encoding="utf-8")
         with patch.dict(os.environ, DPTK_FITTED_CACHE_DIR=str(file_as_directory)):
             _, ref = self.fit()
             self.assertFalse(ref.cache_hit)

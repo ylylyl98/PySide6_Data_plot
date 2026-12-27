@@ -42,7 +42,7 @@ def main():
                     action()
                     samples.append((perf_counter()-start)*1000)
                 rows[name] = round(statistics.median(samples), 3)
-            report = json.loads(args.output.read_text()) if args.output.exists() else {}
+            report = json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {}
             report.update(scope="Synthetic catalog; synchronous GUI bridge work only, no PNG/deck I/O or input-to-photon timing.", records=args.records)
             report[args.phase] = rows
             args.output.parent.mkdir(parents=True, exist_ok=True)

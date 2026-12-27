@@ -229,7 +229,7 @@ def _export_batch(context, payload, versions):
         header = 'Photon energy(eV)\t'+'\t'.join(format(v,'.12g') for v in payload['gates'])
         for role in ('original_drr','candidate_drr','trial_drr','original_d2','candidate_d2','trial_d2','contribution_count'):
             path=temporary/(role+'.dat')
-            np.savetxt(path,np.column_stack((payload['energy'],payload[role].T)),delimiter='\t',header=header,comments='',fmt='%.12g')
+            np.savetxt(path,np.column_stack((payload['energy'],payload[role].T)),delimiter='\t',header=header,comments='',fmt='%.12g', encoding="utf-8")
             paths[role+'_dat']=path
         with matplotlib_font_context():
             fig=Figure(figsize=(16,8),layout='constrained'); FigureCanvasAgg(fig)

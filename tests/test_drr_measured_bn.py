@@ -134,7 +134,7 @@ class MeasuredBnTests(unittest.TestCase):
     def test_capture_conflicts_and_naive_timestamps_are_unresolved(self):
         log = self.logs(((self.old,1000),(self.new,90000),(self.bn1,900),(self.bn2,90100),(self.bn2,90200)))
         self.assertIn('Conflicting',self.matcher().match(self.new).reason)
-        log.write_text(json.dumps(dict(event='capture_started',output={'file':str(self.root/self.new.source)},started_utc='2026-10-21T12:00:00')))
+        log.write_text(json.dumps(dict(event='capture_started',output={'file':str(self.root/self.new.source)},started_utc='2026-10-21T12:00:00')), encoding="utf-8")
         self.assertIn('Invalid capture',self.matcher().match(self.new).reason)
 
     def test_complete_per_point_capture_run_uses_first_point(self):
@@ -304,7 +304,7 @@ class MeasuredBnTests(unittest.TestCase):
 
     def test_does_not_scan_parent_or_sibling_logs(self):
         parent_log = self.root.parent/f'{self.root.name}.experiment.events.jsonl'
-        parent_log.write_text('foreign\n')
+        parent_log.write_text('foreign\n', encoding="utf-8")
         self.addCleanup(parent_log.unlink,missing_ok=True)
         opened = []
         original = Path.open

@@ -430,7 +430,7 @@ class PowerGroupDialogTests(unittest.TestCase):
     def test_power_vp_rejects_disjoint_ranges_but_comparison_is_allowed(self):
         with tempfile.TemporaryDirectory() as folder:
             _table(folder, 'sample_KK.csv', 'KK')
-            Path(folder, 'sample_KKp.csv').write_text('Power_uW,1.4,1.5\n10,2,3\n20,3,4\n')
+            Path(folder, 'sample_KKp.csv').write_text('Power_uW,1.4,1.5\n10,2,3\n20,3,4\n', encoding="utf-8")
             controller = _Controller(folder)
             dialog = PowerGroupDialog(controller)
             try:

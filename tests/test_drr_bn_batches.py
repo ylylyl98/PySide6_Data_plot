@@ -28,7 +28,7 @@ class BnBatchTests(unittest.TestCase):
     def csv(self, suffix, stamp, *, varying=False, prefix=None, grid='740,760,780'):
         name = (prefix or self.prefix)+suffix
         (self.root/name).write_text(f'Vbg,Vtg,{grid}\n0,0,10,11,12\n'
-                                   + ('1,1' if varying else '0,0')+',11,12,13\n')
+                                   + ('1,1' if varying else '0,0')+',11,12,13\n', encoding="utf-8")
         os.utime(self.root/name, (stamp, stamp))
         return name
 
@@ -46,7 +46,7 @@ class BnBatchTests(unittest.TestCase):
                 event['run_id'] = runs.get(name, 'reference-run')
             events.append(event)
         path = self.root/'capture.experiment.events.jsonl'
-        path.write_text('\n'.join(json.dumps(event) for event in events)+'\n')
+        path.write_text('\n'.join(json.dumps(event) for event in events)+'\n', encoding="utf-8")
         return path
 
     def plan(self, **kwargs):
@@ -115,7 +115,7 @@ class BnBatchTests(unittest.TestCase):
         path = self.root/'extra.experiment.events.jsonl'
         path.write_text('\n'.join(json.dumps(dict(event='capture_started', output={'file': name},
             run_id='reference-run', started_utc=datetime.fromtimestamp(stamp, timezone.utc).isoformat()))
-            for name, stamp in ((other_bn, 901), (grid_bn, 902))))
+            for name, stamp in ((other_bn, 901), (grid_bn, 902))), encoding="utf-8")
         plan = self.plan()
         self.assertTrue(plan.ready, plan.resolution.reason)
         self.assert_partition(plan)
@@ -162,7 +162,7 @@ class BnBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'schema'):
             BnMatchCache.from_dict({'schema_version': 1, 'plans': []})
         log = self.root/'capture.experiment.events.jsonl'
-        log.write_text(log.read_text().replace('run-A', 'run-B'))
+        log.write_text(log.read_text(encoding="utf-8").replace('run-A', 'run-B'), encoding="utf-8")
         self.assertFalse(plan_is_current(plan))
         self.assertIsNone(restored.find(self.root, self.selected))
 

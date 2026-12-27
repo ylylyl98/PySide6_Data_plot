@@ -16,7 +16,7 @@ class CatalogMetadataTests(unittest.TestCase):
         from ui_qt.main_window import _scan_drr_catalog_worker
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, 'known.csv')
-            path.write_text('Vbg,700,701\n0,1,2\n1,2,3\n')
+            path.write_text('Vbg,700,701\n0,1,2\n1,2,3\n', encoding="utf-8")
             sources = discover_drr_sources(folder, include_history=False)
             with patch('core.drr_catalog.load_drr_catalog', return_value=sources), \
                     patch('core.drr_sources.discover_drr_sources', side_effect=AssertionError('parent rescan')):
@@ -61,7 +61,7 @@ class CatalogMetadataTests(unittest.TestCase):
     def test_worker_publishes_tagged_mtimes_for_requested_scope(self):
         from ui_qt.main_window import _scan_folder_sources_worker
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "a.csv").write_text("x\n")
+            Path(folder, "a.csv").write_text("x\n", encoding="utf-8")
             result = _scan_folder_sources_worker(folder, mode="PL", progress=None, log=None)
         metadata = next(item for item in result if isinstance(item, dict) and item.get("tag") == "source_metadata")
         self.assertEqual(metadata["version"], 1)
@@ -73,7 +73,7 @@ class CatalogMetadataTests(unittest.TestCase):
         from ui_qt.main_window import _cached_folder_sources_worker
         from core.source_catalog_cache import SourceCatalogCache
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as cache_root:
-            Path(folder, "a.csv").write_text("x\n")
+            Path(folder, "a.csv").write_text("x\n", encoding="utf-8")
             old = ("old", {"tag": "catalog_scope", "mode": "PL"})
             with patch.dict(os.environ, {"LOCALAPPDATA": cache_root}, clear=False):
                 cache = SourceCatalogCache(folder, "PL-0")
@@ -96,7 +96,7 @@ class CatalogMetadataTests(unittest.TestCase):
     def test_metadata_scope_does_not_mix_pl_and_mcd(self):
         from ui_qt.main_window import _scan_folder_sources_worker, _catalog_payload_compatible
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "a.csv").write_text("x\n")
+            Path(folder, "a.csv").write_text("x\n", encoding="utf-8")
             payload = _scan_folder_sources_worker(folder, mode="PL", progress=None, log=None)
             self.assertTrue(_catalog_payload_compatible(payload, folder, "PL"))
             self.assertFalse(_catalog_payload_compatible(payload, folder, "MCD"))
@@ -106,7 +106,7 @@ class CatalogMetadataTests(unittest.TestCase):
         from core.drr_sources import DrrSource
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as external:
             selected = Path(external, "outside.csv")
-            selected.write_text("gate,energy,value\n0,1,2\n")
+            selected.write_text("gate,energy,value\n0,1,2\n", encoding="utf-8")
             source = DrrSource(
                 source=selected.name, filename=selected.name, group_key="g",
                 session_date="2026-09-14", modified_time=selected.stat().st_mtime,
@@ -137,8 +137,8 @@ class CatalogMetadataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as external:
             known_path = Path(folder, "known.csv")
             outside_path = Path(external, "same.csv")
-            known_path.write_text("gate,energy,value\n0,1,2\n")
-            outside_path.write_text("gate,energy,value\n0,1,3\n")
+            known_path.write_text("gate,energy,value\n0,1,2\n", encoding="utf-8")
+            outside_path.write_text("gate,energy,value\n0,1,3\n", encoding="utf-8")
             known = DrrSource(source="known.csv", filename="known.csv", group_key="known",
                               session_date="2026-09-14", modified_time=1, is_background=False)
             outside = DrrSource(source="same.csv", filename="same.csv", group_key="outside",
@@ -156,7 +156,7 @@ class CatalogMetadataTests(unittest.TestCase):
         from ui_qt.main_window import _scan_drr_catalog_worker
         with tempfile.TemporaryDirectory() as folder:
             selected = Path(folder, "broken.csv")
-            selected.write_text("not a drr file\n")
+            selected.write_text("not a drr file\n", encoding="utf-8")
             with patch("core.drr_catalog.load_drr_catalog", return_value=[]), \
                  patch("core.drr_sources.discover_drr_sources", return_value=[]):
                 result = _scan_drr_catalog_worker(

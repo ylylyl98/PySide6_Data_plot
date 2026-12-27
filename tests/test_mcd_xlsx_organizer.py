@@ -37,7 +37,7 @@ class XlsxOrganizerTests(unittest.TestCase):
             root = Path(raw) / 'Processed Data' / 'MCD'
             for field in (10, 20):
                 source = Path(raw) / f'sample_1p67K_D6p3_F{field}_Vb0.csv'
-                source.write_text(f'Doping_V,Efield_V,Vbias_V\n6.3,{field},0\n')
+                source.write_text(f'Doping_V,Efield_V,Vbias_V\n6.3,{field},0\n', encoding="utf-8")
                 snapshot = _snapshot()
                 snapshot['source_descriptor'] = {'filename': source.name, 'path': str(source)}
                 export_mcd_analysis(snapshot, root)
@@ -51,7 +51,7 @@ class XlsxOrganizerTests(unittest.TestCase):
             snapshot = _snapshot()
             snapshot['acquisition_conditions'] = {'Doping': [6.3, 6.3], 'E-field': [10, 10]}
             result = export_mcd_analysis(snapshot, raw)
-            payload = json.loads(Path(result['metadata_json']).read_text())
+            payload = json.loads(Path(result['metadata_json']).read_text(encoding="utf-8"))
             self.assertEqual(payload.get('acquisition_conditions'), snapshot['acquisition_conditions'])
 
     def test_save_without_csv_round_trips_selected_window_and_branches(self):
@@ -105,14 +105,14 @@ class XlsxOrganizerTests(unittest.TestCase):
             root = Path(raw) / 'Processed Data' / 'MCD'
             result = export_mcd_analysis(_snapshot(), root)
             settings = Path(result['metadata_json'])
-            original = json.loads(settings.read_text())
+            original = json.loads(settings.read_text(encoding="utf-8"))
             for traces in (None, [{'center_ev': 1.5, 'width_mev': 20,
                                    'branch': 'B increasing', 'columns': None}]):
                 with self.subTest(traces=traces):
                     payload = json.loads(json.dumps(original))
                     payload['trace_workbook']['traces'] = traces
-                    settings.write_text(json.dumps(payload))
+                    settings.write_text(json.dumps(payload), encoding="utf-8")
                     self.assertEqual(discover_processed_mcd(root, rebuild_catalog=True), [])
-            settings.write_text(json.dumps(original))
+            settings.write_text(json.dumps(original), encoding="utf-8")
             Path(result['xlsx']).write_bytes(b'not a zip file')
             self.assertEqual(discover_processed_mcd(root, rebuild_catalog=True), [])

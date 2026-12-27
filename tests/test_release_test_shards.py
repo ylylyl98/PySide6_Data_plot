@@ -393,7 +393,7 @@ class ReleaseTestShardTests(unittest.TestCase):
         heartbeat = self.repo / "heartbeat.txt"
         child_code = (
             "import pathlib,time; p=pathlib.Path(" + repr(str(heartbeat)) + "); "
-            "exec(\"while True:\\n p.write_text(str(time.time()))\\n time.sleep(0.05)\")"
+            "exec(\"while True:\\n p.write_text(str(time.time()), encoding='utf-8')\\n time.sleep(0.05)\")"
         )
         self.source("test_spawn.py", f"""
             import subprocess
@@ -408,9 +408,9 @@ class ReleaseTestShardTests(unittest.TestCase):
         self.make_plan()
         self.run_shard(timeout=8, expected=1)
         self.assertTrue(heartbeat.exists(), "Descendant never started")
-        before = heartbeat.read_text()
+        before = heartbeat.read_text(encoding="utf-8")
         time.sleep(0.3)
-        self.assertEqual(heartbeat.read_text(), before, "Timed-out descendant is still running")
+        self.assertEqual(heartbeat.read_text(encoding="utf-8"), before, "Timed-out descendant is still running")
         self.verify(expected=1)
 
     def test_zero_exit_without_normal_completion_report_is_rejected(self):

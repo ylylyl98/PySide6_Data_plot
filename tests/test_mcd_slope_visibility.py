@@ -149,7 +149,7 @@ class SlopeVisibilityTests(unittest.TestCase):
                 self.assertEqual(rows[1][9],'Manual A')
                 self.assertEqual(rows[1][10],records[0].record_id)
                 book.close()
-                settings = json.loads(paths['settings'].read_text())
+                settings = json.loads(paths['settings'].read_text(encoding="utf-8"))
                 self.assertEqual(settings['slope_metrics'], list(SLOPE_METRICS))
                 self.assertIn('not fitted peak',settings['energy_semantics'])
             finally:

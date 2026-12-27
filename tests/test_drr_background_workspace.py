@@ -46,7 +46,7 @@ class BackgroundWorkspaceTests(unittest.TestCase):
     def write(self, name, values):
         header = "Vbg,Vtg," + ",".join(f"{v:.17g}" for v in 1240 / self.energy[::-1])
         rows = [f"{i},0," + ",".join([str(v)] * len(self.energy)) for i, v in enumerate(values)]
-        (self.root / name).write_text("\n".join([header, *rows]) + "\n")
+        (self.root / name).write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
 
     def document(self):
         return CompositeBackground(tuple(load_composite_source(self.root, (name,), key=key)

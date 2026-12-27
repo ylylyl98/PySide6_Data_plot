@@ -64,7 +64,7 @@ class ShgLegacyWorkbookTests(unittest.TestCase):
                 finally:
                     book.close()
             self.assertEqual(result["source_files"], loaded.selected_files)
-            self.assertEqual((Path(folder) / loaded.selected_files[0]).read_text(), "source retained\n")
+            self.assertEqual((Path(folder) / loaded.selected_files[0]).read_text(encoding="utf-8"), "source retained\n")
             history = scan_shg_history(folder, loaded.selected_files)
             self.assertIn(loaded.selected_files[0], history.processed_at)
 

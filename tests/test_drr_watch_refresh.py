@@ -140,10 +140,10 @@ class WatchRefreshTests(unittest.TestCase):
         initial = self.root / 'Initial Data'
         for repeat in (2, 3):
             (initial / f'sample_1.67KREF_rep{repeat}.csv').write_text(
-                'Vbg,740,760,780\n0,1,2,3\n1,2,3,4\n')
+                'Vbg,740,760,780\n0,1,2,3\n1,2,3,4\n', encoding="utf-8")
         old = discover_drr_sources(self.root)
         (initial / 'sample_1.67KREF_rep10.csv').write_text(
-            'Vbg,740.0000001,760,780\n0,1,2,3\n1,2,3,4\n')
+            'Vbg,740.0000001,760,780\n0,1,2,3\n1,2,3,4\n', encoding="utf-8")
         updated = discover_drr_sources(self.root)
         for fully_selected in (True, False):
             with self.subTest(fully_selected=fully_selected):
@@ -160,13 +160,13 @@ class WatchRefreshTests(unittest.TestCase):
     def test_new_unwatched_file_is_published_even_after_picker_cancel(self):
         from core.drr_sources import discover_drr_sources
         first = self.root / 'Initial Data/sample_REF_760nm_1.csv'
-        first.write_text('Vbg,740,760,780\n0,10,11,12\n1,12,13,14\n')
+        first.write_text('Vbg,740,760,780\n0,10,11,12\n1,12,13,14\n', encoding="utf-8")
         w = self.w
         w.drr_available_sources = discover_drr_sources(self.root)
         w.drr_selected_files = [w.drr_available_sources[0].source]
         selected = list(w.drr_selected_files)
         second = first.with_name('sample_REF_760nm_2.csv')
-        second.write_text(first.read_text())
+        second.write_text(first.read_text(encoding="utf-8"), encoding="utf-8")
         jobs = []
         def execute(dialog):
             from PySide6.QtTest import QTest

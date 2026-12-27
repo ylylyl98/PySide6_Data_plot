@@ -15,7 +15,7 @@ class CenterHistoryTests(unittest.TestCase):
             stage.mkdir(parents=True)
             (stage / 'result_MCD_settings_1.json').write_text(json.dumps({
                 'workflow': 'MCD', 'source_file': 'a.csv',
-                'mcd_b': {'center_ev': 1.64, 'width_mev': 5}}))
+                'mcd_b': {'center_ev': 1.64, 'width_mev': 5}}), encoding="utf-8")
             self.assertEqual(read_center_history(root, 'a.csv'), [])
 
     def test_reads_all_revisions_and_retained_windows_without_merging_widths(self):
@@ -30,7 +30,7 @@ class CenterHistoryTests(unittest.TestCase):
                            'created_utc': f'2026-09-1{i}T12:00:00Z',
                            'mcd_b': {'center_ev': windows[0][0], 'width_mev': windows[0][1]},
                            'windows': [{'center_ev': e, 'width_mev': w} for e, w in windows]}
-                (out / f'result_MCD_settings_{i}.json').write_text(json.dumps(payload))
+                (out / f'result_MCD_settings_{i}.json').write_text(json.dumps(payload), encoding="utf-8")
             history = read_center_history(root, 'mcd/a.csv')
             self.assertEqual({(h['center_ev'], h['width_mev']) for h in history}, {(1.62, 5.), (1.66, 5.), (1.62, 10.)})
             item = next(h for h in history if (h['center_ev'], h['width_mev']) == (1.62, 5.))
@@ -47,7 +47,7 @@ class CenterHistoryTests(unittest.TestCase):
             out.mkdir(parents=True)
             for i, source in enumerate(({'source_file': 'a.csv'}, {'source_relative_path': 'mcd/two/a.csv'})):
                 payload = {'workflow': 'MCD', **source, 'mcd_b': {'center_ev': 1.64, 'width_mev': 5}}
-                (out / f'result_MCD_settings_{i}.json').write_text(json.dumps(payload))
+                (out / f'result_MCD_settings_{i}.json').write_text(json.dumps(payload), encoding="utf-8")
             self.assertEqual(read_center_history(root, 'mcd/one/a.csv'), [])
 
     def test_overlap_keeps_both_origins_without_duplicate_marker(self):

@@ -26,7 +26,7 @@ class CatalogRefreshOptimizationTests(unittest.TestCase):
             publish_cached=lambda _: None, progress=None, log=None)
 
     def write(self, name, power):
-        (self.root / name).write_text(f'Power_uW,1.4,1.5\n{power},2,3\n')
+        (self.root / name).write_text(f'Power_uW,1.4,1.5\n{power},2,3\n', encoding="utf-8")
 
     def powers(self, result):
         snapshot = next(item for item in result if isinstance(item, dict)
@@ -89,7 +89,7 @@ class CatalogRefreshOptimizationTests(unittest.TestCase):
     def test_file_no_longer_a_power_table_is_removed(self):
         self.write('a.csv', 1)
         self.refresh()
-        (self.root / 'a.csv').write_text('Power_uW,FWHM_meV\n1,2\n')
+        (self.root / 'a.csv').write_text('Power_uW,FWHM_meV\n1,2\n', encoding="utf-8")
         self.assertEqual(self.powers(self.refresh()), {})
 
     def test_worker_decodes_snapshot_only_once(self):
@@ -107,7 +107,7 @@ class CatalogRefreshOptimizationTests(unittest.TestCase):
         self.write('a.csv', 1)
         nested = self.root / 'nested'
         nested.mkdir()
-        (nested / 'b.csv').write_text('data')
+        (nested / 'b.csv').write_text('data', encoding="utf-8")
         cache = SourceCatalogCache(str(self.root), 'PL')
         original = Path.stat
         calls = []

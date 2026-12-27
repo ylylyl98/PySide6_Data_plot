@@ -65,7 +65,7 @@ class SavedBackgroundUiTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('Vbg,Vtg,740,760,780\n'
             + f'0,0,{value},{value},{value}\n'
-            + f'{1 if varying else 0},{1 if varying else 0},{value},{value},{value}\n')
+            + f'{1 if varying else 0},{1 if varying else 0},{value},{value},{value}\n', encoding="utf-8")
 
     def intent(self, kind='p', *, fixed=False, plan=None):
         window = self.window
@@ -87,7 +87,7 @@ class SavedBackgroundUiTests(unittest.TestCase):
             *({'role': 'measurement', 'source_path': str(self.root/item.measurement_file)} for item in assignments),
             *({'role': 'background', 'source_path': str(self.root/name)} for name in backgrounds)],
             'processing': {'baseline_selection': 'External', 'baseline_which': 'all',
-                           'drr_background_assignments': [item.to_dict() for item in assignments]}}))
+                           'drr_background_assignments': [item.to_dict() for item in assignments]}}), encoding="utf-8")
         return metadata
 
     def change_group(self, selected=None):

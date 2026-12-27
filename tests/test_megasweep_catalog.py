@@ -22,11 +22,11 @@ class MegasweepCatalogTests(unittest.TestCase):
     def test_candidates_include_scalar_and_optical_but_not_exports(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()
-            (root / 'optical.csv').write_text(OPTICAL)
-            (root / 'transport.csv').write_text('# acquisition\nVbg,Vtg,Current\n0,0,1e-9\n')
+            (root / 'optical.csv').write_text(OPTICAL, encoding="utf-8")
+            (root / 'transport.csv').write_text('# acquisition\nVbg,Vtg,Current\n0,0,1e-9\n', encoding="utf-8")
             output = root / 'Processed Data' / 'Megasweep'
             output.mkdir(parents=True)
-            (output / 'map.csv').write_text('x,y,z\n0,0,1\n')
+            (output / 'map.csv').write_text('x,y,z\n0,0,1\n', encoding="utf-8")
             rows = scan(root)['files']
             self.assertEqual({row['kind'] for row in rows}, {'Optical', 'Transport'})
             self.assertEqual(len(inventory(root)), 2)
@@ -36,8 +36,8 @@ class MegasweepCatalogTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             first, second = root / 'first.csv', root / 'second.csv'
-            first.write_text(OPTICAL)
-            second.write_text('X,Y,I\n0,0,3\n')
+            first.write_text(OPTICAL, encoding="utf-8")
+            second.write_text('X,Y,I\n0,0,3\n', encoding="utf-8")
             settings = QSettings(str(root / 'test.ini'), QSettings.IniFormat)
             picker = SourceCatalogBridge(settings=settings)
             try:
@@ -62,7 +62,7 @@ class MegasweepCatalogTests(unittest.TestCase):
             root=Path(folder).resolve(); current=root/'measurement'; nested=current/'nested'; other=root/'other'
             nested.mkdir(parents=True); other.mkdir()
             paths=[current/'current.csv',nested/'nested.csv',other/'other.csv']
-            for path in paths: path.write_text(OPTICAL)
+            for path in paths: path.write_text(OPTICAL, encoding="utf-8")
             settings=QSettings(str(root/'picker.ini'),QSettings.IniFormat)
             picker=SourceCatalogBridge(settings=settings)
             def wait():
@@ -102,7 +102,7 @@ class MegasweepCatalogTests(unittest.TestCase):
         def table(path, points, header=columns, run='run'):
             path.parent.mkdir(parents=True, exist_ok=True)
             rows = [f'{run},{i},PIXIS,{t},{b},{t},{b},nan,nan{flat}' for i, (t, b) in enumerate(points, 1)]
-            path.write_text('\n'.join([header, *rows, '']))
+            path.write_text('\n'.join([header, *rows, '']), encoding="utf-8")
             return path
         grid = [(round(-3 + .2 * i, 3), round(-3 + .1 * j, 3)) for i in range(20)
                 for j in (range(30) if i % 2 == 0 else reversed(range(30)))]
@@ -142,7 +142,7 @@ class MegasweepCatalogTests(unittest.TestCase):
             header = 'Vtg_set,Vbg_set,' + ','.join(f'{700 + i}' for i in range(300)) + '\n'
             for expected, points in ((True, [(t, b) for t in range(40) for b in range(100)]),
                                      (False, [(1.25 * b, b) for b in range(4000)])):
-                path.write_text(header + ''.join(f'{t},{b}{spectrum}\n' for t, b in points) + '3,4,10')
+                path.write_text(header + ''.join(f'{t},{b}{spectrum}\n' for t, b in points) + '3,4,10', encoding="utf-8")
                 read = 0
                 class Counted(Peek):
                     def _lines(self, data, *, whole):
@@ -155,7 +155,7 @@ class MegasweepCatalogTests(unittest.TestCase):
     def test_scanner_defaults_remain_recursive_for_backgrounds(self):
         from core.megasweep_catalog import source_paths
         with TemporaryDirectory() as folder:
-            root=Path(folder).resolve(); (root/'child').mkdir(); (root/'a.csv').write_text('a,b\n1,2\n'); (root/'child'/'b.csv').write_text('a,b\n1,2\n')
+            root=Path(folder).resolve(); (root/'child').mkdir(); (root/'a.csv').write_text('a,b\n1,2\n', encoding="utf-8"); (root/'child'/'b.csv').write_text('a,b\n1,2\n', encoding="utf-8")
             self.assertEqual(len(list(source_paths(root))),2)
             self.assertEqual(len(list(source_paths(root,recursive=False))),1)
             self.assertEqual(len(inventory(root,recursive=False)),1)
@@ -164,7 +164,7 @@ class MegasweepCatalogTests(unittest.TestCase):
         from time import monotonic, sleep
         with TemporaryDirectory() as folder:
             root=Path(folder).resolve(); optical=root/'optical.csv'; transport=root/'transport.csv'
-            optical.write_text(OPTICAL); transport.write_text('Vbg,Vtg,I\n0,0,1\n')
+            optical.write_text(OPTICAL, encoding="utf-8"); transport.write_text('Vbg,Vtg,I\n0,0,1\n', encoding="utf-8")
             picker=SourceCatalogBridge(settings=QSettings(str(root/'test.ini'),QSettings.IniFormat))
             def wait():
                 limit=monotonic()+10
@@ -189,7 +189,7 @@ class MegasweepCatalogTests(unittest.TestCase):
         from time import monotonic, sleep
         with TemporaryDirectory() as folder:
             root=Path(folder).resolve(); nested=root/'nested'; nested.mkdir()
-            (root/'a.csv').write_text(OPTICAL); (nested/'b.csv').write_text(OPTICAL)
+            (root/'a.csv').write_text(OPTICAL, encoding="utf-8"); (nested/'b.csv').write_text(OPTICAL, encoding="utf-8")
             picker=SourceCatalogBridge(settings=QSettings(str(root/'test.ini'),QSettings.IniFormat))
             entered=Event(); release=Event(); original=picker._scan_catalog
             def slow(folder,workflow,**kwargs):

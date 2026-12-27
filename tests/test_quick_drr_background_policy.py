@@ -150,7 +150,7 @@ def _isolated():
             def write(suffix, stamp, gate, varying=False):
                 name = prefix + suffix + '.csv'
                 path = self.root / name
-                path.write_text(f'Vbg,Vtg,740,760,780\n{gate},{gate},10,11,12\n{gate+1 if varying else gate},{gate},11,12,13\n')
+                path.write_text(f'Vbg,Vtg,740,760,780\n{gate},{gate},10,11,12\n{gate+1 if varying else gate},{gate},11,12,13\n', encoding="utf-8")
                 os.utime(path, (stamp, stamp))
                 return name
             measurement = write('TG_rep01', 1000, 0, True)

@@ -58,7 +58,7 @@ class SavedBackgroundDefaultLoadTests(unittest.TestCase):
     def write(self, name, value, *, varying=False):
         (self.root/name).write_text('Vbg,Vtg,740,760,780\n'
             + f'0,0,{value},{value},{value}\n'
-            + f'{1 if varying else 0},{1 if varying else 0},{value},{value},{value}\n')
+            + f'{1 if varying else 0},{1 if varying else 0},{value},{value},{value}\n', encoding="utf-8")
 
     def save(self, name, measurements, background, *, stamp):
         output = self.root/'Processed Data/DRR'
@@ -69,7 +69,7 @@ class SavedBackgroundDefaultLoadTests(unittest.TestCase):
         metadata.write_text(json.dumps({'operation': 'DR/R', 'sources': [
             *({'role': 'measurement', 'source_path': str(self.root/item)} for item in measurements),
             {'role': 'background', 'source_path': str(self.root/background)}],
-            'processing': {'drr_background_assignments': [item.to_dict() for item in assignments]}}))
+            'processing': {'drr_background_assignments': [item.to_dict() for item in assignments]}}), encoding="utf-8")
         os.utime(metadata, (stamp, stamp))
         return assignments
 

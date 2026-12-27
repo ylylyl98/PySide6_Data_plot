@@ -92,7 +92,7 @@ class BnEntrypointTests(unittest.TestCase):
         w.drr_selected_files = ["sample.csv"]
         w.drr_baseline_files_manual = ["sample_BNbackground.csv"]
         for name in (*w.drr_selected_files, *w.drr_baseline_files_manual):
-            (self.root / name).write_text("Vbg,Vtg,630,640,650\n0,0,100,110,120\n")
+            (self.root / name).write_text("Vbg,Vtg,630,640,650\n0,0,100,110,120\n", encoding="utf-8")
         w._drr_assignments = ()
         w._drr_assignments_automatic = False
         w._drr_background_regions = ()

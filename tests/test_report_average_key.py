@@ -30,7 +30,7 @@ class AverageKeyTests(unittest.TestCase):
         stem = stem or f"scan_avg{len(sources)}_DR_R_BN"
         dat = directory / (stem + ".dat")
         png = directory / (stem + ".png")
-        dat.write_text("Energy\t1\t2\n1\t2\t3\n2\t3\t4\n")
+        dat.write_text("Energy\t1\t2\n1\t2\t3\n2\t3\t4\n", encoding="utf-8")
         Image.new("RGB", (3, 3)).save(png)
         processing = dict(y_axis_label=scan, derivative_order=derivative, background_kind=background.lower())
         if count is not None:

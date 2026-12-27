@@ -137,7 +137,7 @@ def run(measurement, bn, output, *, gate_axis='bg', injections=False, method='de
         for name, values in (('original_drr', original_drr), ('gap_preview_drr', candidate_drr),
                              ('original_d2', original_d2), ('gap_preview_d2', candidate_d2)):
             np.savetxt(output/(name+'.dat'), np.column_stack((energy, values.T)), delimiter='\t',
-                       header=header, comments='', fmt='%.12g')
+                       header=header, comments='', fmt='%.12g', encoding="utf-8")
     cases = []
     if injections:
         for moving in (False, True):

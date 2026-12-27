@@ -32,7 +32,7 @@ def run(app):
                     if not d['branches']:
                         d['branches']=detect(d,4,d['settings'])
                         d['branches'][0]['name']='Saved branch'
-                Path(sys.argv[2]).write_text(json.dumps({'count':len(window.datasets)}))
+                Path(sys.argv[2]).write_text(json.dumps({'count':len(window.datasets)}), encoding='utf-8')
                 if Path(sys.argv[1]).exists():window.close()
     timer.timeout.connect(observe);timer.start(100)
     return original()
@@ -55,7 +55,7 @@ raise SystemExit(run_peak_analysis.main(sys.argv[3:]))
                 while time.monotonic()<deadline:
                     if process.poll() is not None:self.fail(process.communicate()[1].decode(errors='replace'))
                     try:
-                        if json.loads(ready.read_text())['count']==count:return
+                        if json.loads(ready.read_text(encoding="utf-8"))['count']==count:return
                     except (OSError,ValueError):pass
                     time.sleep(.1)
                 self.fail('Analysis process did not accept the snapshot.')

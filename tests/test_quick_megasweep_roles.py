@@ -19,11 +19,11 @@ from ui_qt.quick.megasweep_bridge import MegasweepBridge
 app = QGuiApplication([])
 with TemporaryDirectory() as directory:
     root = Path(directory).resolve(); source = root/'sample.csv'; other = root/'other.csv'
-    for p in (source, other): p.write_text('x,y,700,710\n0,0,1,2\n')
+    for p in (source, other): p.write_text('x,y,700,710\n0,0,1,2\n', encoding='utf-8')
     folders = {role:root/role for role in ('custom','p','n','bn')}
     for folder in folders.values(): folder.mkdir()
     files = {'custom':folders['custom']/'reference.csv', 'p':folders['p']/'Pback.csv', 'n':folders['n']/'Nback.csv', 'bn':folders['bn']/'BNback.csv'}
-    for path in files.values(): path.write_text('700,710\n1,2\n')
+    for path in files.values(): path.write_text('700,710\n1,2\n', encoding='utf-8')
     settings_path = root/'settings.ini'; sessions = root/'sessions'
     bridge = MegasweepBridge(settings=QSettings(str(settings_path), QSettings.IniFormat), session_directory=sessions)
     try:

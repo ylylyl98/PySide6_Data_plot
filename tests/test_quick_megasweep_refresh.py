@@ -289,14 +289,14 @@ def main(temp, part):
                 assert not catalog.snapshot["busy"]
             spin(1.2)
         settle(lambda: (root / "Initial Data" / "REF" / f"YZ900_point_{time.monotonic_ns()}.csv").write_text(
-            "Vbg,730,731\n0,1,2\n"), 4)
+            "Vbg,730,731\n0,1,2\n", encoding="utf-8"), 4)
         with tables["PIXIS"].open("a", encoding="utf-8") as stream:
             line = tables["PIXIS"].read_text(encoding="utf-8").splitlines()[-1]
             settle(lambda: (stream.write(line + "\n"), stream.flush()), 4)
         assert not any(seen()) and not counts["scan"], (seen(), counts)
         # A single sweep is looked at once, and nothing on the screen changes.
         (scans / "YZ900_single_sweep.csv").write_text(
-            "Vbg_set,Vtg_set,730,731\n" + "".join(f"{i},0,1,2\n" for i in range(9)))
+            "Vbg_set,Vtg_set,730,731\n" + "".join(f"{i},0,1,2\n" for i in range(9)), encoding="utf-8")
         spin(2)
         assert counts["scan"] == 1 and not any(seen()), (seen(), counts)
         # A new scan is one new row.

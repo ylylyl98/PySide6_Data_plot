@@ -43,7 +43,7 @@ class GroupBnChoiceTests(unittest.TestCase):
                        started_utc=datetime.fromtimestamp((self.root/name).stat().st_mtime, timezone.utc).isoformat(),
                        run_id='six-measurement-run' if name in self.selected else 'reference-run',
                        experiment_id='experiment-A') for name in (*self.selected, self.bn1, self.bn2)]
-        (self.root/'capture.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events))+'\n')
+        (self.root/'capture.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events))+'\n', encoding="utf-8")
         self.plan = build_bn_match_plan(self.root, self.selected)
         self.assertTrue(self.plan.ready, self.plan.resolution.reason)
         self.assertEqual([a.baseline_files for a in self.plan.resolution.assignments],
@@ -78,7 +78,7 @@ class GroupBnChoiceTests(unittest.TestCase):
         rows = ['Vbg,Vtg,'+','.join(str(value) for value in range(740, 771))]
         rows.extend(f'{i if varying else 0},{i if varying else 0},'+','.join([str(value)]*31)
                     for i, value in enumerate(intensities))
-        (self.root/name).write_text('\n'.join(rows)+'\n')
+        (self.root/name).write_text('\n'.join(rows)+'\n', encoding="utf-8")
         os.utime(self.root/name, (stamp, stamp))
         return name
 

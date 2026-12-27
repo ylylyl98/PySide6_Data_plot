@@ -149,7 +149,7 @@ def _run_isolated():
             values = 10 + (1 + gate[:, None] * .08) * shape[None, :]
             path = self.root / "sample_PL.csv"
             np.savetxt(path, np.column_stack((gate * .5, gate, values)), delimiter=",",
-                       header="Vbg,Vtg," + ",".join(map(str, wave)), comments="")
+                       header="Vbg,Vtg," + ",".join(map(str, wave)), comments="", encoding="utf-8")
             return path
 
         def load(self, workflow, source):

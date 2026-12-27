@@ -38,7 +38,7 @@ class LoadCancellationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             files = ['a.csv', 'b.csv', 'c.csv']
             for name in files:
-                Path(folder, name).write_text('Vbg,Vtg,600,700\n0,0,10,20\n1,1,20,40\n')
+                Path(folder, name).write_text('Vbg,Vtg,600,700\n0,0,10,20\n1,1,20,40\n', encoding="utf-8")
             parsed = []
             original = P._parse_raw_spectrum
             def parse(path):
@@ -137,7 +137,7 @@ class LoadCancellationTests(unittest.TestCase):
                 for name in ['a.csv', 'a2.csv', 'b.csv']:
                     Path(folder, name).write_text(
                         'Vbg,Vtg,600,620,640,660,680,700,720\n'
-                        '0,0,10,12,14,16,18,20,22\n1,1,20,24,28,32,36,40,44\n')
+                        '0,0,10,12,14,16,18,20,22\n1,1,20,24,28,32,36,40,44\n', encoding="utf-8")
                 original = P._parse_raw_spectrum
                 def parse(path):
                     name = Path(path).name
@@ -306,7 +306,7 @@ class LoadCancellationTests(unittest.TestCase):
                 for name in files:
                     Path(folder, name).write_text(
                         'Vbg,Vtg,600,620,640,660,680,700,720\n'
-                        '0,0,10,12,14,16,18,20,22\n1,1,20,24,28,32,36,40,44\n')
+                        '0,0,10,12,14,16,18,20,22\n1,1,20,24,28,32,36,40,44\n', encoding="utf-8")
                 parsed = []
                 errors = []
                 original = P._parse_raw_spectrum

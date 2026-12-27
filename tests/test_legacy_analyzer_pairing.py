@@ -24,7 +24,7 @@ class LegacyAnalyzerPairingTests(unittest.TestCase):
             names += ['yz212_p7_deg24_doping=-1_690nm_003.csv',
                       'yz212_p7_deg69_doping=-2_690nm_002.csv']
             for i, name in enumerate(names):
-                Path(folder, name).write_text(f'Power_uW,1.4,1.5\n{1+i/10},2,3\n{2+i/10},4,5\n')
+                Path(folder, name).write_text(f'Power_uW,1.4,1.5\n{1+i/10},2,3\n{2+i/10},4,5\n', encoding="utf-8")
             sources = get_power_series_sources(folder, names)
             for refs in ({'in_k': 0, 'out_k': 24, 'out_kp': 69},
                          {'in_k': 0, 'out_k': 0, 'out_kp': 45}):

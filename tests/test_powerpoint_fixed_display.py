@@ -127,10 +127,10 @@ def isolated():
             from core.pptx_figure_index import FigureIndex
             from ui_qt.quick.application_bridge import QuickApplicationBridge
             folder=Path(self.tmp.name)/'Processed Data'/'DRR';folder.mkdir(parents=True)
-            dat=folder/'map.dat';dat.write_text('X\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n4\t4\t5\t6\n')
+            dat=folder/'map.dat';dat.write_text('X\t-1\t0\t1\n1\t1\t2\t3\n2\t2\t3\t4\n3\t3\t4\t5\n4\t4\t5\t6\n', encoding="utf-8")
             png=folder/'map.png';Image.new('RGB',(10,10),'red').save(png)
             (folder/'map.metadata.json').write_text(json.dumps({'operation':'DR/R','outputs':[png.name,dat.name],
-                'figures':{png.name:{'data_file':dat.name,'plot':asdict(self.params),'role':'second'}}}))
+                'figures':{png.name:{'data_file':dat.name,'plot':asdict(self.params),'role':'second'}}}), encoding="utf-8")
             record=FigureIndex(self.tmp.name).find_png(png)[0]
             bridge=QuickApplicationBridge(settings=self.settings)
             self.addCleanup(bridge.close)

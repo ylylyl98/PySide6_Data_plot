@@ -104,7 +104,7 @@ class DrrBackgroundUiTests(unittest.TestCase):
         fixture = tempfile.TemporaryDirectory()
         self.addCleanup(fixture.cleanup)
         self.window.current_folder = fixture.name
-        Path(fixture.name, 'measurement.csv').write_text('synthetic fixture')
+        Path(fixture.name, 'measurement.csv').write_text('synthetic fixture', encoding="utf-8")
         self.window.drr_selected_files = ["measurement.csv"]
         self.window.loaded = LoadedState(
             mode="DRR", folder=self.window.current_folder,

@@ -29,7 +29,7 @@ class CatalogLightweightImportTests(unittest.TestCase):
                 raw = root/'Initial Data'/'PL'
                 raw.mkdir(parents=True)
                 source = raw/'sample_1.6KPL_730nmc.csv'
-                source.write_text('Vbg,Vtg,730,731\\n0,0,1,2\\n')
+                source.write_text('Vbg,Vtg,730,731\\n0,0,1,2\\n', encoding='utf-8')
                 history = root/'Processed Data'/'PL'
                 history.mkdir(parents=True)
                 (history/'saved.metadata.json').write_text(json.dumps(dict(workflow='PL',
@@ -45,7 +45,7 @@ class CatalogLightweightImportTests(unittest.TestCase):
                 drr.mkdir(parents=True)
                 (drr/'saved.metadata.json').write_text(json.dumps(dict(operation='DR/R',
                     processing=dict(derivative_order=0))))
-                (drr/'saved.dat').write_text('X\\t0\\n1\\t2\\n')
+                (drr/'saved.dat').write_text('X\\t0\\n1\\t2\\n', encoding='utf-8')
                 rows = _saved_drr_rows(root)
                 assert len(rows) == 1 and rows[0]['saved']
                 assert not blocked.intersection(sys.modules)

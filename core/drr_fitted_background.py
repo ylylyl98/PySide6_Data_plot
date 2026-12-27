@@ -511,7 +511,7 @@ def export_references(folder, references):
         try:
             header = 'Photon energy(eV)\t' + '\t'.join(f'{value:.12g}' for value in reference.gate)
             np.savetxt(temporary, np.column_stack([reference.energy, reference.background().T]), delimiter='\t',
-                       header=header, comments='', fmt='%.12g')
+                       header=header, comments='', fmt='%.12g', encoding="utf-8")
             temporary.replace(path)
             temporary.write_text(json.dumps(dict(operation='Fitted background', processing=payload,
                 plot=dict(title='Fitted background', ylabel=reference.gate_label, cbar_label='Background (counts)')),

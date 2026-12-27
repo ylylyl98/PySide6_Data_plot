@@ -39,7 +39,7 @@ def isolated():
             prefix='YZ383_p2n1_9T_1.67KREF_730nmc_0p3sx10_RotIn94deg_'
             def write(name, stamp, gate=0, varying=False):
                 path=self.root/name
-                path.write_text(f'Vbg,Vtg,740,760,780\n{gate},{gate},10,11,12\n{gate+int(varying)},{gate},11,12,13\n')
+                path.write_text(f'Vbg,Vtg,740,760,780\n{gate},{gate},10,11,12\n{gate+int(varying)},{gate},11,12,13\n', encoding="utf-8")
                 os.utime(path,(stamp,stamp)); return name
             measurement=write(prefix+'TG_rep01.csv',1000,varying=True)
             context=BackgroundContext(str(self.root),(measurement,))
@@ -124,7 +124,7 @@ def isolated():
             prefix='YZ383_p2n1_9T_1.67KREF_730nmc_0p3sx10_RotIn94deg_'
             def write(name, stamp, varying=False, grid='740,760,780'):
                 path=self.root/name
-                path.write_text(f'Vbg,Vtg,{grid}\n0,0,10,11,12\n{int(varying)},0,11,12,13\n')
+                path.write_text(f'Vbg,Vtg,{grid}\n0,0,10,11,12\n{int(varying)},0,11,12,13\n', encoding="utf-8")
                 os.utime(path,(stamp,stamp)); return name
             measurement=write(prefix+'TG_rep01.csv',1000,True)
             first=write(prefix+'BNbackground_01.csv',900)

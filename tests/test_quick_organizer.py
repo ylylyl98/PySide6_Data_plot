@@ -183,7 +183,7 @@ def _isolated():
         def test_failed_primary_cw_still_exports_complete_method_failure_diagnostics(self):
             self.bridge._all_records=[replace(record,increasing_slope_per_t=1.,decreasing_slope_per_t=1.) for record in self.bridge._all_records];self.bridge._regroup();self.cw_if_failed()
             self.assertFalse(self.bridge._cw["results"]);self.assertEqual(len(self.bridge._cw["method_comparison"]),6)
-            self.bridge.invoke("export-methods");self.wait();metadata=json.loads(Path(next(path for path in self.bridge.snapshot["resultPaths"] if path.endswith(".json"))).read_text())
+            self.bridge.invoke("export-methods");self.wait();metadata=json.loads(Path(next(path for path in self.bridge.snapshot["resultPaths"] if path.endswith(".json"))).read_text(encoding="utf-8"))
             self.assertEqual(len(metadata["rows"]),6);self.assertTrue(all(row["theta_k"] is None for row in metadata["rows"]))
         def cw_if_failed(self):self.bridge.setParameter("view","cw");self.wait()
         def test_field_refit_and_scan_preserve_requested_asymmetric_range(self):
@@ -218,7 +218,7 @@ def _isolated():
             self.assertEqual({row["temperature_k"] for row in self.bridge._scan["rows"]},{15.,25.})
             self.bridge.invoke("export-scan");self.wait()
             paths=self.bridge.snapshot["resultPaths"]
-            metadata=json.loads(Path(next(path for path in paths if Path(path).name=="scan.json")).read_text())
+            metadata=json.loads(Path(next(path for path in paths if Path(path).name=="scan.json")).read_text(encoding="utf-8"))
             self.assertEqual(metadata["parameters"]["temperatureMin"],10.)
             self.assertEqual({row["temperature_k"] for row in metadata["rows"]},{15.,25.})
         def test_range_scan_input_changes_discard_late_worker_completion(self):
@@ -246,7 +246,7 @@ def _isolated():
             with self.assertRaises(ValueError):self.bridge._theta_entries()
         def test_scientific_exports_include_cw_curves_and_theta_diagnostics(self):
             self.cw();self.bridge.invoke("export-cw");self.wait();paths=self.bridge.snapshot["resultPaths"]
-            self.assertTrue(any(Path(path).name=="fit.json" for path in paths));metadata=json.loads(Path(next(path for path in paths if Path(path).name=="fit.json")).read_text())
+            self.assertTrue(any(Path(path).name=="fit.json" for path in paths));metadata=json.loads(Path(next(path for path in paths if Path(path).name=="fit.json")).read_text(encoding="utf-8"))
             self.assertIn("mcd_curves_index",metadata);self.assertTrue(any(Path(path).name=="method_comparison.png" for path in paths))
             self.bridge.invoke("check-all");self.bridge.setParameter("thetaSensitivity",False);self.bridge.invoke("compare-theta");self.wait();self.bridge.invoke("export-theta");self.wait()
             self.assertTrue(any(Path(path).name=="comparison.json" for path in self.bridge.snapshot["resultPaths"]))

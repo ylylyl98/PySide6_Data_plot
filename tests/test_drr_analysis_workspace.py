@@ -52,9 +52,9 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / 'sample_TG-1.087BG=18.csv'
-            path.write_text('Vbg,Vtg,700,710,720,730,740\n0,18,2,4,6,4,2\n1,19.087,4,8,12,8,4\n')
+            path.write_text('Vbg,Vtg,700,710,720,730,740\n0,18,2,4,6,4,2\n1,19.087,4,8,12,8,4\n', encoding="utf-8")
             bg = root / 'background.csv'
-            bg.write_text('Vbg,Vtg,700,710,720,730,740\n0,0,1,2,3,2,1\n0,0,3,6,9,6,3\n')
+            bg.write_text('Vbg,Vtg,700,710,720,730,740\n0,0,1,2,3,2,1\n0,0,3,6,9,6,3\n', encoding="utf-8")
             before = {p.name: p.read_bytes() for p in root.iterdir()}
             external = workspace.load_dataset(path, [bg])
             first = workspace.load_dataset(path, [], background_mode='self_first')
@@ -67,7 +67,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(before, {p.name: p.read_bytes() for p in root.iterdir()})
             with self.assertRaises(ValueError):
                 workspace.load_dataset(path, [])
-            bg.write_text('Vbg,Vtg,700,710,720,730,741\n0,0,1,2,3,2,1\n')
+            bg.write_text('Vbg,Vtg,700,710,720,730,741\n0,0,1,2,3,2,1\n', encoding="utf-8")
             with self.assertRaises(ValueError):
                 workspace.load_dataset(path, [bg])
 

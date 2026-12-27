@@ -35,7 +35,7 @@ class PnMatchingTests(unittest.TestCase):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f'Vbg,Vtg,{columns}\n{gate},{gate},10,11,12\n'
-                        f'{gate+1 if varying else gate},{gate},11,12,13\n')
+                        f'{gate+1 if varying else gate},{gate},11,12,13\n', encoding="utf-8")
         os.utime(path, (stamp, stamp))
         return name
 
@@ -175,7 +175,7 @@ class PnMatchingTests(unittest.TestCase):
                        started_utc=datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                        output={'file': name})
                   for name, stamp in ((self.measurement, 1000), (first, 500), (second, 990))]
-        (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)))
+        (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)), encoding="utf-8")
         plan = self.plan()
         self.assertEqual(plan.rows[0].baseline_file, second)
         self.assertEqual(plan.rows[0].timing_basis, 'capture_started_utc')
@@ -191,7 +191,7 @@ class PnMatchingTests(unittest.TestCase):
                     started_utc=datetime.fromtimestamp(stamp, timezone.utc).isoformat())
                     for name, stamp, run in ((self.measurement, 1000, 'run-A'),
                         (second, 2000, 'run-A'), (early, 900, 'reference'), (late, 1900, 'reference'))]
-                (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)))
+                (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)), encoding="utf-8")
                 plan = self.plan(kind, selected=(self.measurement, second), candidate_files=(early, late))
                 self.assertTrue(plan.ready)
                 self.assertEqual([row.baseline_file for row in plan.rows], [early, late])
@@ -210,7 +210,7 @@ class PnMatchingTests(unittest.TestCase):
             events = [dict(event='capture_started', output={'file': name}, experiment_id='experiment-A',
                 started_utc=datetime.fromtimestamp(1000 + i * 10, timezone.utc).isoformat(),
                 **({'run_id': 'run-A'} if verified else {})) for i, name in enumerate(names)]
-            (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)))
+            (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)), encoding="utf-8")
         write_log(False)
         plan = self.plan(selected=names[:-1], candidate_files=(background,))
         self.assertEqual(plan.batches, ())
@@ -224,7 +224,7 @@ class PnMatchingTests(unittest.TestCase):
         valid = self.write('Pbackground_good', 900)
         incompatible = self.write('Pbackground_wrong_point', 1000, prefix=self.prefix.replace('p2n1', 'p3n1'))
         event = dict(event='capture_started', started_utc='bad timestamp', output={'file': incompatible})
-        (self.root / 'run.experiment.events.jsonl').write_text(json.dumps(event))
+        (self.root / 'run.experiment.events.jsonl').write_text(json.dumps(event), encoding="utf-8")
         plan = self.plan()
         self.assertTrue(plan.ready)
         self.assertEqual(plan.rows[0].baseline_file, valid)
@@ -264,7 +264,7 @@ class PnMatchingTests(unittest.TestCase):
     def test_composite_metadata_tamper_is_not_eligible(self):
         p, n = self.write('Pbackground', 900), self.write('Nbackground', 920, gate=10)
         name = self.composite('saved', p, n)
-        (self.root / name).with_suffix('.metadata.json').write_text('{}')
+        (self.root / name).with_suffix('.metadata.json').write_text('{}', encoding="utf-8")
         self.assertFalse(self.plan('pn').ready)
 
     def test_composite_sidecar_change_during_matching_invalidates_plan(self):
@@ -272,7 +272,7 @@ class PnMatchingTests(unittest.TestCase):
         self.composite('saved', p, n)
         def changing_reader(path):
             result = read_composite_background(path)
-            with Path(path).with_suffix('.metadata.json').open('a') as stream:
+            with Path(path).with_suffix('.metadata.json').open('a', encoding="utf-8") as stream:
                 stream.write(' ')
             return result
         with patch('core.drr_pn_matching.read_composite_background', side_effect=changing_reader):
@@ -306,7 +306,7 @@ class PnMatchingTests(unittest.TestCase):
             prepare_pn_confirmation(plan)
         prepared = prepare_pn_confirmation(plan, warnings_acknowledged=True)
         self.assertTrue(confirmation_is_current(prepared))
-        with (self.root / background).open('a') as stream:
+        with (self.root / background).open('a', encoding="utf-8") as stream:
             stream.write('\n')
         self.assertFalse(confirmation_is_current(prepared))
         self.assertFalse(plan_is_current(plan))
@@ -329,7 +329,7 @@ class PnMatchingTests(unittest.TestCase):
         p, n = self.write('Pbackground', 900), self.write('Nbackground', 920, gate=10)
         name = self.composite('saved', p, n)
         prepared = prepare_pn_confirmation(self.plan('pn'), warnings_acknowledged=True)
-        with (self.root / name).with_suffix('.metadata.json').open('a') as stream:
+        with (self.root / name).with_suffix('.metadata.json').open('a', encoding="utf-8") as stream:
             stream.write(' ')
         self.assertFalse(confirmation_is_current(prepared))
 
@@ -337,7 +337,7 @@ class PnMatchingTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         external = Path(temporary.name) / (self.prefix + 'Pbackground.csv')
-        external.write_text('Vbg,Vtg,740,760,780\n-10,-10,10,11,12\n-10,-10,11,12,13\n')
+        external.write_text('Vbg,Vtg,740,760,780\n-10,-10,10,11,12\n-10,-10,11,12,13\n', encoding="utf-8")
         plan = self.plan(candidate_files=(str(external),))
         self.assertTrue(plan.ready)
         self.assertEqual(Path(plan.rows[0].baseline_file), external.resolve())

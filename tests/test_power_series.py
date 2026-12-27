@@ -75,7 +75,7 @@ class PowerSeriesLoaderExportTests(unittest.TestCase):
             )
             expected = Path(tmp) / "Processed Data" / "Power Dependence" / "rot2145_PowerDep"
             self.assertEqual(paths["dat"].parent, expected)
-            metadata = json.loads(paths["dat"].with_suffix(".metadata.json").read_text())
+            metadata = json.loads(paths["dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["package"], "rot2145_PowerDep")
             self.assertEqual(metadata["processing"]["group_key"], "rot2145")
             self.assertEqual(metadata["processing"]["power_values_uW"], [10.0])
@@ -236,7 +236,7 @@ class PowerSeriesLoaderExportTests(unittest.TestCase):
                 y_axis_log=True,
             )
             self.assertTrue(paths["png"].name.endswith("_PowerDep_YLog.png"))
-            text = paths["dat"].read_text()
+            text = paths["dat"].read_text(encoding="utf-8")
             lines = text.splitlines()
             data_lines = [line for line in lines if not line.startswith("#")]
             self.assertIn("# mode=Power Dependent", lines)
@@ -352,12 +352,12 @@ class PowerSeriesLoaderExportTests(unittest.TestCase):
             self.assertIn("KK_dat", paths)
             self.assertIn("KKp_dat", paths)
             for key in ("KK_dat", "KKp_dat", "VP_dat"):
-                text = paths[key].read_text()
+                text = paths[key].read_text(encoding="utf-8")
                 lines = text.splitlines()
                 self.assertTrue(lines[0].startswith("# mode=Power Dependent"))
                 self.assertIn("Photon energy\t10\t20", lines)
-            self.assertIn("1\t0.33\t0.33", paths["VP_dat"].read_text())
-            metadata = json.loads(paths["VP_dat"].with_suffix(".metadata.json").read_text())
+            self.assertIn("1\t0.33\t0.33", paths["VP_dat"].read_text(encoding="utf-8"))
+            metadata = json.loads(paths["VP_dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["workflow"], "Power Dependent VP")
             self.assertEqual(metadata["dataset_type"], "derived_analysis_2d")
             self.assertEqual(metadata["processing"]["kk_group_key"], "rot2145")

@@ -91,13 +91,13 @@ class WorkflowPaletteTests(unittest.TestCase):
                 bridge.selectWorkflow("drr")
                 path = root / ("sample." + sys.argv[2])
                 if path.suffix == ".dat":
-                    path.write_text("X\t0\t1\n" + "".join(f"{i}\t{i}\t{i+1}\n" for i in range(1, 26)))
+                    path.write_text("X\t0\t1\n" + "".join(f"{i}\t{i}\t{i+1}\n" for i in range(1, 26)), encoding='utf-8')
                     bridge.selectFiles([QUrl.fromLocalFile(str(path))])
                     wait(lambda: not bridge._pending and not bridge._busy)
                     assert bridge.snapshot["derivativeAvailable"], bridge.snapshot["status"]
                     assert not {"core.data_io", "core.processing_run", "pandas"}.intersection(sys.modules)
                 else:
-                    path.write_text("Vbg,Vtg,730,731\n0,0,1,2\n1,2,3,4\n")
+                    path.write_text("Vbg,Vtg,730,731\n0,0,1,2\n1,2,3,4\n", encoding='utf-8')
                     bridge.setSourcePath(str(root))
                     bridge.invoke("select-files")
                     wait(lambda: bridge._drr_preload is not None)

@@ -73,7 +73,7 @@ def _isolated():
             self.files = tuple(f"sample_TG_rep{i:02d}.csv" for i in range(4))
             self.background = "reference_BNbackground.csv"
             for index, name in enumerate((*self.files, self.background)):
-                with (self.root/name).open("w", newline="") as stream:
+                with (self.root/name).open("w", newline="", encoding="utf-8") as stream:
                     writer = csv.writer(stream)
                     writer.writerow(["Vbg", "Vtg", *self.columns])
                     for gate in range(9):
@@ -358,7 +358,7 @@ def _isolated():
             before, scope = bridge._cube, bridge._bn_scope()
             with patch("core.drr_bn_service.compare_bn_group", return_value=self.payload()):
                 outcome = self.check(bridge._drr_request())
-            with (self.root/self.files[0]).open("a") as stream:
+            with (self.root/self.files[0]).open("a", encoding="utf-8") as stream:
                 stream.write("\n")
             bridge._bn_finished(scope, outcome, 0.)
             self.assertIs(bridge._cube, before)

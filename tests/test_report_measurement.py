@@ -148,7 +148,7 @@ class MeasurementTests(unittest.TestCase):
         nas.set_publish_html(self.cfg, self.rid, False)
         marker = self.base / watch.MARKER_NAME
         session = "a" * 32
-        marker.write_text(session)
+        marker.write_text(session, encoding="utf-8")
         checks = []
         now = 0
 

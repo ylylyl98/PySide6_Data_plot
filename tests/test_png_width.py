@@ -149,7 +149,7 @@ class PngWidthTests(unittest.TestCase):
             for path, size in ((first['png'], (1200, 930)), (wide['png'], (2400, 930))):
                 with Image.open(path) as image:
                     self.assertEqual(image.size, size)
-            metadata = json.loads(wide['dat'].with_suffix('.metadata.json').read_text())
+            metadata = json.loads(wide['dat'].with_suffix('.metadata.json').read_text(encoding="utf-8"))
             self.assertEqual(metadata['plot']['png_width_scale'], 2.)
             repeated = export.export_drr_png_and_dat(params=replace(params, png_width_scale=2.), **kwargs)
             self.assertEqual(repeated['png'], wide['png'])

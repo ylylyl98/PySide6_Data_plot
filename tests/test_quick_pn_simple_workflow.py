@@ -79,7 +79,7 @@ def _isolated():
             if constant is None:
                 data += 5*gate[:, None]
             np.savetxt(path, np.column_stack((gate, gate, data)), delimiter=',',
-                       header='Vbg,Vtg,' + ','.join(map(str, wave)), comments='')
+                       header='Vbg,Vtg,' + ','.join(map(str, wave)), comments='', encoding="utf-8")
             return path
 
         def select(self, *paths):
@@ -172,7 +172,7 @@ def _isolated():
         def test_generated_version_rechecks_sources_before_apply(self):
             self.bg.setPnMode('create')
             self.generate()
-            with self.p.open('a') as stream:
+            with self.p.open('a', encoding="utf-8") as stream:
                 stream.write('\n')
             self.bg.invoke('pn-apply')
             self.wait()

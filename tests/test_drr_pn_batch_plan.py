@@ -21,7 +21,7 @@ class BatchPlanTests(unittest.TestCase):
         name = (prefix or self.prefix) + suffix + '.csv'
         path = self.root / name
         path.write_text('Vbg,Vtg,' + columns + '\n' + ''.join(
-            f'{gate+i if varying else gate},{gate},10,11,12\n' for i in range(4)))
+            f'{gate+i if varying else gate},{gate},10,11,12\n' for i in range(4)), encoding="utf-8")
         os.utime(path, (stamp, stamp))
         return name
     def logs(self, pairs, verified=True):
@@ -29,7 +29,7 @@ class BatchPlanTests(unittest.TestCase):
             started_utc=datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
             **({'run_id': 'run' if measurement else 'source'} if verified else {}))
             for name, stamp, measurement in pairs]
-        (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)))
+        (self.root / 'run.experiment.events.jsonl').write_text('\n'.join(map(json.dumps, events)), encoding="utf-8")
     def test_verified_temporal_segments_pairing_and_single_route(self):
         m = [self.csv(f'TG_rep0{i}', 1000*i, 0, True) for i in range(1, 5)]
         p = [self.csv(f'Pbackground_00{i}', 1000*i-200, -10) for i in (1, 3)]
@@ -49,11 +49,11 @@ class BatchPlanTests(unittest.TestCase):
         (self.root / 'Processed Data' / 'DRR').mkdir(parents=True)
         self.assertTrue(pn_batch_plan_is_current(changed))
         new_log = self.root / 'new.experiment.events.jsonl'
-        new_log.write_text('')
+        new_log.write_text('', encoding="utf-8")
         self.assertFalse(pn_batch_plan_is_current(changed))
         new_log.unlink()
         self.assertTrue(pn_batch_plan_is_current(changed))
-        (self.root / p[0]).write_text('changed')
+        (self.root / p[0]).write_text('changed', encoding="utf-8")
         self.assertFalse(pn_batch_plan_is_current(changed))
     def test_selected_background_event_splits_same_pair_training(self):
         a = self.csv('TG_rep01', 1000, 0, True)
@@ -123,7 +123,7 @@ class BatchPlanTests(unittest.TestCase):
         p = self.csv('Pbackground', 900, -10)
         n = self.csv('Nbackground', 900, 10)
         path = self.root / n
-        with path.open('a') as stream:
+        with path.open('a', encoding="utf-8") as stream:
             stream.write('10,10,10,11,12\n10,10,10,11,12\n')
         plan = build_pn_batch_plan(self.root, (a,), p_candidates=(p,), n_candidates=(n,))
         self.assertFalse(plan.ready)

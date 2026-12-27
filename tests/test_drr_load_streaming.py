@@ -41,9 +41,9 @@ class DrrLoadStreamingTests(unittest.TestCase):
     def test_common_and_heterogeneous_loads_keep_measured_coordinates(self):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, 'a.csv').write_text(
-                'Vbg,Vtg,Vbias,600,700\n2,2,1.015,30,60\n1,1,.990,20,40\n0,0,.965,10,20\n')
+                'Vbg,Vtg,Vbias,600,700\n2,2,1.015,30,60\n1,1,.990,20,40\n0,0,.965,10,20\n', encoding="utf-8")
             Path(folder, 'b.csv').write_text(
-                'Vbg,Vtg,Vbias,600,700\n0,0,.965,20,40\n1,1,.990,30,60\n2,2,1.015,40,80\n')
+                'Vbg,Vtg,Vbias,600,700\n0,0,.965,20,40\n1,1,.990,30,60\n2,2,1.015,40,80\n', encoding="utf-8")
             for second_mode in ['Self (last frame)', 'Self (first frame)']:
                 with self.subTest(second_mode=second_mode):
                     assignments = (DrrMeasurementAssignment('a.csv'),
@@ -60,9 +60,9 @@ class DrrLoadStreamingTests(unittest.TestCase):
     def test_load_rejects_conflicting_coordinate_between_reference_knots(self):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, 'a.csv').write_text(
-                'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n2,2,2,20,40\n')
+                'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n2,2,2,20,40\n', encoding="utf-8")
             Path(folder, 'b.csv').write_text(
-                'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n1,1,.5,15,30\n2,2,2,20,40\n')
+                'Vbg,Vtg,Vbias,600,700\n0,0,0,10,20\n1,1,.5,15,30\n2,2,2,20,40\n', encoding="utf-8")
             cube = loader.load_drr_avg(folder, ['a.csv', 'b.csv'], bg_mode='self_last', y_axis='tg')
         self.assertTrue(hasattr(cube, 'gate_coordinates'), 'Loaded cube discarded measured coordinates')
         self.assertNotIn('Bias', cube.gate_coordinates)
@@ -72,7 +72,7 @@ class DrrLoadStreamingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for index in range(6):
                 Path(folder, f'{index}.csv').write_text(
-                    f'Vbg,Vtg,600,700\n0,0,{10 + index},{20 + index}\n1,1,20,40\n')
+                    f'Vbg,Vtg,600,700\n0,0,{10 + index},{20 + index}\n1,1,20,40\n', encoding="utf-8")
             files = [f'{index}.csv' for index in range(6)]
             for heterogeneous in [False, True]:
                 with self.subTest(heterogeneous=heterogeneous), patch.object(

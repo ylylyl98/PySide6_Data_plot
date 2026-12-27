@@ -92,7 +92,7 @@ def _run_isolated():
             values = 130 + offset + 15 * gate[:, None] + 4 * profile[None, :] ** 2
             path = self.raw / name
             np.savetxt(path, np.column_stack((gate * .5, gate, values)), delimiter=",",
-                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="")
+                header="Vbg,Vtg," + ",".join(map(str, wave)), comments="", encoding="utf-8")
             return path.resolve()
 
         def dat(self, name, offset=0.):

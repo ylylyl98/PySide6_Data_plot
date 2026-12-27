@@ -59,7 +59,7 @@ class PnBackgroundDialogTests(unittest.TestCase):
         header = "Vbg,Vtg," + ",".join(f"{v:.17g}" for v in wave)
         rows = [f"{gate},0," + ",".join(f"{v:.17g}" for v in values[::-1] * scale)
                 for gate, scale in ((0, 1), (1, 1.1))]
-        (self.root / name).write_text("\n".join([header, *rows]) + "\n")
+        (self.root / name).write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
 
     def save(self, *, used=True):
         key = self.store.prepare(self.pair, settings=default_settings(), algorithm_version=ALGORITHM_VERSION)
@@ -219,10 +219,10 @@ class PnBackgroundDialogTests(unittest.TestCase):
             for role, offset in (("P", 0.), ("N", 30.)):
                 name = self.pname.replace("Pbackground", f"{role}background_{suffix}")
                 self.write(name, 100. if role == "P" else 110.)
-                lines = (self.root / name).read_text().splitlines()
+                lines = (self.root / name).read_text(encoding="utf-8").splitlines()
                 gate = "-5,-5" if role == "P" else "5,5"
                 rows = [gate + "," + line.split(",", 2)[2] for line in lines[1:]]
-                (self.root / name).write_text("\n".join([lines[0], *(rows * 2)]) + "\n")
+                (self.root / name).write_text("\n".join([lines[0], *(rows * 2)]) + "\n", encoding="utf-8")
                 names[role, suffix] = name
                 sign = -5. if role == "P" else 5.
                 entries.append(DrrSource(name, name, suffix, "2026-10-20", stamp+offset, True,
@@ -622,8 +622,8 @@ class PnBackgroundDialogTests(unittest.TestCase):
         from core.drr_pn_reconstruction.io import generate_from_files
         from core.drr_pn_reconstruction.pipeline import GENERALIZED_ALGORITHM_VERSION, GENERALIZED_PROTOCOL
         for name in (self.pname, self.nname):
-            lines = (self.root / name).read_text().splitlines()
-            (self.root / name).write_text("\n".join([lines[0], *lines[1:], *lines[1:]]) + "\n")
+            lines = (self.root / name).read_text(encoding="utf-8").splitlines()
+            (self.root / name).write_text("\n".join([lines[0], *lines[1:], *lines[1:]]) + "\n", encoding="utf-8")
         training = (self.sample, self.sample.replace("sample", "sample_repeat2"))
         self.write(training[1], 126)
         code = self.root / "test_reconstruction_kernel.py"
@@ -1048,8 +1048,8 @@ class PnBackgroundDialogTests(unittest.TestCase):
 
     def test_incompatible_complete_grid_disables_use_instead_of_truncating_preview(self):
         version = self.save()
-        text = (self.root / self.sample).read_text().splitlines()
-        (self.root / self.sample).write_text("\n".join(",".join(line.split(",")[:-1]) for line in text) + "\n")
+        text = (self.root / self.sample).read_text(encoding="utf-8").splitlines()
+        (self.root / self.sample).write_text("\n".join(",".join(line.split(",")[:-1]) for line in text) + "\n", encoding="utf-8")
         dialog = self.dialog()
         self.choose(dialog)
         self.assertIsNotNone(dialog._current)

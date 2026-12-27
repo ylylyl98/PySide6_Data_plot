@@ -57,7 +57,7 @@ class PowerCombineTests(unittest.TestCase):
                 folder, cube=cube, params=params, records=records,
                 group_key="csv::combined.csv", y_axis_log=False)
             self.assertTrue(paths["png"].is_file())
-            metadata = json.loads(paths["dat"].with_suffix(".metadata.json").read_text())
+            metadata = json.loads(paths["dat"].with_suffix(".metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["processing"]["source_provenance"][1], records[1].source_provenance)
             with self.assertRaises(FileExistsError):
                 save_combined_power_sweep(path, result)
@@ -104,9 +104,9 @@ class PowerWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.window.current_folder = folder
             root = Path(folder)
-            (root / 'sweep.csv').write_text('Power_uW,1.4 eV,1.5 eV\n1,2,3\n2,4,5\n')
+            (root / 'sweep.csv').write_text('Power_uW,1.4 eV,1.5 eV\n1,2,3\n2,4,5\n', encoding="utf-8")
             for power in (1, 2):
-                (root / f'PL_{power}uW.csv').write_text('Gate,1.4 eV,1.5 eV\n0,2,3\n')
+                (root / f'PL_{power}uW.csv').write_text('Gate,1.4 eV,1.5 eV\n0,2,3\n', encoding="utf-8")
             # Seed the same immutable catalog snapshot that the folder worker
             # supplies in the application. Picker refreshes then exercise the
             # asynchronous include-legacy transition instead of GUI discovery.
@@ -394,8 +394,8 @@ class PowerWorkflowTests(unittest.TestCase):
             self.window.current_folder = folder
             original = Path(folder) / "combined_power.csv"
             previous = Path(folder) / "combined_power_01.csv"
-            original.write_text("preserve original")
-            previous.write_text("preserve previous")
+            original.write_text("preserve original", encoding="utf-8")
+            previous.write_text("preserve previous", encoding="utf-8")
             with patch.object(type(c), "_power_current_sources", return_value={
                 key: PowerSeriesSource(key, key, "table") for key in ("low", "high")
             }), patch.object(type(c), "_power_load_group_result", side_effect=lambda key: {"low": a, "high": b}[key]):
@@ -411,8 +411,8 @@ class PowerWorkflowTests(unittest.TestCase):
                 self.assertEqual(dialog.saved_path.name, "combined_power.csv")
                 self.assertIn("Processed Data", str(dialog.saved_path))
                 self.assertFalse(dialog.open_requested)
-                self.assertEqual(original.read_text(), "preserve original")
-                self.assertEqual(previous.read_text(), "preserve previous")
+                self.assertEqual(original.read_text(encoding="utf-8"), "preserve original")
+                self.assertEqual(previous.read_text(encoding="utf-8"), "preserve previous")
                 self.assertEqual(load_power_sweep_csv(str(dialog.saved_path.parent), dialog.saved_path.name)[0].gate.size, 3)
                 dialog.deleteLater()
 

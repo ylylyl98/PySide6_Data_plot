@@ -43,7 +43,7 @@ def exercise(temp):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config.write_text(json.dumps(dict(port=port, figures={})))
+    config.write_text(json.dumps(dict(port=port, figures={})), encoding="utf-8")
     b = QuickApplicationBridge(settings=QSettings(str(temp / "settings.ini"), QSettings.IniFormat))
     prompts = []
     b.reportFolderRequested.connect(lambda folder, start: prompts.append(folder))
@@ -75,7 +75,7 @@ def exercise(temp):
     waves, gates = np.linspace(630., 690., 41), np.linspace(-2., 2., 9)
     signal = 130 + 15*gates[:, None] + 4*np.linspace(-1., 1., 41)[None, :]**2
     np.savetxt(source, np.column_stack((np.zeros(9), gates, np.zeros(9), signal)),
-               delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(map(str, waves)), comments="")
+               delimiter=",", header="Vbg,Vtg,Vbias," + ",".join(map(str, waves)), comments="", encoding="utf-8")
     b.openFile(QUrl.fromLocalFile(str(source)))
     wait(lambda: not b._busy)
     assert b.snapshot["canExport"], b._status
@@ -105,9 +105,9 @@ def exercise(temp):
         image.parent.mkdir(exist_ok=True, parents=True)
         if key == "mcd_peak_shift":
             image = image.with_suffix(".csv")
-            image.write_text("B_T,E_peak_eV\n1,1.620\n")
+            image.write_text("B_T,E_peak_eV\n1,1.620\n", encoding="utf-8")
             image.with_suffix(".metadata.json").write_text(json.dumps(dict(
-                workflow=folder, output=image.name, source_descriptor=dict(filename="YZ98001_pa.csv"))))
+                workflow=folder, output=image.name, source_descriptor=dict(filename="YZ98001_pa.csv"))), encoding="utf-8")
         else:
             Image.new("RGB", (12, 10), "navy").save(image)
         count = len(report.snapshot["figures"])
@@ -124,7 +124,7 @@ def exercise(temp):
     source.parent.mkdir(exist_ok=True)
     import csv
     energy = np.linspace(1.6, 1.8, 151)
-    with source.open("w", newline="") as stream:
+    with source.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(["B_T", "angle_deg", *list(1239.841984 / energy)])
         for field in np.r_[np.linspace(-1, 1, 9), np.linspace(.75, -1, 8)]:
@@ -175,7 +175,7 @@ def exercise(temp):
     assert not report.snapshot["nasLinked"]
     configure(config, rid, target)
     config.with_name(STATUS_NAME).write_text(json.dumps({"reports": {rid: {"nas": {
-        "revision": 9, "last_success_utc": "2026-12-18T08:00:00+00:00"}}}}))
+        "revision": 9, "last_success_utc": "2026-12-18T08:00:00+00:00"}}}}), encoding="utf-8")
     report.act("select", dict(id=rid))
     wait(lambda: not report.snapshot["busy"] and report.snapshot["nasLinked"])
     wait(lambda: "revision 9" in window.findChild(QObject, "report_nas_status").property("text"))

@@ -37,7 +37,7 @@ class PnSettingsWorkflowTests(unittest.TestCase):
     def write(self, name, stamp, varying=False):
         path = self.root/name
         path.write_text('Vbg,Vtg,740,760,780\n'
-            + ('0,0,10,11,12\n1,1,11,12,13\n' if varying else '-10,-10,5,6,7\n-10,-10,6,7,8\n'))
+            + ('0,0,10,11,12\n1,1,11,12,13\n' if varying else '-10,-10,5,6,7\n-10,-10,6,7,8\n'), encoding="utf-8")
         os.utime(path, (stamp, stamp))
 
     def draft(self, which='all'):
@@ -75,7 +75,7 @@ class PnSettingsWorkflowTests(unittest.TestCase):
                 (self.selected[0], 1000, 20, (0, 1)), (self.selected[1], 2000, 60, (0, 1)),
                 (self.backgrounds[0], 900, 10, (-10, -10)), (self.backgrounds[1], 1900, 20, (-10, -10))):
             (self.root/name).write_text('Vbg,Vtg,740,760,780\n'
-                + ''.join(f'{gate},{gate},{intensity},{intensity},{intensity}\n' for gate in gates))
+                + ''.join(f'{gate},{gate},{intensity},{intensity},{intensity}\n' for gate in gates), encoding="utf-8")
             os.utime(self.root/name, (stamp, stamp))
         self.commit(self.draft())
         cube = load_drr_resolved_cube(str(self.root), self.selected, self.owner._drr_assignments,
@@ -196,7 +196,7 @@ class PnSettingsWorkflowTests(unittest.TestCase):
         assignments = tuple(DrrMeasurementAssignment(measurement, 'External', (background,), 'all')
             for measurement, background in zip(self.selected, self.backgrounds))
         draft, prepared = self.validate(BackgroundDraft(kind='p', saved_assignments=assignments))
-        (self.root/self.backgrounds[0]).with_suffix('.metadata.json').write_text('{}')
+        (self.root/self.backgrounds[0]).with_suffix('.metadata.json').write_text('{}', encoding="utf-8")
         with patch('ui_qt.drr_bn_workflow.forget_bn_choice') as forget:
             with self.assertRaisesRegex(ValueError, 'changed'):
                 workflow._commit(self.owner, draft, prepared)
@@ -317,7 +317,7 @@ class PnSettingsWorkflowTests(unittest.TestCase):
                         {'role': 'measurement', 'source_path': str(self.root/target)},
                         {'role': 'background', 'source_path': str(self.root/saved_background)}],
                     'processing': {'baseline_selection': 'External', 'baseline_which': 'first',
-                                   'drr_background_assignments': [assignment.to_dict()]}}))
+                                   'drr_background_assignments': [assignment.to_dict()]}}), encoding="utf-8")
                 saved = resolve_saved_group_background(self.root, (), (target,))
                 self.assertTrue(saved.resolved)
                 self.assertEqual(saved.assignments[0].baseline_files, (saved_background,))

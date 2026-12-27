@@ -29,7 +29,7 @@ class PowerSelectionRegressions(unittest.TestCase):
             (nested / 'run.experiment.metadata.json').write_text(json.dumps({
                 'session_id': 'one', 'measurement_id': 'nested measurement',
                 'files': [{'path': 'sample_KK.csv', 'channel': 'KKp'}],
-            }))
+            }), encoding="utf-8")
             names = ['sample_KK.csv', 'nested/sample_KK.csv']
             sources = {name: PowerSeriesSource(name, name, 'table', name) for name in names}
             groups = group_power_measurement_sources(folder, sources)
@@ -39,7 +39,7 @@ class PowerSelectionRegressions(unittest.TestCase):
             (root / 'run.experiment.metadata.json').write_text(json.dumps({
                 'session_id': 'one',
                 'files': [{'path': 'sample_a_KK.csv'}, {'path': 'sample_b_KKp.csv'}],
-            }))
+            }), encoding="utf-8")
             sources = {name: PowerSeriesSource(name, name, 'table', name)
                        for name in ('sample_a_KK.csv', 'sample_b_KKp.csv')}
             self.assertEqual(len(group_power_measurement_sources(folder, sources)), 2)
@@ -50,7 +50,7 @@ class PowerSelectionRegressions(unittest.TestCase):
                 Path(folder, f'{index}.experiment.metadata.json').write_text(json.dumps({
                     'session_id': 'session', 'measurement_id': 'measurement',
                     'files': [{'path': 'sample.csv', 'channel': role}],
-                }))
+                }), encoding="utf-8")
             source = PowerSeriesSource('sample', 'sample', 'table', 'sample.csv')
             group = group_power_measurement_sources(folder, {'sample': source})[0]
             self.assertEqual(group.mapping, {})
@@ -61,7 +61,7 @@ class PowerSelectionRegressions(unittest.TestCase):
             Path(folder, 'run.experiment.metadata.json').write_text(json.dumps({
                 'session_id': 'run', 'measurement_id': 'sample',
                 'files': [{'path': names[0], 'channel': 'KK'}, {'path': names[1], 'channel': 'KKp'}],
-            }))
+            }), encoding="utf-8")
             sources = {name: PowerSeriesSource(name, name, 'table', name) for name in names}
             self.assertEqual(len(group_power_measurement_sources(folder, sources)), 2)
 

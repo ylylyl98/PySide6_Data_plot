@@ -26,7 +26,7 @@ def wait_for(predicate, seconds=15):
     return False
 with TemporaryDirectory() as directory:
     root = Path(directory).resolve(); source = root / 'sample.csv'
-    source.write_text('x_set,y_set,700,710\n0,0,10,9\n0,1,11,10\n1,0,12,11\n1,1,13,12\n')
+    source.write_text('x_set,y_set,700,710\n0,0,10,9\n0,1,11,10\n1,0,12,11\n1,1,13,12\n', encoding='utf-8')
     settings = QSettings(str(root / 'test.ini'), QSettings.IniFormat)
     bridge = MegasweepBridge(settings=settings, session_directory=root / 'sessions')
     try:
@@ -39,7 +39,7 @@ with TemporaryDirectory() as directory:
         # Exercise a real Auto toggle without changing the measurement grid.
         import numpy as np
         spike = root / 'spike.csv'
-        spike.write_text(source.read_text().replace('1,1,13,12', '1,1,10000000,12'))
+        spike.write_text(source.read_text(encoding='utf-8').replace('1,1,13,12', '1,1,10000000,12'), encoding='utf-8')
         bridge.selectFiles([str(spike)]); bridge.setParameter('view', 'intensity')
         bridge.setParameter('auto_baseline', False); bridge.setParameter('baseline', 0)
         bridge.setParameter('energy_min', 1.7); bridge.setParameter('energy_max', 1.8)
@@ -204,7 +204,7 @@ with TemporaryDirectory() as directory:
         assert not bridge.snapshot['values']['auto_energy_window']
         assert bridge._result['parameters']['energy_min'] == 1.76
         other_scan = root / 'other-band.csv'
-        other_scan.write_text(source.read_text().replace('700,710', '910,920'))
+        other_scan.write_text(source.read_text(encoding='utf-8').replace('700,710', '910,920'), encoding='utf-8')
         bridge.selectFiles([str(other_scan)])
         assert wait_for(lambda: bool(bridge.snapshot['error'])), bridge.snapshot
         assert np.allclose(energy_window(), (1240 / 920, 1240 / 910))
@@ -220,7 +220,7 @@ with TemporaryDirectory() as directory:
         assert not bridge.snapshot['canExport']
         bridge.invoke('update'); assert wait_for(lambda: bool(bridge.snapshot['canExport'])), bridge.snapshot['error']
         transport = root / 'transport.csv'
-        transport.write_text('Vbg,Vtg,current\n2,4,10\n2,5,11\n3,4,12\n3,5,13\n')
+        transport.write_text('Vbg,Vtg,current\n2,4,10\n2,5,11\n3,4,12\n3,5,13\n', encoding='utf-8')
         bridge.setParameter('mode', 'Transport'); bridge.selectFiles([str(transport)])
         assert wait_for(lambda: bool(bridge.snapshot['canExport'])), bridge.snapshot['error']
         assert bridge.snapshot['values']['cut_type'] in ('Vbg','Vtg')
@@ -257,7 +257,7 @@ with TemporaryDirectory() as directory:
         def held_export(result, directory, *, parameters=None, unused=()):
             exported_parameters.update(parameters)
             assert gate.wait(5)
-            output = root / 'receipt.csv'; output.write_text('saved')
+            output = root / 'receipt.csv'; output.write_text('saved', encoding='utf-8')
             return [str(output)]
         workflow.export_result = held_export
         bridge.invoke('export'); assert bridge.snapshot['busy']
@@ -304,7 +304,7 @@ with TemporaryDirectory() as directory:
         assert wait_for(lambda: bridge.snapshot['canExport']), bridge.snapshot['error']
         assert bridge.snapshot['values'] == before_edit
         named = root / 'gates.csv'
-        named.write_text(source.read_text().replace('x_set,y_set,', 'Vbg_set,Vtg_set,'))
+        named.write_text(source.read_text(encoding='utf-8').replace('x_set,y_set,', 'Vbg_set,Vtg_set,'), encoding='utf-8')
         bridge.selectFiles([str(named)])
         bridge.setParameter('tg_is_y', False)
         bridge.setParameter('transformed', True)
@@ -312,7 +312,7 @@ with TemporaryDirectory() as directory:
         assert 'tg_is_y' not in gate_fields()
         # A source outside the browser root exports beside its own experiment.
         browse = root / 'browse'; external = root / 'external'; browse.mkdir(); external.mkdir()
-        other = external / 'other.csv'; other.write_text(source.read_text())
+        other = external / 'other.csv'; other.write_text(source.read_text(encoding='utf-8'), encoding='utf-8')
         bridge.setExperimentFolder(str(browse)); bridge.selectFiles([str(other)])
         assert bridge._state['source_root'] == str(external)
         from core.megasweep_store import load_session

@@ -48,7 +48,7 @@ def run(app):
                         if dataset["branches"]: dataset["branches"][0]["name"] = "Saved exciton"
                 target = Path(sys.argv[2])
                 temporary = target.with_suffix(".tmp")
-                temporary.write_text(json.dumps({"count": len(bridge.datasets)}))
+                temporary.write_text(json.dumps({"count": len(bridge.datasets)}), encoding='utf-8')
                 temporary.replace(target)
                 if Path(sys.argv[1]).exists(): bridge.requestClose()
     timer.timeout.connect(observe)
@@ -80,7 +80,7 @@ raise SystemExit(run_peak_analysis_quick.main(sys.argv[3:]))
                     if process.poll() is not None:
                         self.fail(process.communicate()[1].decode(errors="replace"))
                     try:
-                        if json.loads(ready.read_text())["count"] == expected:
+                        if json.loads(ready.read_text(encoding="utf-8"))["count"] == expected:
                             return
                     except (OSError, ValueError):
                         pass

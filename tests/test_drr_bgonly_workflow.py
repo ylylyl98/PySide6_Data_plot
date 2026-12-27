@@ -25,7 +25,7 @@ class DrrBgOnlyWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / 'measurement.csv'
-            source.write_text('Vbg,Vtg,700,701\n0,0,10,11\n1,0,12,13\n')
+            source.write_text('Vbg,Vtg,700,701\n0,0,10,11\n1,0,12,13\n', encoding="utf-8")
             w = self.window
             w.current_folder = str(root)
             calls = []

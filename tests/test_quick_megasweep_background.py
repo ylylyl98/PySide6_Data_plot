@@ -24,7 +24,7 @@ with TemporaryDirectory() as directory:
     a, b, bg1, bg2 = [root / name for name in ('a.csv', 'b.csv', 'bg1.csv', 'bg2.csv')]
     nested_bg = nested / 'reference.csv'
     for path in (a, b, bg1, bg2, nested_bg):
-        path.write_text('x,y,700,710\n0,0,1,2\n')
+        path.write_text('x,y,700,710\n0,0,1,2\n', encoding='utf-8')
     settings = QSettings(str(root / 'test.ini'), QSettings.IniFormat)
     shell = QuickApplicationBridge(settings=settings)
     try:

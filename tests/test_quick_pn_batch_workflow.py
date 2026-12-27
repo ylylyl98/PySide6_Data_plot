@@ -37,7 +37,7 @@ class PnBatchWorkflowTests(unittest.TestCase):
         if gate is None:
             values += 5*gates[:, None]
         np.savetxt(path, np.column_stack((gates, gates, values)), delimiter=',',
-            header='Vbg,Vtg,' + ','.join(map(str, wave)), comments='')
+            header='Vbg,Vtg,' + ','.join(map(str, wave)), comments='', encoding="utf-8")
         os.utime(path, (stamp, stamp))
         return path.name
 

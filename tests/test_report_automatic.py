@@ -74,7 +74,7 @@ class AutomaticReportTests(unittest.TestCase):
         png = dat.with_suffix(".png")
         self.color += 1
         Image.new("RGB", (3, 4), (self.color, 0, 0)).save(png)
-        dat.write_text(f"Energy\t1\t2\n1\t3\t4\n2\t5\t{self.color}\n")
+        dat.write_text(f"Energy\t1\t2\n1\t3\t4\n2\t5\t{self.color}\n", encoding="utf-8")
         plot = dict(xlim=[1, 2], ylim=[1, 2], title=stem, xlabel="Energy", ylabel="Gate", vmin=3, vmax=6,
                     cmap="viridis", cbar_label="Signal")
         dat.with_suffix(".metadata.json").write_text(json.dumps(dict(
@@ -424,7 +424,7 @@ class AutomaticReportTests(unittest.TestCase):
         self.six(root)
         other = root / "Reports" / "YZ900"
         other.mkdir(parents=True)
-        (other / "notes.txt").write_text("mine")
+        (other / "notes.txt").write_text("mine", encoding="utf-8")
         self.refused("blocked", root)
         self.assertEqual([p.name for p in other.iterdir()], ["notes.txt"])
         (other / "notes.txt").unlink()

@@ -72,7 +72,7 @@ class PeakFitTests(unittest.TestCase):
             self.assertEqual(len(rows), 4)
             self.assertEqual(rows[0]["status"], "flat spectrum")
             self.assertEqual(rows[1]["source_provenance"], records[1].source_provenance)
-            self.assertEqual(json.loads(path.with_suffix(".json").read_text())["power_axis"], "log")
+            self.assertEqual(json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["power_axis"], "log")
             self.assertTrue(path.with_suffix(".png").is_file())
 
 
@@ -134,7 +134,7 @@ class PeakWorkflowTests(unittest.TestCase):
         from PySide6.QtCore import Qt
         from ui_qt.source_picker_dialog import SourcePickerDialog
         for name in ('segment_a.csv', 'segment_b.csv'):
-            (Path(folder) / name).write_text('Power_uW,1.5,1.6\n1,2,3\n2,4,5\n')
+            (Path(folder) / name).write_text('Power_uW,1.5,1.6\n1,2,3\n2,4,5\n', encoding="utf-8")
         self.window._refresh_file_lists(auto=False, mode='Power Dependent')
         self.wait_catalog()
         # Review consumes already loaded sources; prepare that worker output
@@ -264,7 +264,7 @@ class PeakWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             w.current_folder = folder
             path = Path(folder) / "combined.csv"
-            path.write_text("Power_uW,1.5,1.6\n1,2,3\n2,4,5\n")
+            path.write_text("Power_uW,1.5,1.6\n1,2,3\n2,4,5\n", encoding="utf-8")
             def accept(dialog):
                 dialog.saved_path = path
                 dialog.open_requested = True
@@ -283,7 +283,7 @@ class PeakWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             w.current_folder = folder
             path = Path(folder) / "saved.csv"
-            path.write_text("Power_uW,1.5,1.6\n1,2,3\n2,4,5\n")
+            path.write_text("Power_uW,1.5,1.6\n1,2,3\n2,4,5\n", encoding="utf-8")
             def close(dialog):
                 dialog.saved_path = path
                 dialog.open_requested = False
@@ -322,7 +322,7 @@ class PeakWorkflowTests(unittest.TestCase):
             from core.power_workflow import COMBINED_FOLDER
             path = Path(folder) / COMBINED_FOLDER / "combined.csv"
             path.parent.mkdir(parents=True)
-            with path.open('w', newline='') as stream:
+            with path.open('w', newline='', encoding="utf-8") as stream:
                 writer = csv.writer(stream)
                 writer.writerow(['Power_uW', '1.5', '1.6', 'source_provenance'])
                 for power in (1, 2):
@@ -351,7 +351,7 @@ class PeakWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(w, "_show_error") as error:
             w.current_folder = folder
             w.loaded.folder = folder
-            (Path(folder) / "combined.csv").write_text("source fixture\n")
+            (Path(folder) / "combined.csv").write_text("source fixture\n", encoding="utf-8")
             w._plot_mode("Power Dependent")
             self.wait_fits()
             w.power_axis_scale_combo.setCurrentText("Log")
@@ -367,7 +367,7 @@ class PeakWorkflowTests(unittest.TestCase):
             self.assertEqual(len(files), 1)
             self.assertTrue(files[0].with_suffix(".png").is_file())
             self.assertEqual(len(list(files[0].parent.glob("*.dat"))), 1)
-            self.assertEqual(json.loads(files[0].with_suffix(".json").read_text())["power_axis"], "log")
+            self.assertEqual(json.loads(files[0].with_suffix(".json").read_text(encoding="utf-8"))["power_axis"], "log")
             error.assert_not_called()
 
     def test_comparison_fits_each_channel_independently(self):

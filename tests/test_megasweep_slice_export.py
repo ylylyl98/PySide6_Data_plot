@@ -26,14 +26,14 @@ def write_scan(folder, names=("BG_set", "TG_set"), first=(-2., -1., 0., 1.), sec
     points = [(a, b) for b in second for a in first] if not second_fast else [(a, b) for a in first for b in second]
     wave = 1239.841984 / ENERGY
     path = folder / "YZ900~scan.csv"
-    with path.open("w", newline="") as stream:
+    with path.open("w", newline="", encoding="utf-8") as stream:
         rows = csv.writer(stream)
         rows.writerow([*names, *readbacks, *(f"{w:.5f}" for w in wave)])
         for a, b in points:
             line = 1000 * (1 + .02 * (3 + a + b) * np.exp(-((ENERGY - 1.7 - .004 * a) / .01) ** 2))
             rows.writerow([a, b, *([a + b, a - b] if readbacks else []), *(f"{v:.6f}" for v in line)])
     background = folder / "YZ900_Nback.csv"
-    with background.open("w", newline="") as stream:
+    with background.open("w", newline="", encoding="utf-8") as stream:
         csv.writer(stream).writerows([[f"{w:.5f}" for w in wave], [1000.] * len(wave)])
     return path, background
 
@@ -110,11 +110,11 @@ class SliceExportTests(unittest.TestCase):
         export_slices(data, settings(), background, out, same_scale=False)
         names = {path.name for path in out.iterdir()}
         self.assertEqual(names, {f"fixed_{axis}_DRR_N{end}" for axis in ("BG", "TG") for end in ("", "_002", "_own")})
-        own = json.loads((out / "fixed_BG_DRR_N_own" / "settings.json").read_text())
+        own = json.loads((out / "fixed_BG_DRR_N_own" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual((own["same_scale"], own["view"]["color_mode"]), (False, "frame"))
         # Typed limits win over the choice.
         export_slices(data, settings(color_auto=False, vmin=-.1, vmax=.3), background, self.root / "typed", same_scale=False)
-        typed = json.loads((self.root / "typed" / "fixed_BG_DRR_N" / "settings.json").read_text())
+        typed = json.loads((self.root / "typed" / "fixed_BG_DRR_N" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual((typed["same_scale"], typed["view"]["clim"]), (True, [-.1, .3]))
 
     def test_cancelled_and_continued(self):
@@ -126,7 +126,7 @@ class SliceExportTests(unittest.TestCase):
         folder = out / "fixed_BG_DRR_N"
         self.assertEqual(len(list(folder.glob("*.png"))), 2)
         self.assertEqual(len(table(folder / "index.csv")), 2)
-        self.assertEqual(json.loads((folder / "settings.json").read_text())["status"], "incomplete")
+        self.assertEqual(json.loads((folder / "settings.json").read_text(encoding="utf-8"))["status"], "incomplete")
         self.assertFalse(list(folder.glob("*.tmp")))
         kept = {path: path.stat().st_mtime_ns for path in folder.glob("*.png")}
         export_slices(data, settings(), background, out)
@@ -145,11 +145,11 @@ class SliceExportTests(unittest.TestCase):
         out = self.root / "out"
         export_slices(data, p, background, out)
         folder = out / "fixed_doping_DRR_N"
-        record = json.loads((folder / "settings.json").read_text())
+        record = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
         np.testing.assert_allclose([float(row["fixed_value"]) for row in table(folder / "index.csv")], choices)
 
         def video(name, **more):
-            return json.loads(Path(export_video(data, dict(p, **more), background, self.root / name)[1]).read_text())
+            return json.loads(Path(export_video(data, dict(p, **more), background, self.root / name)[1]).read_text(encoding="utf-8"))
         def frames(path):
             from imageio_ffmpeg import count_frames_and_secs
             return count_frames_and_secs(str(path))[0]
@@ -194,7 +194,7 @@ class SliceExportTests(unittest.TestCase):
                 export_slices(data, settings(), background, out, cancelled=lambda: any(text in line for line in seen),
                               progress=lambda current, total, line: seen.append(line))
             return str(caught.exception)
-        status = lambda name: json.loads((out / name / "settings.json").read_text())["status"]
+        status = lambda name: json.loads((out / name / "settings.json").read_text(encoding="utf-8"))["status"]
         self.assertEqual(stop_at("BG: video frame 3 "), "Export cancelled. fixed_BG_DRR_N is incomplete. Export again to add the rest.")
         self.assertEqual((status("fixed_BG_DRR_N"), list((out / "fixed_BG_DRR_N").glob("*.mp4")), list((out / "fixed_BG_DRR_N").glob(".movie*"))),
                          ("incomplete", [], []))
@@ -224,7 +224,7 @@ class SliceExportTests(unittest.TestCase):
         self.assertEqual(notices[0], "The BG movie could not be made: no encoder")
         folder = self.root / "out" / "fixed_BG_DRR_N"
         self.assertEqual((len(list(folder.glob("*.png"))), len(list(folder.glob("*.csv"))), list(folder.glob("*.mp4"))), (4, 5, []))
-        self.assertIsNone(json.loads((folder / "settings.json").read_text())["movie"])
+        self.assertIsNone(json.loads((folder / "settings.json").read_text(encoding="utf-8"))["movie"])
 
     def test_the_axes_are_those_of_the_scan(self):
         for number, (names, fast, expected) in enumerate((
@@ -249,7 +249,7 @@ class SliceExportTests(unittest.TestCase):
                 self.assertEqual((row["fixed_axis"], row["unit"]), (name, unit))
                 self.assertIn(f"{ {'Doping': 'D', 'E-field': 'E'}.get(name, name)} = ", row["title"])
                 self.assertTrue(row["csv"].endswith(unit + "_DRR.csv"), row["csv"])
-                with (out / f"fixed_{file_token(name)}_DRR_N" / row["csv"]).open() as stream:
+                with (out / f"fixed_{file_token(name)}_DRR_N" / row["csv"]).open(encoding="utf-8") as stream:
                     self.assertEqual(next(csv.reader(stream))[0], f"{expected[0][0]} ({expected[0][1]})")
 
     def test_a_picture_of_a_series_opens_again(self):

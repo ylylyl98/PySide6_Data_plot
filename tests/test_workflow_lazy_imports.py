@@ -20,7 +20,7 @@ class WorkflowLazyImportTests(unittest.TestCase):
                 assert 'numpy' not in sys.modules
                 from core.data_io import inspect_power_sweep_csv
                 path = Path(folder, 'sweep.csv')
-                path.write_text('Power_uW,Stage_pos,1.4,1.5\\n')
+                path.write_text('Power_uW,Stage_pos,1.4,1.5\\n', encoding='utf-8')
                 assert inspect_power_sweep_csv(folder, path.name)
                 blocked = {'core.processing_run', 'matplotlib.pyplot', 'scipy.signal'}
                 assert not blocked.intersection(sys.modules), blocked.intersection(sys.modules)

@@ -168,7 +168,7 @@ class PnMatchingUiTests(unittest.TestCase):
                                       ('Pbackground_a.csv', 900, -10), ('Pbackground_b.csv', 1900, -10)):
                 path = root / name
                 path.write_text(f'Vbg,Vtg,740,760,780\n{gate},{gate},10,11,12\n'
-                                f'{gate},{gate},11,12,13\n')
+                                f'{gate},{gate},11,12,13\n', encoding="utf-8")
                 os.utime(path, (stamp, stamp))
             mapping = build_pn_match_plan(root, ('measurement_0.csv', 'measurement_1.csv'), kind='p',
                                         candidate_files=('Pbackground_a.csv', 'Pbackground_b.csv'))
