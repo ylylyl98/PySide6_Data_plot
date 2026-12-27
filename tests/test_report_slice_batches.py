@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from core.megasweep.slice_export import export_slices
+from core.megasweep.slice_export import SeriesCancelled, export_slices
 from core.megasweep.workflow import analyze, export_result, load_dataset
 from core.report.catalog import collect
 from core.report import acquisition
@@ -44,6 +44,33 @@ class SliceBatchReportTests(unittest.TestCase):
         self.assertEqual(len(found[1]), 5)
         named = set().union(*found[1].values())
         self.assertLessEqual({"map_quantity", "map_method", "acquisition_id", "slice_fixed_axis", "slice_fixed_value", "slice_count", "slice_batch_latest"}, named)
+
+    def test_a_cancelled_series_is_in_no_report(self):
+        seen = []
+        with self.assertRaises(SeriesCancelled):
+            export_slices(self.data, settings(), self.background, self.out, cancelled=lambda: any("BG: 2 of 4" in text for text in seen),
+                          progress=lambda current, total, text: seen.append(text))
+        folder = self.out / "fixed_BG_DRR_N"
+        pictures = {path: path.stat().st_mtime_ns for path in folder.glob("*.png")}
+        self.assertGreaterEqual(len(pictures), 2)
+        self.assertFalse(list(folder.glob("*.mp4")))
+        report = self.report()
+        for batch in (None, list(pictures)):  # The whole folder, or these pictures by name.
+            self.assertEqual(list(collect(self.root, batch, *(["megasweep"] if batch else []))), [])
+            report.ingest(self.root, collect(self.root, batch, *(["megasweep"] if batch else [])))
+        self.assertEqual(public_report(report)["figures"], [])
+        # A copy of the folder can have its pictures before its settings, or half of them.
+        stated = (folder / "settings.json").read_bytes()
+        for content in (None, b"", stated[:200]):
+            if content is None: (folder / "settings.json").unlink()
+            else: (folder / "settings.json").write_bytes(content)
+            self.assertEqual(list(collect(self.root)), [], content)
+        (folder / "settings.json").write_bytes(stated)
+        # Another export adds what is missing. Then both series are there.
+        export_slices(self.data, settings(), self.background, self.out)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in pictures}, pictures)
+        report.ingest(self.root, collect(self.root))
+        self.assertEqual({f["title"]: f["slice_count"] for f in public_report(report)["figures"]}, {"fixed_BG_DRR_N": 4, "fixed_TG_DRR_N": 3})
 
     def test_a_series_is_one_entry(self):
         paths, _ = export_slices(self.data, settings(), self.background, self.out)

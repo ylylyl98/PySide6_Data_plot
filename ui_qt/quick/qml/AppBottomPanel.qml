@@ -81,10 +81,12 @@ Rectangle {
                     placing = true
                     if (isLog && length && content.startsWith(text)) insert(length, content.slice(length))
                     else text = content
+                    restore()  // The new text has moved the view to its cursor. No frame shows that.
                     Qt.callLater(place)
                 }
+                function restore() { scroll.contentItem.contentY = atEnd ? lastPosition : Math.min(position, lastPosition) }
                 function place() {
-                    scroll.contentItem.contentY = atEnd ? lastPosition : Math.min(position, lastPosition)
+                    restore()
                     placing = false
                 }
                 function moved() {

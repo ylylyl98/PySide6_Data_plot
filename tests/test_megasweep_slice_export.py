@@ -222,8 +222,13 @@ class SliceExportTests(unittest.TestCase):
         self.assertEqual(stop_at("BG: 2 of 4"), "Export cancelled. fixed_BG_DRR_N is unchanged.")
         self.assertEqual({path: path.read_bytes() for path in out.rglob("*.*")}, before)
         sorted((out / "fixed_BG_DRR_N").glob("*.png"))[-1].unlink()
-        self.assertIn("incomplete", stop_at("BG: 2 of 4"))
-        self.assertEqual(status("fixed_BG_DRR_N"), "incomplete")
+        index = out / "fixed_BG_DRR_N" / "index.csv"
+        for _ in range(2):
+            self.assertIn("incomplete", stop_at("BG: 1 of 4"))
+            self.assertEqual((status("fixed_BG_DRR_N"), index.read_bytes()), ("incomplete", before[index]), "A report can know this table")
+        export_slices(data, settings(), background, out)
+        again = {path: path.read_bytes() for path in out.rglob("*.*")}
+        self.assertEqual({path: again[path] for path in before}, before)
 
     def test_progress_rises_to_the_end(self):
         data, background = self.scan()

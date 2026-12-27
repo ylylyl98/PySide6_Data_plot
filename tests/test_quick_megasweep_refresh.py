@@ -181,7 +181,15 @@ def main(temp, part):
 
         def end():
             return view.property("contentHeight") - view.height()
-        assert end() > 100 and abs(view.property("contentY") - end()) < 2, (view.property("contentY"), end())
+
+        def at_end():
+            return end() > 100 and abs(view.property("contentY") - end()) < 2
+        wait(at_end, "end of the log", lambda: (view.property("contentY"), end()))
+        # A new line never shows the start of the log, not even for a moment.
+        for index in range(5):
+            bridge._message(f"another line {index}")
+            assert at_end(), (view.property("contentY"), end())
+            spin(.02)
         view.setProperty("contentY", 40.)
         bridge._message("one more line")
         spin(.1)
@@ -191,8 +199,8 @@ def main(temp, part):
         view.setProperty("contentY", end())
         for index in range(320):
             bridge._message(f"line {index}")
-        spin(.2)
-        assert abs(view.property("contentY") - end()) < 2 and body.property("text").count("\n") == 299
+        wait(lambda: at_end() and body.property("text").count("\n") == 299 and body.property("text").endswith("line 319"),
+             "end of a full log", lambda: (view.property("contentY"), end(), body.property("text").count("\n")))
         # The same colors draw nothing, and others keep the zoom.
         counts.clear()
         page.setPalette(dict(page._palette))

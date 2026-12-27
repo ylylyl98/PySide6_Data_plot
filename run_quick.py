@@ -17,6 +17,8 @@ from time import perf_counter
 def main(argv=None, *, production=False):
     from windows_source import protect_source_code
     protect_source_code()
+    from core.console import accept_any_text
+    accept_any_text()
     started = perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true")

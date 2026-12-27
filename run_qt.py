@@ -109,6 +109,8 @@ def load_app_icon() -> QIcon:
 
 
 def main() -> int:
+    from core.console import accept_any_text
+    accept_any_text()
     enable_crash_diagnostics()
     if "--mcd-organizer-quick" in sys.argv or "--mcd-organizer" in sys.argv:
         index = sys.argv.index("--mcd-organizer-quick" if "--mcd-organizer-quick" in sys.argv else "--mcd-organizer")

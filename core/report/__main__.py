@@ -3,11 +3,13 @@ from argparse import ArgumentParser
 from pathlib import Path
 import sys
 
+from ..console import accept_any_text
 from .library import ReportLibrary, configuration_path, journal_path, locked
 from .project import Report, read_json
 
 
 def main(argv=None):
+    accept_any_text()
     parser = ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("directory", type=Path, nargs="?")

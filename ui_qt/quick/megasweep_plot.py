@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from ui_qt.quick.megasweep_colors import ColorCorner
 from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, place_decimals, take_frame
 from ui_qt.quick.megasweep_state import has_whole_heights
+from ui_qt.quick.partial_draw import PartialDraw
 
 
 def auto_map_limits(result):
@@ -24,18 +25,23 @@ def maps_of(result):
 NO_VALUE = '#e5e7eb'
 
 
+def map_colors(cmap, low, high, log):
+    """The colors of a map and what they stand for."""
+    from matplotlib import colormaps
+    from matplotlib.colors import Normalize
+    if log:
+        from core.megasweep.megasweep_analysis import LOG_NOT_POSITIVE, color_norm
+        return dict(cmap=colormaps[cmap].with_extremes(bad=LOG_NOT_POSITIVE), norm=color_norm(low, high, True))
+    # Points without a value are light grey, as in the saved picture.
+    return dict(cmap=colormaps[cmap].with_extremes(bad=NO_VALUE), norm=Normalize(low, high))
+
+
 def draw_map(ax, result, *, log=False, **colors):
     import numpy as np
     from core.megasweep.figure_text import write_empty_note
     write_empty_note(ax, result)
-    from matplotlib import colormaps
     z = np.asarray(result['z'])
-    if 'cmap' in colors:  # Points without a value are light grey, as in the saved picture.
-        colors['cmap'] = colormaps[colors['cmap']].with_extremes(bad=NO_VALUE)
-    if log:
-        from core.megasweep.megasweep_analysis import LOG_NOT_POSITIVE, color_norm
-        colors['cmap'] = colormaps.get_cmap(colors.get('cmap')).with_extremes(bad=LOG_NOT_POSITIVE)
-        colors['norm'] = color_norm(colors.pop('vmin'), colors.pop('vmax'), True)
+    if 'cmap' in colors: colors = map_colors(colors['cmap'], colors['vmin'], colors['vmax'], log)
     if z.ndim == 1:
         return ax.scatter(result['x'], result['y'], c=z, **colors)
     mesh = ax.pcolormesh(result['x'], result['y'], z, shading='auto', **colors)
@@ -44,6 +50,14 @@ def draw_map(ax, result, *, log=False, **colors):
         mesh.sticky_edges.x[:] = whole
         ax.autoscale_view()
     return mesh
+
+
+def name_axis(label, text):
+    """Another name for this axis, in the size that it had before it was fitted. The same name stays as it is."""
+    whole, _, size = getattr(label, '_before_fit', (None, None, None))
+    if whole == text: return
+    label.set_text(text)
+    if size: label.set_fontsize(size)
 
 
 @contextmanager
@@ -182,7 +196,7 @@ class _CutMap:
 
     def __init__(self, axes, result, weights, cmaps, logs):
         from matplotlib import patheffects
-        self.axes, self.weights = axes, weights
+        self.axes, self.weights, self.result, self.colors = axes, weights, result, (cmaps, logs)
         self._lines, self._dots = [], []
         for ax, part, cmap, log in zip(axes, maps_of(result), cmaps, logs):
             low, high = auto_map_limits(part)
@@ -195,6 +209,18 @@ class _CutMap:
             self._lines += ax.plot([], [], color=CUT_COLOR, linewidth=2, scalex=False, scaley=False,
                                    path_effects=[patheffects.withStroke(linewidth=4, foreground='white')])
 
+    def recolor(self, cmaps, logs):
+        """Whether these are other colors than before."""
+        if self.colors == (cmaps, logs): return False
+        self.colors = cmaps, logs
+        for ax, part, cmap, log in zip(self.axes, maps_of(self.result), cmaps, logs):
+            ax.collections[0].set(**map_colors(cmap, *auto_map_limits(part), log))
+        return True
+
+    def moving(self):
+        """What moves with each click, each with its axes."""
+        return [*zip(self.axes, self._lines), *zip(self.axes, self._dots)]
+
     def show(self, value):
         (a, b), (x, y) = self.weights, self._limits
         if abs(b) * abs(y[1] - y[0]) >= abs(a) * abs(x[1] - x[0]):
@@ -205,7 +231,9 @@ class _CutMap:
 
     def mark(self, x, y):
         """The point of the shown spectrum."""
-        for dot in self._dots: dot.remove()
+        if self._dots:
+            for dot in self._dots: dot.set_data([x], [y])
+            return
         self._dots = [ax.plot([x], [y], 'o', color='white', markeredgecolor=CUT_COLOR, markeredgewidth=2, markersize=8,
                               scalex=False, scaley=False)[0] for ax in self.axes]
 
@@ -218,6 +246,7 @@ class _CutMap:
 class MegasweepPlotMixin:
     _drawn = None, None  # The result on the canvas and its axes.
     _drawn_limits = ()
+    _refreshing = False
     _cut_map = None
     _pair_axes = ()  # The two maps that are shown together.
     _pointer = None
@@ -239,6 +268,7 @@ class MegasweepPlotMixin:
         from ui_qt.quick.plot_surface import QuickFigureCanvas
         self._canvas = QuickFigureCanvas(Figure(figsize=(9, 6), dpi=100, layout='constrained'))
         self._navigation = NavigationToolbar2(self._canvas)
+        self._canvas.parts = PartialDraw(self._canvas, self._moving)
         self.plotBackendChanged.emit()
         for name, act in (('button_press_event', self._press_cut), ('motion_notify_event', self._drag_cut),
                           ('button_release_event', self._release_cut), ('resize_event', self._place_cut),
@@ -247,6 +277,12 @@ class MegasweepPlotMixin:
                           ('button_press_event', self._press_colors), ('motion_notify_event', self._move_colors),
                           ('button_release_event', self._release_colors)):
             self._canvas.mpl_connect(name, act)
+
+    def _moving(self):
+        """What a click moves over the page without drawing any axes: the line and the point on the maps, and the row of the point."""
+        if self._point is None: return []
+        maps = self._cut_map.moving() if self._cut_map is not None else []
+        return [*maps, *((row.axes, row) for row in self._point['rows'])]
 
     def _clear_figure(self):
         if self._point is not None: self._point['colors'].close()
@@ -274,7 +310,8 @@ class MegasweepPlotMixin:
         from core.megasweep.workflow import cut_weights
         used = result['parameters']
         weights = cut_weights(data, used, bool(beside['parameters']['transformed']))
-        axes = [self._canvas.figure.add_subplot(place) for place in places]
+        # Places in the figure, or the axes that are there already.
+        axes = [place if hasattr(place, 'dataLim') else self._canvas.figure.add_subplot(place) for place in places]
         self._cut_map = _CutMap(axes, beside, weights, (values['cmap'], values['cmap']),
                                 [self._logs(part) for part in maps_of(beside)])
         self._cut_map.show(used['cut_value'])
@@ -283,7 +320,7 @@ class MegasweepPlotMixin:
         """The line answers at once. The cut follows when it is calculated."""
         if self._cut_map is not None and self._steps_slice():
             self._cut_map.show(self._state['values']['cut_value'])
-            if not self._clicked: self._canvas.draw_idle()  # The new cut is drawn with it.
+            if not self._clicked: self._canvas.draw_changed()  # The new cut is drawn with it.
 
     def _choose_cut(self, event):
         value, before = self._cut_map.value(event), self._state['values']['cut_value']
@@ -394,15 +431,27 @@ class MegasweepPlotMixin:
     def _draw_curves(self, fig, ax, places):
         """What the maps say along the cut, each on its own axis."""
         curves = []
-        for place, (values, label) in zip(places, self._result['_curves']):
+        for place, curve in zip(places, self._result['_curves']):
             side = fig.add_subplot(place, sharey=ax)
-            side.plot(values, self._result['data']['axis_values'], '.-', color=CUT_COLOR, markersize=3, linewidth=1)
-            label = label.replace('Tracked RC ', 'Tracked RC\n').replace(' (', '\n(').replace(', ', ',\n')
-            side.set_xlabel(_short_numbers(side.xaxis, values, label), fontsize=9)
+            side.plot([], [], '.-', color=CUT_COLOR, markersize=3, linewidth=1)
+            self._fill_curve(side, *curve)
             side.tick_params(labelleft=False, labelsize=8)
             side.locator_params(axis='x', nbins=2)
             curves.append(side)
         self._cut_curves = curves
+
+    def _fill_curve(self, side, values, label):
+        from matplotlib.path import Path
+        from matplotlib.ticker import ScalarFormatter
+        import numpy as np
+        places = self._result['data']['axis_values']
+        side.lines[0].set_data(values, places)
+        side.dataLim.update_from_path(Path(np.column_stack((values, places))), ignore=True)
+        side.xaxis.set_major_formatter(ScalarFormatter())
+        label = label.replace('Tracked RC ', 'Tracked RC\n').replace(' (', '\n(').replace(', ', ',\n')
+        side.set_xlabel(_short_numbers(side.xaxis, values, label), fontsize=9)
+        side.set_autoscale_on(True)
+        side.autoscale_view()
 
     def _place_point(self, figure):
         """Put the maps, the cut, its curves, the spectrum and the colors where this window has room for them."""
@@ -412,7 +461,12 @@ class MegasweepPlotMixin:
         for ax, place in zip((*axes, figure.axes[0], *curves), (*maps, cut, *(sides or [None] * len(curves)))):
             if place is not None: ax.set_subplotspec(place)
         if shown: point['ax'].set_subplotspec(below)
-        if upright is not None: point['upright'].set_subplotspec(upright)
+        if upright is not None:
+            point['upright'].set_subplotspec(upright)
+            if not point['filled']:  # Most pages have the scale in the corner and never need this one.
+                point['filled'] = True
+                figure.colorbar(figure.axes[0].collections[0], cax=point['upright'], label=self._result.get('signal_label', ''))
+                self._style_axes(figure)
         for ax, visible in ((point['ax'], shown), *((side, bool(sides)) for side in curves), (point['upright'], not corner)):
             ax.set_visible(visible)
             ax.set_in_layout(visible)
@@ -450,6 +504,12 @@ class MegasweepPlotMixin:
             colors.show(True, room)
             self._canvas.draw_idle()
 
+    def _draw_colors(self):
+        """Only the colors of the cut are others."""
+        point = self._point
+        if point is None: self._canvas.draw_idle()
+        else: self._canvas.draw_changed(self._map_axes(), point['upright'], point['colors'].level, point['colors'].counts)
+
     def _press_colors(self, event):
         colors = self._point and self._point['colors']
         if colors and event.button == 1 and not self._navigation.mode and not self._busy and self._current(): colors.held = colors.line_at(event)
@@ -463,7 +523,7 @@ class MegasweepPlotMixin:
                 low, high = colors.moved(event)
                 self._state['values'].update(color_auto=False, vmin=low, vmax=high)
                 self._map_axes().collections[0].set_clim(low, high)
-                self._canvas.draw_idle()
+                self._draw_colors()
                 self.plotLimitsChanged.emit()
         hand = bool(colors) and not self._navigation.mode and (colors.held is not None or colors.line_at(event) is not None)
         if hand != self._color_hand:
@@ -475,7 +535,7 @@ class MegasweepPlotMixin:
         if not colors or colors.held is None or event is not None and event.button != 1: return
         colors.let_go()  # The scale leaves room beyond the new limits, too.
         self._keep_limits()
-        self._canvas.draw_idle()
+        self._draw_colors()
 
     def _free_corner(self):
         """Where the page puts the fields of the colors, as parts of the plot. Empty without such a corner."""
@@ -495,22 +555,33 @@ class MegasweepPlotMixin:
         """The spectrum of the chosen point under its cut, on the same energies."""
         data = self._result['_spectrum']
         ax = fig.add_subplot(212, sharex=cut_axes)
-        rows = [part.axhline(0, color=CUT_COLOR, linestyle='--', linewidth=1.2) for part in (cut_axes, *self._cut_curves)]
+        rows = []
+        for part in (cut_axes, *self._cut_curves):
+            with kept_range(part): rows.append(part.axhline(0, color=CUT_COLOR, linestyle='--', linewidth=1.2))
         upright, image = fig.add_subplot(212), cut_axes.collections[0]
-        fig.colorbar(image, cax=upright, label=self._result.get('signal_label', ''))
         colors = ColorCorner(fig, image, self._result, self._logs(self._result), self._palette.get('text', '#172b4d'))
         colors.level.set_axes_locator(lambda ax, renderer: self._corner_places()[0])
         colors.counts.set_axes_locator(lambda ax, renderer: self._corner_places()[1] or self._corner_places()[0])
-        self._point = dict(ax=ax, line=None, measured=[], rows=rows, upright=upright, colors=colors)
+        self._point = dict(ax=ax, line=None, drawn=[], measured=[], rows=rows, upright=upright, filled=False, colors=colors)
         self._place_point(fig)
         _title_in_gap(ax, colors.level.get_visible)
-        if 'background' in data:
-            self._point['line'], = ax.plot(data['energy'], data['shown'], linewidth=1.2)
-            ax.set_ylabel(data['signal_label'])
-        else: self._point['line'] = self._draw_pl_lines(ax, data, alone=False)
         ax.set_xlabel('Energy (eV)')
-        self._fit_point()
+        self._fill_point(ax, data)
         ax.callbacks.connect('xlim_changed', self._fit_point)
+
+    def _fill_point(self, ax, data):
+        """The spectrum with all that belongs to it but its marks."""
+        from matplotlib.transforms import Bbox
+        point = self._point
+        for artist in (*point['drawn'], *point['measured']): artist.remove()
+        point['measured'], before = [], set(ax.get_children())
+        ax.dataLim.set(Bbox.null())
+        if 'background' in data:
+            point['line'], = ax.plot(data['energy'], data['shown'], linewidth=1.2, color='C0')
+            name_axis(ax.yaxis.label, data['signal_label'])
+        else: point['line'] = self._draw_pl_lines(ax, data, alone=False)
+        point['drawn'] = [artist for artist in ax.get_children() if artist not in before]
+        self._fit_point()
         self._mark_point()
         self._measure_point()
 
@@ -519,10 +590,13 @@ class MegasweepPlotMixin:
         data, ax = self._result['_spectrum'], self._point['ax']
         if 'background' not in data: return
         from core.megasweep.figure_text import fit_title
+        from matplotlib import rcParams
         for artist in self._point['measured']: artist.remove()
         limits, automatic, before = ax.get_xlim(), ax.get_autoscalex_on(), set(ax.get_children())
         self._range_span = None
         ax.set_title('')
+        # The same colors at each point. The first of them is that of the spectrum.
+        ax.set_prop_cycle(color=rcParams['axes.prop_cycle'].by_key()['color'][1:])
         self._mark_rc_measurement(ax, data)
         said = [ax.get_title()]
         if legend := ax.get_legend():  # Its room belongs to the spectrum. The triangles need no name.
@@ -592,8 +666,8 @@ class MegasweepPlotMixin:
         self._measure_point()
         self._draw_marks()
         self._fit_point()
-        self._canvas.draw_idle()
-        self.snapshotChanged.emit()
+        self._canvas.draw_changed(self._point['ax'])
+        self._tell()
 
     def _go_to_point(self, x, y, frame=None):
         """Choose the cut through this measured point and its spectrum. Whether another cut is on its way."""
@@ -609,10 +683,91 @@ class MegasweepPlotMixin:
         if self._point is not None: self._show_point(self._state['preview_frame'])
         return False
 
+    def _page_shape(self, result):
+        """What must be the same for a result that is drawn into the axes of the one before."""
+        from core.megasweep.figure_text import empty_note
+        import numpy as np
+        if result is None or result.get('kind') != 'slice' or '_spectrum' not in result or np.ndim(result['z']) != 2: return None
+        beside = result.get('_map_of_cut')
+        parts = maps_of(beside) if beside is not None else ()
+        if any(map(empty_note, (result, *parts))): return None
+        return id(result['_spectrum']['dataset']), len(parts), len(result.get('_curves', ()))
+
+    def _refresh(self):
+        """Put the result into the axes that are drawn, and draw those that changed. False if the page needs others."""
+        (former, ax), result, values, point = self._drawn, self._result, self._state['values'], self._point
+        figure, cut_map = self._canvas.figure, self._cut_map
+        if (point is None or point['filled'] or not figure.axes or figure.axes[0] is not ax or former is None
+                or (cut_map is None) != (result.get('_map_of_cut') is None)
+                or self._page_shape(result) is None or self._page_shape(former) != self._page_shape(result)): return False
+        from core.megasweep.workflow import cut_weights
+        import numpy as np
+        colors, image, changed = point['colors'], ax.collections[0], {ax, point['colors'].level, point['colors'].counts}
+        limits, beside = (ax.get_xlim(), ax.get_ylim()), result.get('_map_of_cut')
+        colors.ready, self._refreshing = False, True
+        try:
+            low, high = self._map_color_limits()
+            shown = map_colors(values['cmap'], low, high, self._logs(result))
+            if result is not former:
+                same = all(np.array_equal(former[key], result[key]) for key in 'xy') and np.shape(former['z']) == np.shape(result['z'])
+                if same: image.set_array(np.asarray(result['z']))
+                else:
+                    image.remove()
+                    image = draw_map(ax, result, cmap=values['cmap'], vmin=low, vmax=high, log=self._logs(result))
+                ax.dataLim.set(image.get_datalim(ax.transData))
+                if whole := (result.get('_whole') or {}).get('x'): ax.dataLim.intervalx = whole
+                name_axis(ax.xaxis.label, result.get('x_label', ''))
+                name_axis(ax.yaxis.label, result.get('y_label', ''))
+                for side, curve in zip(self._cut_curves, result.get('_curves', ())): self._fill_curve(side, *curve)
+                changed.update((*self._cut_curves, point['ax']))
+            image.set(**shown)
+            colors.follow(image, result, self._logs(result))
+            if cut_map is not None:
+                logs = [self._logs(part) for part in maps_of(beside)]
+                if cut_map.result is not beside:
+                    for each in cut_map.axes: each.clear()
+                    self._cut_map = None
+                    self._add_cut_map(cut_map.axes)
+                    changed.update(cut_map.axes)
+                else:
+                    if cut_map.recolor((values['cmap'], values['cmap']), logs): changed.update(cut_map.axes)
+                    if result is not former:
+                        cut_map.weights = cut_weights(result['_spectrum']['dataset'], result['parameters'], bool(beside['parameters']['transformed']))
+                        cut_map.show(result['parameters']['cut_value'])
+            for each in (ax, point['ax']): each.set_autoscalex_on(True)
+            for each in (ax, *self._cut_curves): each.set_autoscaley_on(True)
+            ax.autoscale_view()
+            self._apply_limits(ax)
+            if result is not former:
+                self._fit_title(figure, result.get('title', ''))
+                changed.add(figure._suptitle)
+                self._fill_point(point['ax'], result['_spectrum'])
+            if ax.get_xlim() != limits[0]: changed.add(point['ax'])
+            if ax.get_ylim() != limits[1]: changed.update(self._cut_curves)
+            if point['ax'] in changed: self._draw_marks()
+        finally:
+            self._refreshing = False
+        colors.begin()
+        self._style_axes(figure, self._cut_map.axes if self._cut_map is not cut_map else ())
+        self._fit_labels(figure)
+        self._navigation.update()  # As for new axes.
+        self._drawn = result, ax
+        self._canvas.draw_changed(*filter(None, changed))
+        self.plotLimitsChanged.emit()
+        return True
+
+    def _apply_limits(self, ax):
+        values = self._state['values']
+        if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
+        if not values['y_auto'] and not (has_whole_heights(values) and self._whole_heights() is None): ax.set_ylim(values['ymin'], values['ymax'])
+        ax.xaxis.set_inverted(values['x_reverse'])
+        ax.yaxis.set_inverted(values['y_reverse'])
+
     def _render(self):
         if self._closed or not self._current(): return
         try:
             self._need_canvas()
+            if self._refresh(): return
             fig = self._canvas.figure
             self._clear_figure()
             fig.set_facecolor(self._palette.get('inset', '#ffffff'))
@@ -639,10 +794,7 @@ class MegasweepPlotMixin:
                 self._fit_title(fig, title)
             if pair: self._draw_second(fig, ax, places[1])
             if '_spectrum' in result: self._add_point(fig, ax)
-            if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
-            if not values['y_auto'] and not (has_whole_heights(values) and self._whole_heights() is None): ax.set_ylim(values['ymin'], values['ymax'])
-            ax.xaxis.set_inverted(values['x_reverse'])
-            ax.yaxis.set_inverted(values['y_reverse'])
+            self._apply_limits(ax)
             if self._point is not None:
                 self._draw_marks()
                 self._point['colors'].begin()
@@ -657,7 +809,7 @@ class MegasweepPlotMixin:
             self._message('Plot: ' + str(exc), error=True)
 
     def _notify_map_axis_limits(self, axis):
-        if self._closed or self._reflection_visible or not self._current() or self._canvas is None:
+        if self._closed or self._reflection_visible or not self._current() or self._canvas is None or self._refreshing:
             return
         axes = self._canvas.figure.axes
         if axes and axes[0] is axis:
@@ -667,7 +819,7 @@ class MegasweepPlotMixin:
         if action in ('home', 'back', 'forward', 'pan', 'zoom') and self._navigation:
             getattr(self._navigation, action)()
             self._plot_tool = str(self._navigation.mode.name).lower() if self._navigation.mode else ''
-            self.snapshotChanged.emit()
+            self._tell()
 
     def _render_reflection_preview(self):
         if self._closed or not self._reflection_preview: return
@@ -765,14 +917,14 @@ class MegasweepPlotMixin:
     def _draw_pl_lines(ax, data, alone=True):
         x, params = data['energy'], data['parameters']
         if alone: ax.plot(x, data['highest'], color='#9aa5b1', linewidth=1, label='Highest of the scan')
-        line, = ax.plot(x, data['raw'], linewidth=1.2, label='This point')
+        line, = ax.plot(x, data['raw'], linewidth=1.2, color='C0', label='This point')
         if data['baseline'] is None: ax.axhline(0, color='gray', linestyle='--', linewidth=.8)
         else: ax.axhline(data['baseline'], color='gray', linestyle='--', linewidth=.8, label='Baseline')
         if params['view'] in ('intensity', 'pl_both') or params['peak_method'] == 'range':
             from ui_qt.quick.megasweep_range_text import RangeNumbers
             with kept_range(ax): span = ax.axvspan(*sorted((params['energy_min'], params['energy_max'])), alpha=.10)
             ax.add_artist(RangeNumbers(span))
-        ax.set_ylabel(data['signal_label'])
+        name_axis(ax.yaxis.label, data['signal_label'])
         if alone: ax.legend()
         return line
 
@@ -842,11 +994,12 @@ class MegasweepPlotMixin:
             else:
                 ax.set_title(f'{ax.get_title()} · No feature found in the selected window'.removeprefix(' · '))
 
-    def _style_axes(self, figure):
+    def _style_axes(self, figure, axes=None):
+        """``axes`` are those without their colors yet, if not all."""
         from core.megasweep.figure_text import plain_text
         plain_text(figure)
         text = self._palette.get('text', '#172b4d'); background = self._palette.get('inset', '#ffffff')
-        for ax in figure.axes:
+        for ax in figure.axes if axes is None else axes:
             ax.set_facecolor(background)
             ax.tick_params(colors=text)
             ax.xaxis.label.set_color(text); ax.yaxis.label.set_color(text); ax.title.set_color(text)

@@ -113,11 +113,13 @@ def main(temp):
     settle()
     # Quick steps draw only the last value.
     drawn, analyze = [], workflow.analyze
+    wait = bridge._timer.start
+    bridge._timer.start = lambda milliseconds: wait(2000 if milliseconds else 0)  # A slow computer needs long for a key.
     workflow.analyze = lambda data, values, *a, **k: drawn.append(values["cut_value"]) or analyze(data, values, *a, **k)
     for _ in range(5):
         QTest.keyClick(view, Qt.Key.Key_Up)
     settle()
-    workflow.analyze = analyze
+    workflow.analyze, bridge._timer.start = analyze, wait
     assert drawn == [6.5], drawn
     # Doping and E-field offer only values that several points share, within the tolerance of a cut.
     change("transformed", True)

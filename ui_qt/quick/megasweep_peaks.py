@@ -150,7 +150,7 @@ class MegasweepPeaksMixin:
         elif self._point_preview():
             if self._point_beside() is not None: self._measure_point()
             self._draw_marks()
-            self._canvas.draw_idle()
+            self._draw_spectrum()
         if found['scan'] is not None and self._pending_mark is not None:
             pending, self._pending_mark = self._pending_mark, None
             self._choose_mark(*pending)
@@ -161,8 +161,8 @@ class MegasweepPeaksMixin:
         self.settings.setValue('quick/megasweep/peak_marks', self._show_marks)
         if self._point_preview() and self._canvas:
             self._draw_marks()
-            self._canvas.draw_idle()
-        self.snapshotChanged.emit()
+            self._draw_spectrum()
+        self._tell()
 
     def _draw_marks(self):
         for artist in self._mark_artists: artist.remove()
@@ -172,7 +172,7 @@ class MegasweepPeaksMixin:
         if self._show_marks and preview and 'highest' in preview and ax is not None:
             from core.megasweep import pl_peaks
             data, values = preview['dataset'], preview['parameters']
-            self._marks = pl_peaks.marks(data['energy'], preview['counts'], preview['frame'], preview['highest'], preview['window'], int(values['sg_poly']))
+            self._marks = pl_peaks.marks(data['energy'], preview['counts'], preview['frame'], preview['highest'], preview['window'], int(values['sg_poly']), preview['kept'])
             self._draw_mark_lines(ax)
             return
         if (not self._show_marks or not preview or ax is None or found is None or found['finder'] is None
@@ -182,6 +182,10 @@ class MegasweepPeaksMixin:
         scan = found['scan'] and chosen_side(found['scan'], self._state['values'])
         self._marks = marks(found['finder'], preview['rc'], scan, preview['frame'])
         self._draw_mark_lines(ax)
+
+    def _draw_spectrum(self):
+        if self._point is not None: self._canvas.draw_changed(self._point['ax'])
+        else: self._canvas.draw_idle()
 
     def _spectrum_axes(self):
         """Where the energies are marked: under a cut, or on the last plot of the spectra."""
@@ -256,7 +260,7 @@ class MegasweepPeaksMixin:
             self._range_drag = tuple(sorted((fixed, moved)))
             self._range_span.set_x(self._range_drag[0])
             self._range_span.set_width(self._range_drag[1] - self._range_drag[0])
-            self._canvas.draw_idle()
+            self._draw_spectrum()
         edge = bool(self._range_drag) or self._can_choose_range() and self._edge_at(event) is not None
         hand = 'edge' if edge else 'mark' if self._can_choose_range() and self._mark_at(event) else False
         if hand != self._edge_hand:
@@ -373,7 +377,7 @@ class MegasweepPeaksMixin:
         elif self._point_beside() is not None:
             self._measure_point()
             self._draw_marks()
-            self._canvas.draw_idle()
+            self._draw_spectrum()
 
     def _set_range(self, low, high):
         """Use this range for the maps. The spectra stay on the page while the maps are calculated behind them."""

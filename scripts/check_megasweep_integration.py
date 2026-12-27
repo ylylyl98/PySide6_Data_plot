@@ -18,6 +18,8 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT / 'build/megasweep/integration')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    from core.console import accept_any_text
+    accept_any_text()
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     os.environ.setdefault('QT_QUICK_BACKEND', 'software')
     from PySide6.QtCore import QSettings, QUrl, QEvent, QCoreApplication, qInstallMessageHandler, QObject, QMetaObject, QPointF

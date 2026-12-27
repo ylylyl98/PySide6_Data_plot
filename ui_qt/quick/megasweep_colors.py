@@ -30,15 +30,32 @@ class ColorCorner:
         self.level = figure.add_axes((0, 0, 1, 1))
         self.counts = figure.add_axes((0, 0, 1, 1), sharex=self.level)
         for ax in (self.level, self.counts): ax.set_navigate(False)
-        if log: self.level.set_xscale('log')
-        else: self.level.locator_params(axis='x', nbins=5)
+        self._scale()
         self.level.set(yticks=[], ylim=(0, 1)); self.level.tick_params(labelsize=8)
         self.counts.set(yticks=[], ylim=(0, 1.04)); self.counts.tick_params(labelbottom=False, bottom=False, which='both')
         self._drawn, self._mesh, self._bars = None, None, None
         self.lines = [self.counts.plot([0, 0], [0, 1], color=ink, linewidth=1.6, marker='s', markersize=6, markevery=[1], clip_on=False,
                                        transform=self.counts.get_xaxis_transform(), scalex=False, scaley=False, zorder=5)[0] for _ in 'ab']
-        image.callbacks.connect('changed', self.update)
+        self._told = image.callbacks.connect('changed', self.update)
         for name in ('xlim_changed', 'ylim_changed'): self.cut.callbacks.connect(name, self.update)
+
+    def _scale(self):
+        self.level.set_xscale('log' if self.log else 'linear')
+        if not self.log: self.level.locator_params(axis='x', nbins=5)
+
+    def follow(self, image, result, log):
+        """Another cut in the same axes, or the same with other colors."""
+        if image is not self.image:
+            self.image.callbacks.disconnect(self._told)
+            self._told = image.callbacks.connect('changed', self.update)
+        self.image, self.result, self._drawn = image, result, None
+        if log != self.log:
+            self.log = log
+            if self._mesh is not None: self._mesh.remove()
+            if self._bars is not None: self._bars.remove()
+            self._mesh = self._bars = None
+            self.level.set_xlim(1, 10)  # Positive on either scale, until begin() sets the limits.
+            self._scale()
 
     def show(self, visible, room):
         """Whether the corner is there, and whether it is high enough for the distribution."""
@@ -78,7 +95,7 @@ class ColorCorner:
             if self.log: values = values[values > 0]
             first, last, scale, back = self._ends(values, low, high)
             edges = back(np.linspace(first, last, BINS + 1))
-            heights = np.log1p(np.histogram(values, edges)[0])  # Else the background hides all the rest.
+            heights = np.log1p(np.histogram(scale(values), BINS, (first, last))[0])  # Else the background hides all the rest.
             if self._bars is not None: self._bars.remove()
             self._bars = self.counts.stairs(heights / (heights.max() or 1), edges, fill=True, color=self.ink, alpha=.45)
             ends = float(edges[0]), float(edges[-1])

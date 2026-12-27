@@ -1062,7 +1062,7 @@ def pl_preview(dataset,parameters,frame=None,cancelled=None):
         valid=np.isfinite(xs)&np.isfinite(ys)
         if not valid.any(): raise ValueError('No finite sweep coordinates')
         frame=int(np.flatnonzero(valid)[np.argmin(xs[valid]**2+ys[valid]**2)])
-    return dict(energy=energy,highest=highest,window=smoothing,baseline=baseline,frame=frame,counts=counts.rows,signal_label=counts.label if counts.dark is not None else 'Intensity')
+    return dict(energy=energy,highest=highest,window=smoothing,baseline=baseline,frame=frame,counts=counts.rows,kept=counts.kept,signal_label=counts.label if counts.dark is not None else 'Intensity')
 
 
 class MoviePreviewSession:

@@ -117,7 +117,7 @@ def dark_spectrum(dataset):
 
 
 class _Subtracted:
-    """The spectra of a scan minus its background, calculated only for the rows that are asked for."""
+    """The spectra of a scan minus its background, calculated only for the rows, or rows and channels, that are asked for."""
 
     def __init__(self, counts, background):
         self._counts, self._background, self.shape = counts, background, counts.shape
@@ -126,7 +126,7 @@ class _Subtracted:
         return len(self._counts)
 
     def __getitem__(self, rows):
-        return self._counts[rows] - self._background
+        return self._counts[rows] - self._background[rows[1] if isinstance(rows, tuple) else slice(None)]
 
 
 @dataclass(frozen=True)

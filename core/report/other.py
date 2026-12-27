@@ -157,6 +157,8 @@ def workflow_figures(root, batch, workflow):
                 if ((workflow and kind != workflow) or not _inside(png, directory)
                         or any(part.startswith(".") for part in parts)):
                     continue
+                if kind == "megasweep" and gate_maps.lone_cut(png):
+                    continue
                 meta, payload = _metadata(png, kind, cache)
             if kind == "mcd_peak_shift" and png.with_suffix(".csv").is_file():
                 # A Peak Shift PNG and its numerical export form one figure.

@@ -3,6 +3,7 @@ and one settings file.
 
 A folder holds a PNG and a CSV for each fixed value, a movie, ``index.csv`` and ``settings.json``. The settings hold
 what decides the content. The same settings use their folder again and only add what is missing. Others get a new one.
+After a cancel ``status`` stays "incomplete" and the table of contents names what is there. No report takes such a folder.
 """
 from __future__ import annotations
 
@@ -93,11 +94,19 @@ def series_settings(folder):
         return None
 
 
+def _index_rows(folder):
+    """The lines of the table of contents by their fixed values. Empty without one that can be read."""
+    try:
+        with (folder / INDEX).open(encoding='utf-8', newline='') as stream:
+            return {row['fixed_value']: row for row in csv.DictReader(stream) if row.get('csv') and row.get('png')}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
 def _has_all_files(folder, settings):
     """Whether every file that a finished series names is still there."""
     try:
-        with (folder / INDEX).open(encoding='utf-8', newline='') as stream:
-            rows = list(csv.DictReader(stream))
+        rows = _index_rows(folder).values()
         names = [settings['movie'], *(row[key] for row in rows for key in ('csv', 'png'))]
         return len(rows) == settings['count'] and all((folder / name).is_file() for name in names if name)
     except (OSError, ValueError, KeyError, TypeError):
@@ -222,12 +231,12 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
         if dataset['mode'] == 'PL' and base['diagnostics']:  # Beside the folders, as one background serves the whole scan.
             settings['diagnostics'] = dict(background=pl_background.save_table(dark, parent))
         if not whole: _write_json(folder / SETTINGS, settings)
-        rows = []
+        rows, former = [], _index_rows(folder) if before else {}
 
-        def write_index():
+        def write_index(known):
             table = io.StringIO()
             writer = csv.DictWriter(table, ('fixed_axis', 'fixed_value', 'unit', 'points', 'csv', 'png', 'csv_sha256', 'title'), lineterminator='\n')
-            writer.writeheader(); writer.writerows(rows)
+            writer.writeheader(); writer.writerows(known[key] for value in values if (key := repr(float(value))) in known)
             content = table.getvalue().encode('utf-8')
             if not (folder / INDEX).is_file() or (folder / INDEX).read_bytes() != content: _write(folder / INDEX, content)
 
@@ -282,7 +291,8 @@ def export_slices(dataset, parameters, background_paths, directory, *, same_scal
                         for task in waiting:
                             if not task.cancelled() and task.exception() is None and task.result() is not None: rows.append(task.result())
                             else: break
-                    if not whole or len(rows) == len(values): write_index()  # A cancel does not shorten a complete table.
+                    # A cancel forgets no slice of an earlier export. A report knows the table of a series that was complete.
+                    write_index({**former, **{row['fixed_value']: row for row in rows}})
                 while not video.done():
                     tell_both(f'video frame {frames[0]} of {frames[1]}' if frames[0] else 'video')
                     wait([video], timeout=.1)

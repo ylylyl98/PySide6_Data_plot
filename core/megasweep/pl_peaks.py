@@ -33,25 +33,33 @@ def _ordered(energy):
     return order[np.isfinite(np.asarray(energy, float)[order])]
 
 
-def without_spikes(counts, first=0, last=None, kept=None, cancelled=None):
+def without_spikes(counts, first=0, last=None, kept=None, cancelled=None, channels=None):
     """Spectra ``first`` to ``last`` of a scan without cosmic rays: what one frame shows and neither of its neighbours.
 
     ``kept`` is a dictionary that belongs to these counts. The rays of the scan are searched once and stay in it.
+    ``channels`` are the numbers of those that are wanted, if not all.
     """
     last = len(counts) if last is None else last
     if kept is None:
         rows, places, values = _search_spikes(counts, first, last)
-    else:
-        if 'rays' not in kept:
-            found = []
-            for start in range(0, len(counts), _BLOCK):
-                _check(cancelled)
-                _, places, values = _search_spikes(counts, start, min(start + _BLOCK, len(counts)))
-                found.append((places + (start, 0), values))
-            kept['rays'] = tuple(map(np.concatenate, zip(*found))) if found else (np.empty((0, 2), int), np.empty(0))
-        rows, (places, values) = np.array(counts[first:last], float), kept['rays']
-        here = slice(*np.searchsorted(places[:, 0], (first, last)))
-        places, values = places[here] - (first, 0), values[here]
+        rows[places[:, 0], places[:, 1]] = values
+        return rows if channels is None else rows[:, channels]
+    if 'rays' not in kept:
+        found = []
+        for start in range(0, len(counts), _BLOCK):
+            _check(cancelled)
+            _, places, values = _search_spikes(counts, start, min(start + _BLOCK, len(counts)))
+            found.append((places + (start, 0), values))
+        kept['rays'] = tuple(map(np.concatenate, zip(*found))) if found else (np.empty((0, 2), int), np.empty(0))
+    places, values = kept['rays']
+    here = slice(*np.searchsorted(places[:, 0], (first, last)))
+    places, values = places[here] - (first, 0), values[here]
+    if channels is None: rows = np.array(counts[first:last], float)
+    else:  # Only these are read, which is most of the work for a narrow range.
+        rows, column = np.array(counts[first:last, channels], float), np.full(counts.shape[1], -1)
+        column[channels] = np.arange(len(channels))
+        inside = column[places[:, 1]] >= 0
+        places, values = np.column_stack((places[inside, 0], column[places[inside, 1]])), values[inside]
     rows[places[:, 0], places[:, 1]] = values
     return rows
 
@@ -138,7 +146,7 @@ def peak_energy_map(energy, counts, low, high, window, polynomial, cancelled=Non
     channels = order[piece]
     for start in range(0, len(counts), _BLOCK):
         _check(cancelled)
-        rows = without_spikes(counts, start, min(start + _BLOCK, len(counts)), kept)[:, channels]
+        rows = without_spikes(counts, start, min(start + _BLOCK, len(counts)), kept, channels=channels)
         usable = np.isfinite(rows).all(axis=1)
         if not usable.any() or rows.shape[1] < window:
             continue
@@ -184,22 +192,29 @@ def _peaks_of(x, smooth, noise):
             for i, p, w in zip(at, high, widths) if p >= _SHARE * high.max() or p >= 4 * CERTAIN * noise]
 
 
-def marks(energy, counts, frame, highest, window, polynomial):
+def marks(energy, counts, frame, highest, window, polynomial, kept=None):
     """The peaks of this spectrum, and those that only other points of the scan have (not ``here``).
 
-    A peak that moves has one mark: a peak here stands for the one of the ``highest`` spectrum on whose slope it is.
+    ``kept`` belongs to these counts, see :func:`without_spikes`. A peak that moves has one mark: a peak here stands for the one of the ``highest`` spectrum on whose slope it is.
     """
     from scipy.signal import savgol_filter
     order = _ordered(energy)
     x, row = np.asarray(energy, float)[order], without_spikes(counts, frame, frame + 1)[0, order]
     found = []
-    step = max(1, len(counts) // 200)
-    usual = _noise(np.asarray(counts[::step], float)[:, order])
-    usual = float(np.nanmedian(usual)) if np.isfinite(usual).any() else np.nan
+    usual = None if kept is None else kept.get('noise')
+    if usual is None:
+        step = max(1, len(counts) // 200)
+        usual = _noise(np.asarray(counts[::step], float)[:, order])
+        usual = float(np.nanmedian(usual)) if np.isfinite(usual).any() else np.nan
+        if kept is not None: kept['noise'] = usual
     if np.isfinite(row).all() and row.size >= window:
         found += _peaks_of(x, savgol_filter(row, window, polynomial, mode='interp'), float(_noise(row[None])[0]))
     if highest is not None and np.isfinite(highest[order]).all() and np.isfinite(usual):
-        others, top = _peaks_of(x, highest[order], usual), highest[order]
+        top, key = highest[order], ('peaks', int(window), int(polynomial))
+        others = (kept or {}).get(key)
+        if others is None:
+            others = _peaks_of(x, top, usual)
+            if kept is not None: kept[key] = others
         tops = np.searchsorted(x, [m['energy'] for m in others])
         valleys = [x[a + np.argmin(top[a:b + 1])] for a, b in zip(tops, tops[1:])]
         taken = set(np.searchsorted(valleys, [m['energy'] for m in found]).tolist())

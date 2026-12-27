@@ -52,6 +52,14 @@ def series(folder):
     return found if isinstance(found, dict) and found.get("format") == SERIES else None
 
 
+def lone_cut(png):
+    """Whether a picture is a cut of a series whose settings cannot be read, as in a copy that is not finished.
+
+    A cut that was exported alone has settings of its own.
+    """
+    return png.name.startswith("fixed_") and png.parent.name.startswith("fixed_") and not png.with_suffix(".json").is_file()
+
+
 def _acquisition_id(payload, root):
     """The same for every figure of one scan, also for the tables of its other detectors. Shows no name or folder."""
     from core.megasweep.scan_table import scan_key

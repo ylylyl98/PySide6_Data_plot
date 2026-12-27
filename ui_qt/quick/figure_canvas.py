@@ -84,6 +84,7 @@ class QuickFigureCanvas(FigureCanvasAgg):
         self.blit_count = 0
         self.last_render_ms = 0.0
         self.last_error = ""
+        self.parts = None  # A PartialDraw, for a page that tells which of its axes changed.
         self.backend = _CanvasBackend(self)
         self._cursor_callbacks = self._connect_cursor()
 
@@ -152,8 +153,15 @@ class QuickFigureCanvas(FigureCanvasAgg):
         started = time.perf_counter()
         try:
             from ui_qt.quick.raster_heatmaps import screen_heatmaps
-            with matplotlib_font_context(self.figure), screen_heatmaps(self):
-                super().draw()
+            if self.parts is None:
+                with matplotlib_font_context(self.figure), screen_heatmaps(self):
+                    super().draw()
+            else:
+                def whole():
+                    apply_figure_font(self.figure)
+                    FigureCanvasAgg.draw(self)
+                with matplotlib_font_context(), screen_heatmaps(self):
+                    self.parts.draw(whole)
             self.draw_count += 1
             self._publish_frame()
             self.last_error = ""
@@ -170,7 +178,15 @@ class QuickFigureCanvas(FigureCanvasAgg):
         with matplotlib_font_context(self.figure):
             return super().print_figure(*args, **kwargs)
 
+    def draw_changed(self, *changed):
+        """Draw these axes or titles again when the GUI is idle, and what lies over the page. The rest stays."""
+        if self.parts is None: self.draw_idle()
+        elif not self.closed:
+            self.parts.ask(changed)
+            self.backend._drawRequested.emit()
+
     def draw_idle(self):
+        if self.parts is not None: self.parts.want_whole()
         if not self.closed:
             # AutoConnection marshals calls from workers to this QObject's
             # GUI thread. The timer itself is only ever touched on that thread.

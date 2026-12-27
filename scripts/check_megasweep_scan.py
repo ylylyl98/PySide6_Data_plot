@@ -618,6 +618,8 @@ def main():
     folder = args.output.expanduser().resolve() / f"{datetime.now():%m%d-%H%M%S}"  # Short, because Windows limits the length of a path.
     work = isolate(folder)
     sys.path.insert(0, str(ROOT))
+    from core.console import accept_any_text
+    accept_any_text()
     results = args.scan.parent / "Processed Data" / "Megasweep" / args.scan.stem
     before = listing(results)
     check = Check(args, folder, work)

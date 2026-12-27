@@ -104,9 +104,8 @@ def _map_of_cut(data, values, backgrounds, view, cancelled):
     if values['transformed']:
         used += [values[key] for key in ('ratio', 'convention', 'tg_is_y')]
     key = repr((view, used, backgrounds))
-    kept = data.get('_map_of_cut')
-    if kept is not None and kept[0] == key:
-        return kept[1]
+    kept = data.setdefault('_maps_of_cut', {})
+    if key in kept: return kept[key]
     result = None
     try:
         result = analyze(data, dict(values, view=view), backgrounds, cancelled)
@@ -120,7 +119,8 @@ def _map_of_cut(data, values, backgrounds, view, cancelled):
     except Exception:
         # The cut itself needs no map.
         result = _map_of_cut(data, dict(values, transformed=False), backgrounds, view, cancelled) if values['transformed'] else None
-    data['_map_of_cut'] = key, result
+    while len(kept) > 3: kept.pop(next(iter(kept)))  # Both coordinates of the last two.
+    kept[key] = result
     return result
 
 
@@ -202,6 +202,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._legacy_directory = None if session_directory else Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)) / 'MegasweepAnalysis' / 'sessions'
         self._dataset_cache = {}
         self._known_paths = {}
+        self._told, self._telling = None, False
         self._states = {mode: new_state(mode) for mode in ('PL', 'Reflection', 'Transport')}
         self._restore_locations()
         self._mode = 'PL'
@@ -310,8 +311,20 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     def colorCorner(self): return self._corner
     @Property(QObject, constant=True)
     def backgroundSelectionBridge(self): return self._background
+    def _tell(self):
+        """All parts of the page ask for the snapshot when it changes. Within one change it is put together once."""
+        self._told, self._telling = None, True
+        try: self.snapshotChanged.emit()
+        finally: self._told, self._telling = None, False
+
     @Property('QVariantMap', notify=snapshotChanged)
     def snapshot(self):
+        if self._told is not None: return self._told
+        made = self._snapshot()
+        if self._telling: self._told = made
+        return made
+
+    def _snapshot(self):
         state = self._state; result = self._result if self._current() else None
         former = self._keeps_former()
         summary = ''
@@ -401,7 +414,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     def setSameScale(self, same):
         self._same_scale = bool(same)
         self.settings.setValue('quick/megasweep/same_color_scale', self._same_scale)
-        self.snapshotChanged.emit()
+        self._tell()
 
     @Slot(bool)
     def setCoordinates(self, transformed):
@@ -417,7 +430,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
 
     def _message(self, text, *, error=False):
         self._status = str(text); self._error = self._status if error else ''
-        self.statusMessage.emit(self._status); self.logMessage.emit(self._status); self.snapshotChanged.emit()
+        self.statusMessage.emit(self._status); self.logMessage.emit(self._status); self._tell()
 
     def _save(self):
         if self._saved_figure is not None: return
@@ -696,7 +709,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 self._canvas.draw_idle()
         elif self._canvas:
             self._clear_figure(); self._canvas.draw_idle()
-        self.snapshotChanged.emit()
+        self._tell()
 
     def _queue(self, immediate=False, force=False, keep_reference=False, *, save=True):
         reopen = keep_reference and (self._reflection_visible or self._reopen_reference) and not self._behind
@@ -711,7 +724,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             self._status = 'Waiting to update Megasweep…'; self._error = ''
             if self._state['values'].get('auto_update', True) or force: self._timer.start(0 if immediate else 180)
             else: self._status = 'Parameters changed. Select Update to process.'
-        self.snapshotChanged.emit()
+        self._tell()
 
     def _rebind_background(self):
         if self._background_mode == self._mode and self._background.snapshot['selectionOpen'] and self._background_folder():
@@ -748,7 +761,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._folder = self._state['picker_folder'] = self._state['experiment_root'] = str(folder)
         self._save_locations()
         if changed: self._rebind_background()
-        self.snapshotChanged.emit()
+        self._tell()
 
     @Slot('QVariantList')
     def selectFiles(self, values):
@@ -865,7 +878,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if key == 'ratio' and value == old and not values['ratio_typed']:
                 values.update(auto_ratio=False, ratio_typed=True)
                 self._state['earlier_ratio'] = False
-                if self._current(): self._save(); self.snapshotChanged.emit()
+                if self._current(): self._save(); self._tell()
                 else: self._queue()
                 return
             if key in ('energy_min', 'energy_max', 'auto_energy_window'): self._pending_mark = None
@@ -888,7 +901,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 # The same peak from its other side, also if nobody has clicked it.
                 values['track_energy'] = next((part['diagnostics']['tracked_peak_ev'] for part in maps_of(self._result) if 'tracked_side' in part['diagnostics']), None)
             if key == 'save_both_maps':
-                self._save(); self.snapshotChanged.emit(); return
+                self._save(); self._tell(); return
             if key == 'ratio':
                 values.update(auto_ratio=False, ratio_typed=True)
                 self._state['earlier_ratio'] = False
@@ -915,6 +928,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if key in _CUT_KEYS or key in _CUT_SETTINGS and values['view'] == 'slice' and key != 'view':
                 self._state['kept_cut'] = False
             if key == 'cut_value': self._move_cut_line()
+            clicked = self._clicked or key in ('cut_type', 'transformed') and values['view'] == 'slice'
             if key == 'cut_type':
                 values['cut_value'] = 0.  # A value of the former axis says nothing about this one.
             if cached and values['view'] == 'slice' and (key == 'cut_type' or key in _CUT_SETTINGS):
@@ -927,7 +941,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             if key in _DISPLAY_KEYS or key in _SECOND_KEYS:
                 color_artist = None
                 prefix = 'second_' if key in _SECOND_KEYS else ''
-                if (key[len(prefix):] in ('color_auto', 'cmap') and self._current() and (self._point is None or key != 'cmap') and not self._reflection_visible
+                if (key[len(prefix):] in ('color_auto', 'cmap') and self._current() and (self._point is None or key == 'color_auto') and not self._reflection_visible
                         and (axes := self._map_axes(prefix)) is not None and axes.collections):
                     color_artist = axes.collections[0]
                     if key == prefix + 'color_auto' and not value:
@@ -941,7 +955,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                         color_artist.set_cmap(colormaps[value].with_extremes(bad=NO_VALUE))
                     else:
                         color_artist.set_clim(*self._map_color_limits(prefix))
-                    self._canvas.draw_idle()
+                    self._draw_colors()
                     self.plotLimitsChanged.emit()
                 elif key in ('x_reverse', 'y_reverse') and self._current() and self._canvas and self._canvas.figure.axes:
                     ax = self._canvas.figure.axes[0]
@@ -949,18 +963,18 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                     axis.set_inverted(value)
                     self._canvas.draw_idle()
                 else: self._render()
-                self.snapshotChanged.emit()
+                self._tell()
             elif key in ('auto_background_scale', 'auto_scale_windows', 'background_average',
                          'background_scale', 'background_scale_frame', 'background_scale_x', 'background_scale_y'):
                 self._update_normalization()
             elif key == 'auto_update':
                 self._save()
                 if value and not self._current(): self._queue()
-                else: self.snapshotChanged.emit()
+                else: self._tell()
             else: self._queue(
                 # A map needs time, a cut is there at once. Its number and its picture never differ.
                 force=key in _CUT_KEYS and values['view'] == 'slice' and cached is not None,
-                immediate=self._clicked,
+                immediate=clicked,
                 keep_reference=self._mode == 'PL' and key not in _CUT_KEYS and (key, value) != ('view', 'slice')
                 or self._mode == 'Reflection' and values['view'] in (*RANGE_VIEWS, 'rc_energy'))
         except (ValueError, TypeError) as exc: self._message('Invalid parameter: ' + str(exc), error=True)
@@ -983,7 +997,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             self._background_error = str(exc)
             self.statusMessage.emit(self._background_error)
             self.logMessage.emit(self._background_error)
-            self.snapshotChanged.emit()
+            self._tell()
             return
         self._background_error = ''
         self._state['backgrounds'] = normalized
@@ -1007,7 +1021,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             return
         self._export_fraction = fraction
         self._status = message
-        self.snapshotChanged.emit()
+        self._tell()
 
     def _start(self, kind, fn):
         current = self._current()
@@ -1026,7 +1040,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 completed = getattr(exc, 'completed_paths', ())
                 if completed: error += ' Completed files remain: ' + ', '.join(map(str, completed))
             if not self._closed: self._completed.emit(sequence, kind, payload, error, (perf_counter()-start)*1000)
-        future.add_done_callback(done); self.snapshotChanged.emit()
+        future.add_done_callback(done); self._tell()
 
     def _load(self):
         state = self._state; path = state['source']; mode = self._mode
@@ -1168,7 +1182,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             else:
                 self._message(self._finished_note())
                 if not self._reflection_visible: self._render()
-                if self._point is not None: self.snapshotChanged.emit()  # With the point that is drawn now.
+                if self._point is not None: self._tell()  # With the point that is drawn now.
         else:
             self._result_paths = [str(p) for p in (payload.values() if isinstance(payload, dict) else payload if isinstance(payload, (list, tuple)) else [payload])]
             if self._result_paths: self.exportCompleted.emit(self._export_root, list(self._result_paths))
@@ -1265,7 +1279,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             self._place_point(self._canvas.figure)
             self._fit_labels(self._canvas.figure)
             self._canvas.draw_idle()
-        self.snapshotChanged.emit()
+        self._tell()
 
     @Slot(bool)
     def setPeakMarks(self, shown):
@@ -1278,7 +1292,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._state['preview_frame'] = frame
         self._select_reference_frame(frame)
         self._render_reflection_preview()
-        self.snapshotChanged.emit()
+        self._tell()
 
     def _finished_note(self):
         """A map without the peak that it follows says so."""
@@ -1319,7 +1333,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 self._background_mode = self._mode
                 self._background.open_inline_selection(self._background_folder(), self._state['values']['background_role'], self._state['backgrounds'],
                                                    scans=[self._state['source']] if self._state['source'] else [])
-                self.snapshotChanged.emit()
+                self._tell()
             else: self._message('Select an experiment folder first.', error=True)
         elif action == 'clear-background':
             self._background_error = ''
@@ -1471,7 +1485,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         self._save()
         if tell:
             self.plotLimitsChanged.emit()
-            self.snapshotChanged.emit()
+            self._tell()
 
     @Slot('QVariantList', result=str)
     def applyMapLimits(self, rows):
@@ -1522,9 +1536,11 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                         bounds = bounds[::-1]
                     setter(*bounds)
                 axis.set_inverted(values[name + '_reverse'])
-        self._canvas.draw_idle()
+        if all(key.endswith('color_auto') for key, _, _ in keys): self._draw_colors()
+        elif self._point is None: self._canvas.draw_idle()
+        else: self._canvas.draw_changed(ax, *self._cut_curves, self._point['ax'], self._point['colors'].level, self._point['colors'].counts, self._point['upright'])
         self.plotLimitsChanged.emit()
-        self.snapshotChanged.emit()
+        self._tell()
         return ''
 
     @Slot(str)
