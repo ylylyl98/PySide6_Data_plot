@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QCoreApplication, QObject, Property, QTimer, Signal
 
-from core.report.watch import DISABLED_NAME, MARKER_NAME, _active
+from core.report.watch import CLOSED_NAME, DISABLED_NAME, MARKER_NAME, _active
 
 
 _CHECK_SECONDS = 5
@@ -168,5 +168,12 @@ class ReportBackground(QObject):
     def close(self):
         """Stop checking from this window and leave the detached session running."""
         self._monitor.stop()
+        if self._session:
+            from core.report.project import write
+            try:
+                # The PC may be shut down next. Publish without waiting for more saves.
+                write(self._marker.with_name(CLOSED_NAME), (self._session + "\n").encode())
+            except (OSError, ValueError):
+                pass
         self._process = None
         self._session = ""

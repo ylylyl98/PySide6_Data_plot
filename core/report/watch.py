@@ -19,7 +19,9 @@ from .project import encode, read_json, write
 MARKER_NAME = "report-background.txt"
 DISABLED_NAME = "report-background-disabled"
 STATUS_NAME = "report-background-status.json"
+CLOSED_NAME = "report-background-closed.txt"
 _POLL_SECONDS = 20
+_NAS_SECONDS = 180
 _RETRY_SECONDS = 60
 _MAX_RETRY_SECONDS = 900
 _WORKER_RETRY_SECONDS = 5
@@ -217,6 +219,13 @@ def _catalog_stamp(binding):
     return None
 
 
+def _stamp_or_none(state):
+    try:
+        return _catalog_stamp(state.binding)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def _background(function):
     result = Future()
 
@@ -236,6 +245,8 @@ class _NasState:
     binding: _NasBinding
     seen: tuple | None = None
     completed: tuple | None = None
+    waiting_since: float | None = None
+    published_at: float | None = None
     retry_at: float = 0
     delay: int = 0
     last_attempt_utc: str = ""
@@ -244,20 +255,31 @@ class _NasState:
     html_status: str = ""
     error: str = ""
 
-    def failed(self, exc, now):
-        # Files that are still on their way arrive soon. Do not wait longer each time.
+    def due(self, now, settled, closed):
+        """Publish a burst of saves once, but never hold them back for long.
+
+        Readers of the NAS also get a quiet period between two publications.
+        """
+        if now - self.waiting_since >= _NAS_SECONDS:
+            return True
+        return settled and (closed or self.published_at is None or now - self.published_at >= _NAS_SECONDS)
+
+    def failed(self, exc, now, *, superseded=False):
+        # Files that are still on their way arrive soon, and a save during the
+        # upload is no fault of the NAS. Do not wait longer each time.
         from .nas_data import DataNotReady
-        longer = 0 if isinstance(exc, DataNotReady) else 2 * self.delay
+        longer = 0 if superseded or isinstance(exc, DataNotReady) else 2 * self.delay
         self.delay = min(_MAX_RETRY_SECONDS, max(_RETRY_SECONDS, longer))
         self.retry_at = now + self.delay
         self.error = _error(exc)
 
 
 class _NasPublisher:
-    def __init__(self, library, config_path, alive):
+    def __init__(self, library, config_path, alive, closed=lambda: False):
         self.library = library
         self.config_path = config_path
         self.alive = alive
+        self.closed = closed
         self.stopped = Event()
         self.states = {}
         self.attempts = {}
@@ -303,7 +325,8 @@ class _NasPublisher:
         if not self.states and not self.attempts:
             return
         now = time.monotonic()
-        for rid, (state, signature, result) in list(self.attempts.items()):
+        closed = self.closed()
+        for rid, (state, signature, started, result) in list(self.attempts.items()):
             if not result.done():
                 continue
             del self.attempts[rid]
@@ -312,28 +335,32 @@ class _NasPublisher:
             try:
                 if result.result():
                     state.completed = signature
+                    state.published_at = now
+                    # A save during the upload has waited since then at most.
+                    state.waiting_since = started
                     state.last_success_utc = _utc()
                     state.retry_at = state.delay = 0
                     state.error = ""
             except Exception as exc:
-                state.failed(exc, now)
+                state.failed(exc, now, superseded=isinstance(exc, ValueError) and _stamp_or_none(state) != signature)
 
         for rid, state in self.states.items():
-            try:
-                signature = _catalog_stamp(state.binding)
-            except (OSError, ValueError, RuntimeError):
-                signature = None
-            if signature != state.seen:
-                # Catalog and HTML can arrive separately on a synced PC.
-                state.seen = signature
+            signature = _stamp_or_none(state)
+            # Catalog and HTML can arrive separately on a synced PC.
+            settled = signature == state.seen
+            state.seen = signature
+            if signature is None or signature == state.completed:
+                state.waiting_since = None
                 continue
-            if (signature is None or signature == state.completed or rid in self.attempts
-                    or now < state.retry_at or not self.alive()):
+            if state.waiting_since is None:
+                state.waiting_since = now
+            if (rid in self.attempts or now < state.retry_at or not state.due(now, settled, closed)
+                    or not self.alive()):
                 continue
             state.last_attempt_utc = _utc()
             try:
                 result = _background(lambda rid=rid, state=state: self._upload(rid, state))
-                self.attempts[rid] = state, signature, result
+                self.attempts[rid] = state, signature, now, result
             except RuntimeError as exc:
                 state.failed(exc, now)
 
@@ -365,7 +392,8 @@ def watch(config_path: Path, session: str, *, isolated=False) -> int:
     from .library import ReportLibrary
 
     library = ReportLibrary(config_path)
-    nas = _NasPublisher(library, config_path, alive)
+    nas = _NasPublisher(library, config_path, alive,
+                        closed=lambda: _active(marker.with_name(CLOSED_NAME), session))
     enroller = Enroller(library, _background)
     try:
         return _watch(library, config_path, alive, nas, isolated, enroller)

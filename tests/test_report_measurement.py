@@ -157,16 +157,16 @@ class MeasurementTests(unittest.TestCase):
             now += seconds
             if now == 1:
                 self.write_run()
-            if now == 81:
-                checks.append(read_json(self.index))
-                self.write_run("completed")
-            if now == 161:
-                checks.append(read_json(self.index))
-                (self.initial / "a.experiment.metadata.json").unlink()
             if now == 241:
                 checks.append(read_json(self.index))
+                self.write_run("completed")
+            if now == 481:
+                checks.append(read_json(self.index))
+                (self.initial / "a.experiment.metadata.json").unlink()
+            if now == 721:
+                checks.append(read_json(self.index))
                 marker.unlink()
-            self.assertLessEqual(now, 241)
+            self.assertLessEqual(now, 721)
 
         def immediate(fn):
             result = Future()

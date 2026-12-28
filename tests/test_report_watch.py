@@ -229,10 +229,10 @@ class ReportWatchTests(unittest.TestCase):
         with (patch.object(ReportLibrary, "run") as run,
               patch.object(watcher, "_catalog_stamp", wraps=watcher._catalog_stamp) as stamp):
             self.simulate_nas({61: lambda: catalog.write_text('{"revision": 2}', encoding="utf-8")},
-                              161, sync)
+                              261, sync)
             run.assert_not_called()
-            self.assertEqual(stamp.call_count, 9)
-        self.assertEqual(uploads, [(20, "a"), (100, "a")])
+            self.assertEqual(stamp.call_count, 14)
+        self.assertEqual(uploads, [(20, "a"), (220, "a")])
         self.assertEqual(set(json.loads(self.status.read_bytes())["reports"]), {"a"})
         status = json.loads(self.status.read_bytes())["reports"]["a"]["nas"]
         self.assertTrue(status["last_attempt_utc"])
@@ -241,6 +241,70 @@ class ReportWatchTests(unittest.TestCase):
         self.assertEqual(status["error"], "")
         self.assertFalse(status["pending"])
         self.assertFalse(status["running"])
+
+    def publications(self, saves, end, *, events=None):
+        """Times of the NAS uploads when the report is saved at the given times."""
+        self.configure(a=True)
+        self.enable_nas("a")
+        self.catalog("a")
+        uploads = []
+
+        def save(n):
+            return lambda: self.catalog("a").write_text(json.dumps({"revision": n}), encoding="utf-8")
+
+        def sync(path, rid, *, alive):
+            uploads.append(self.now)
+            return {"revision": len(uploads)}
+
+        self.simulate_nas({**{t: save(n) for n, t in enumerate(saves, 2)}, **(events or {})}, end, sync)
+        return uploads
+
+    def test_a_burst_of_saves_is_published_once(self):
+        self.assertEqual(self.publications(range(205, 320, 10), 700), [20, 340])
+
+    def test_endless_saves_are_published_every_three_minutes(self):
+        saves = range(205, 1405, 15)
+        uploads = self.publications(saves, 1801)
+        gaps = [b - a for a, b in zip(uploads[1:], uploads[2:])]
+        self.assertTrue(all(180 <= gap <= 200 for gap in gaps), uploads)
+        self.assertLessEqual(uploads[1] - saves[0], 200)
+        self.assertGreater(uploads[-1], saves[-1])
+        self.assertLessEqual(uploads[-1] - saves[-1], 200)
+
+    def test_closing_dptk_publishes_the_last_save_without_waiting(self):
+        closed = self.folder / watcher.CLOSED_NAME
+        for session, expected in ((self.session, [20, 100]), ("b" * 32, [20, 220])):
+            with self.subTest(session=session):
+                self.now = 0
+                self.marker.write_text(self.session, encoding="utf-8")
+                close = {75: lambda: closed.write_text(session, encoding="utf-8")}
+                self.assertEqual(self.publications([61], 301, events=close), expected)
+
+    def test_the_next_session_publishes_what_the_last_one_held_back(self):
+        # The PC goes down 9 s after a save. The next session starts later.
+        self.assertEqual(self.publications([61], 70), [20])
+        self.now = 1000
+        self.marker.write_text(self.session, encoding="utf-8")
+        uploads = []
+        self.simulate_nas({}, 1101, lambda path, rid, *, alive: uploads.append(self.now))
+        self.assertEqual(uploads, [1020])
+
+    def test_a_save_during_an_upload_does_not_back_off_longer(self):
+        self.configure(a=True)
+        self.enable_nas("a")
+        catalog = self.catalog("a")
+        uploads = []
+
+        def sync(path, rid, *, alive):
+            uploads.append(self.now)
+            if len(uploads) < 5:
+                catalog.write_text(json.dumps({"revision": len(uploads)}), encoding="utf-8")
+                raise ValueError("Wait for a complete local report, including its layout and HTML.")
+            return {}
+
+        self.simulate_nas({}, 401, sync)
+        self.assertEqual(len(uploads), 5)
+        self.assertTrue(all(b - a <= 80 for a, b in zip(uploads, uploads[1:])), uploads)
 
     def test_nas_errors_back_off_independently_and_only_report_error_type(self):
         self.configure(a=True, b=True)

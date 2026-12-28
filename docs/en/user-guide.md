@@ -581,7 +581,10 @@ published. **File checked** only confirms the browser checked the local HTML.
 
 Startup imports existing matching exports. The background updater imports changes
 made outside DPTK after the exports stabilize, typically within 20–40 seconds.
-Saving in DPTK updates the report directly. For a one-time check of automatically
+Saving in DPTK updates the report directly. The NAS copy follows 20–40 seconds after the last
+save. While you keep saving it is published about every 3 minutes, not after every plot. After you
+close DPTK, the updater publishes what is left without this wait. If the PC goes down first, it is
+published the next time DPTK starts. For a one-time check of automatically
 linked reports, run `python -m core.report --sync` from the source checkout with
 the DPTK Python environment active. The command runs independently of Qt.
 

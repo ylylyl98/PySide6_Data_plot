@@ -64,6 +64,19 @@ class ReportBackgroundTests(unittest.TestCase):
         self.assertNotEqual(self.marker.read_text(encoding="utf-8"), old)
         self.assertEqual(self.launch.call_count, 2)
 
+    def test_closing_the_window_tells_its_own_watcher(self):
+        self.add_report(auto=True)
+        closed = self.folder / "report-background-closed.txt"
+        service = self.service()
+        service.close()
+        self.assertFalse(closed.exists())
+        self.assertTrue(service.start())
+        self.assertFalse(closed.exists())
+        service.close()
+        self.assertEqual(closed.read_bytes(), self.marker.read_bytes())
+        self.assertTrue(self.service().start())
+        self.assertNotEqual(closed.read_bytes(), self.marker.read_bytes())
+
     def test_unexpected_exit_rotates_session_and_backs_off_repeated_failures(self):
         self.add_report(auto=True)
         first, second, third, fourth = [Mock() for _ in range(4)]
