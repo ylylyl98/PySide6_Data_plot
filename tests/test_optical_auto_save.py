@@ -18,6 +18,7 @@ from core import measurement_kind as kinds
 from core import optical_auto as auto
 from core.drr_run_records import IN_PROGRESS
 from core.measurement_review import list_folder
+from ui_qt.quick.optical_auto_process import load as load_automatic
 from tests.measurement_record_helpers import gate_run, motion_run
 
 NAME = "YZ900_p1_3.6KPL_5uW_660nm_730nmc_TGonly"
@@ -222,6 +223,35 @@ class SavingTests(Case):
         payload = json.loads(automatic[manual["dat"].with_suffix(".metadata.json").name])
         self.assertEqual(payload["pl_display"], self.metadata()[0]["pl_display"])
         self.assertEqual(payload["pl_display_output"], self.metadata()[0]["pl_display_output"])
+
+    def test_images_are_turbo_whatever_the_page_remembers(self):
+        from core.report.catalog import collect
+        path, = gate_run(self.root, [NAME], laser=660.)
+        remembered = {"pl/display/preferred_cmap": "RdBu_r"}
+        page = self.bridge(**remembered)
+        page.selectFiles([QUrl.fromLocalFile(str(path))])
+        self.wait(lambda: not page._busy and page._cube is not None)
+        page._pl_export_request()()   # By hand it is saved as it is shown.
+        by_hand, = self.metadata()
+        self.assertEqual({by_hand["plot"][x]["cmap"] for x in ("linear", "log")}, {"RdBu_r"})
+        old, reported = self.files(), collect(self.root)
+        bridge = self.bridge(**remembered)
+        self.settle(bridge)
+        self.assertEqual({k: v for k, v in self.files().items() if k in old}, old)
+        self.assertEqual(collect(self.root), reported)   # Nothing that was saved before is made again.
+        path.write_bytes(path.read_bytes())   # The same file measured again.
+        later = time() + 60
+        os.utime(path, (later, later))
+        from core.optical_auto import Item
+        info = path.stat()
+        item = Item(self.root, path, info.st_size, info.st_mtime_ns, later, 660., written=later)
+        bridge._optical_save(item, load_automatic(self.root, path), "")
+        self.wait(lambda: bridge._optical_job is None)
+        new = [p for p in self.metadata() if p.get("saved_by") == "Auto Save"]
+        self.assertEqual(len(new), 1)
+        self.assertEqual({new[0]["plot"][x]["cmap"] for x in ("linear", "log")}, {"turbo"})
+        self.assertEqual(new[0]["pl_display"]["values"]["cmap"], "turbo")
+        self.assertEqual(bridge.settings.value("pl/display/preferred_cmap"), "RdBu_r")
 
     def test_a_name_taken_meanwhile_is_never_replaced(self):
         from core import export

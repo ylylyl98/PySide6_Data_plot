@@ -260,6 +260,7 @@ class SavingTests(Case):
                          ("intensity", "BG-TG", True, "dark_spectrum"))
         self.assertEqual({e["_gate_map"]["background_floor"] for e in entries}, {found["background"]["floor_counts"]})
         self.assertEqual(len({e["_gate_map"]["acquisition_id"] for e in entries}), 1)
+        self.assertEqual({e["_gate_map"]["cmap"] for e in entries}, {"turbo"})
 
     def test_a_stop_leaves_nothing_and_the_next_start_makes_everything(self):
         path = write_scan(self.root)

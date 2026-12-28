@@ -45,7 +45,7 @@ class MovieOptions:
     height: int = 960
     crf: int = 18
     color_mode: str = 'global'
-    cmap: str = ''  # Empty chooses it by the signal, as movies did before it could be set.
+    cmap: str = ''  # Empty chooses it by the signal.
     x_reverse: bool = False
     y_reverse: bool = False
     color_log: bool = False
@@ -324,7 +324,7 @@ class MovieFrameRenderer:
     def render(self, cut, view, options):
         derivative = cut.get('processing') == 'second_derivative'
         label = cut.get('signal_label', 'PL Intensity (a.u.)')
-        cmap = options.cmap or ('RdBu_r' if derivative or 'RC' in label else 'jet')
+        cmap = options.cmap or ('RdBu_r' if derivative or 'RC' in label else 'turbo')
         clim = frame_limits(cut, view)
         title = _slice_title(cut, precision=view.get('title_precision', 6))
         layout = (options.width, options.height, tuple(view['xlim']), tuple(view['ylim']),

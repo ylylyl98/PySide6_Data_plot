@@ -55,13 +55,15 @@ def load(folder, path, axis=None):
 
 
 def pl_params(settings, cube, *, width=1.):
-    """Display of the Linear and Log maps exactly as the PL page opens this file. GUI thread only."""
+    """Display of the Linear and Log maps as the PL page opens this file, always in turbo. GUI thread only."""
     from core.plotting import HeatmapParams
     from ui_qt.quick.drr_auto_process import DetachedSettings
     from ui_qt.quick.pl_display_state import PlDisplayState
     display = PlDisplayState(settings=DetachedSettings(settings))
     try:
         display.sync_cube(cube, saved=cube._quick_pl_display_snapshot, axis_context=_axis(cube._quick_pl_request))
+        # Another colormap that was once chosen on the page, or saved with this file, is for looking at it there.
+        display.values["cmap"] = "turbo"
         params = {}
         for scale in ("linear", "log"):
             bank = display.banks[scale]
