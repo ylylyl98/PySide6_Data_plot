@@ -759,6 +759,9 @@ class MegasweepPlotMixin:
     def _apply_limits(self, ax):
         values = self._state['values']
         if not values['x_auto']: ax.set_xlim(values['xmin'], values['xmax'])
+        if values['view'] != 'slice' and has_whole_heights(values):
+            low, high = sorted(map(float, ax.get_ylim()))  # Nothing has changed the range of the drawn map yet.
+            values.update(ymin=low, ymax=high)
         if not values['y_auto'] and not (has_whole_heights(values) and self._whole_heights() is None): ax.set_ylim(values['ymin'], values['ymax'])
         ax.xaxis.set_inverted(values['x_reverse'])
         ax.yaxis.set_inverted(values['y_reverse'])

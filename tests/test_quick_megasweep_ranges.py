@@ -47,8 +47,9 @@ class RangeTests(unittest.TestCase):
                 return subprocess.run([sys.executable, "-B", "-m", "tests.test_quick_megasweep_ranges", folder, mode],
                                       cwd=Path(__file__).resolve().parents[1], env=environment, capture_output=True,
                                       text=True, encoding="utf-8", errors="replace", timeout=180)
+        modes = "PL", "Reflection", "PL maps", "Reflection maps"
         with ThreadPoolExecutor(2) as threads:
-            for mode, result in zip(("PL", "Reflection"), threads.map(run, ("PL", "Reflection"))):
+            for mode, result in zip(modes, threads.map(run, modes)):
                 with self.subTest(mode): self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_channels_without_values(self):
@@ -70,6 +71,26 @@ class RangeTests(unittest.TestCase):
             self.assertEqual(values["_display_states"]["slice/transformed"], dict(y_auto=False, y_typed=""))
             self.assertEqual(values["_display_states"]["intensity/original"], dict(y_auto=True))
 
+    def test_maps_of_earlier_sessions(self):
+        from ui_qt.quick.megasweep_bridge import effective_values
+        from ui_qt.quick.megasweep_state import change_view, forget_default_heights, has_whole_heights, new_state
+        values = new_state("PL")["values"]
+        values["_display_states"] = {"intensity/original": dict(y_auto=False, ymin=0., ymax=1., y_typed=""),   # Nobody chose these.
+                                     "peak/original": dict(y_auto=False, ymin=-2., ymax=1., y_typed=""),
+                                     "peak/transformed": dict(y_auto=False, ymin=0., ymax=1., y_typed="typed"),
+                                     "intensity/transformed": dict(y_auto=True, ymin=0., ymax=1.)}
+        forget_default_heights(values)
+        for view, transformed, whole, low in (("intensity", False, True, None), ("peak", False, False, -2.), ("peak", True, False, 0.), ("intensity", True, False, None)):
+            shown = dict(values, transformed=transformed, view="slice", _display_states=dict(values["_display_states"]))
+            change_view(shown, view, new_state("PL")["values"])
+            self.assertEqual(has_whole_heights(shown), whole)
+            used = effective_values(shown, {})
+            self.assertEqual(used["y_limits"], None if low is None else (low, 1.))
+        # A scan without a cut falls back to its map while it is analyzed.
+        used = effective_values(new_state("PL")["values"], {})
+        change_view(used, "pl_both", new_state("PL")["values"])
+        self.assertEqual(used["view"], "pl_both")
+
 
 def drawn_heights(calls):
     """Record the heights with which each picture and each frame is drawn."""
@@ -89,6 +110,7 @@ def main(temp, mode):
     from ui_qt.quick.megasweep_bridge import MegasweepBridge
     app = QGuiApplication([])
     settings = QSettings(str(temp / "s.ini"), QSettings.Format.IniFormat)
+    mode, _, maps = mode.partition(" ")
     reflection = mode == "Reflection"
     files = {name: write_scan(temp / "YZ900" / "megasweep", name, energy, reflection=reflection, **more)
              for name, energy, more in (("PIXIS", PIXIS, {}), ("Andor_InGaAs", ANDOR, dict(dead=DEAD, falling=True)))}
@@ -134,6 +156,10 @@ def main(temp, mode):
     row = lambda page, name: next(row for row in page.mapLimits() if row["key"] == name + "_auto")
     near = lambda left, right: np.testing.assert_allclose(left, right, atol=2e-5)
     energies = {"PIXIS": edges(PIXIS), "Andor_InGaAs": edges(ANDOR[DEAD:])}
+
+    if maps:
+        check_maps(page_of, open_scan, settle, export, limits, row, near, files["PIXIS"], wide, mode)
+        os._exit(0)
 
     # Each table has its own energies, whether it is opened first or after the one of the other detector.
     for order in (("PIXIS", "Andor_InGaAs", "PIXIS"), ("Andor_InGaAs",)):
@@ -211,6 +237,73 @@ def main(temp, mode):
     page.setCoordinates(False); settle(page); is_whole(*((-3.5, 3.5) if page.snapshot["values"]["cut_type"] == "y" else (-2.5, 2.5)))
     open_scan(page, wide); page.setParameter("cut_type", "y"); settle(page); is_whole(-7., 7.)
     os._exit(0)
+
+
+def check_maps(page_of, open_scan, settle, export, limits, row, near, path, wide, mode):
+    """Every map is shown and saved with all its points: from the page of the cut or its own, and in both coordinates."""
+    page = page_of("maps")
+    open_scan(page, path)
+
+    def saved(names, spaces=2):
+        """The heights of the saved maps in the coordinates of the scan."""
+        found, heights = set(), []
+        for file in export(page, "export"):
+            if file.suffix != ".json": continue
+            record = json.loads(file.read_text(encoding="utf-8")); used = record["parameters"]
+            if record["kind"] == "slice": continue
+            table = list(csv.reader(file.with_suffix(".csv").open(encoding="utf-8")))[1:]
+            values = np.unique([float(line[1]) for line in table])
+            assert used["ymin"] < values[0] and values[-1] < used["ymax"], (file.name, used["ymin"], used["ymax"], values[[0, -1]])
+            assert used["ymax"] - used["ymin"] < 1.5 * np.ptp(values), file.name
+            found.add((used["view"], used["transformed"]))
+            if not used["transformed"]: heights.append((used["ymin"], used["ymax"]))
+        assert found == {(name, space) for name in names for space in (False, True)[:spaces]}, found
+        return heights
+
+    def shown(low, high):
+        near(limits(page, "y"), (low, high)); near((row(page, "y")["low"], row(page, "y")["high"]), (low, high))
+        assert row(page, "y")["automatic"] == (mode == "Reflection")
+
+    change = lambda key, value: (page.setParameter(key, value), settle(page))
+    change("ratio", .5); change("save_both_maps", True)
+    if mode == "PL":
+        change("energy_max", 1.6); change("energy_min", 1.4)
+        near(saved(("intensity", "peak")), [(-2.5, 2.5)] * 2)   # Beside the cut, without having been shown alone.
+    page.invoke("return-to-map"); settle(page)
+    views = dict(intensity=["intensity"], peak=["peak"], pl_both=["intensity", "peak"]) if mode == "PL" else \
+        dict(rc_p2p=["rc_p2p"], rc_energy=["rc_energy"], rc_peak=["rc_peak"], rc_both=["rc_p2p", "rc_peak"])
+    for view, names in views.items():
+        change("view", view); shown(-2.5, 2.5)
+        change("cmap", "viridis")   # Other files than before.
+        near(saved(names), [(-2.5, 2.5)] * len(names))
+        page.setCoordinates(True); settle(page); whole = limits(page, "y"); shown(*whole)
+        assert whole[1] - whole[0] > 3
+        page.setCoordinates(False); settle(page); shown(-2.5, 2.5)
+    # Typed heights stay with this map, also in its file, until Auto or another scan.
+    assert not page.applyMapLimits([dict(key="y_auto", automatic=False, low="0", high="1")])
+    change("cmap", "RdBu"); near(limits(page, "y"), (0, 1))
+    records = [json.loads(file.read_text(encoding="utf-8"))["parameters"] for file in export(page, "export") if file.suffix == ".json"]
+    near([(used["ymin"], used["ymax"]) for used in records if not used["transformed"]], [(0, 1)] * len(names))
+    page._save(); again = page_of("maps")
+    again.selectFiles([str(path)]); settle(again); near(limits(again, "y"), (0, 1))
+    assert not page.applyMapLimits([dict(key="y_auto", automatic=True, low=0, high=0)]); near(limits(page, "y"), (-2.5, 2.5))
+    assert not page.applyMapLimits([dict(row(page, "y"), automatic=False)]); near(limits(page, "y"), (-2.5, 2.5))
+    assert not row(page, "y")["automatic"]
+    if mode == "Reflection": return
+    # A session of the version that kept its maps from 0 to 1 V.
+    page._save()
+    for file in page._session_directory.glob("*.json"):
+        session = json.loads(file.read_text(encoding="utf-8")); values = session["values"]
+        for display in (values, *values["_display_states"].values()): display.update(y_auto=False, ymin=0., ymax=1., y_typed="")
+        file.write_text(json.dumps(session), encoding="utf-8")
+    page = page_of("maps"); page.selectFiles([str(path)]); settle(page)
+    shown(-2.5, 2.5); change("cmap", "magma"); near(saved(names), [(-2.5, 2.5)] * 2)
+    # Another scan has its own heights.
+    page.setCoordinates(True); settle(page); former = limits(page, "y")
+    assert not page.applyMapLimits([dict(key="y_auto", automatic=False, low="0", high="1")])
+    page.selectFiles([str(wide)]); settle(page); page.invoke("return-to-map"); settle(page); shown(-2.5, 2.5)
+    change("ratio", .5); page.setCoordinates(True); settle(page); shown(*(now := limits(page, "y")))
+    assert now[0] < former[0] - .5 and now[1] > former[1] + .5
 
 
 if __name__ == "__main__":

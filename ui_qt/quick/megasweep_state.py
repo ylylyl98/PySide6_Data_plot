@@ -16,6 +16,9 @@ PAGE_KEYS = ('y_typed', 'peak_ranges', 'auto_ratio', 'ratio_typed', 'save_both_m
 DISPLAY_KEYS = ('cmap','color_auto','vmin','vmax','x_auto','x_reverse','xmin','xmax','y_auto','y_reverse','ymin','ymax','y_typed','export_dpi','color_log')
 COLOR_KEYS = DISPLAY_KEYS[:4]
 
+# ``y_typed`` says who chose the heights of a picture without Auto. A cut names the fixed axis they were typed for.
+WHOLE, TYPED = 'whole', 'typed'   # of a map
+
 
 def display_places(values):
     space = '/transformed' if values['transformed'] else '/original'
@@ -25,13 +28,15 @@ def display_places(values):
 def store_display(values):
     """Keep the limits and colors of the shown quantity. Two maps together share their axes and keep their own colors."""
     for place, prefix in zip(display_places(values), ('', 'second_')):
-        values['_display_states'][place] = {key: values[(prefix if key in COLOR_KEYS else '') + key] for key in DISPLAY_KEYS}
+        names = {key: (prefix if key in COLOR_KEYS else '') + key for key in DISPLAY_KEYS}
+        values['_display_states'][place] = {key: values[name] for key, name in names.items() if name in values}  # An analysis has no PAGE_KEYS.
 
 
 def has_whole_heights(values):
-    """Whether the cut is shown with the heights of all cuts of the scan. This is how each opens, until somebody types
-    other limits for this fixed axis or chooses the ones of each cut."""
-    return values['view'] == 'slice' and not values['y_auto'] and values['y_typed'] != values['cut_type']
+    """Whether the picture is shown with the heights of the whole scan. This is how each PL map and each cut opens, until
+    somebody types other limits (of a cut: for this fixed axis) or chooses Auto."""
+    if values['y_auto']: return False
+    return values['y_typed'] != values['cut_type'] if values['view'] == 'slice' else values['y_typed'] == WHOLE
 
 
 def restore_display(values, defaults):
@@ -44,11 +49,20 @@ def restore_display(values, defaults):
 
 def forget_automatic_heights(values):
     """In earlier sessions each cut had its own heights, which nobody chose. Typed ones belong to their fixed axis."""
+    if values['view'] != 'slice': values['y_typed'] = ''
     typed = 'slice/transformed' if values['cut_type'] in ('doping', 'efield') else 'slice/original'
     for place, display in ((typed if values['view'] == 'slice' else '', values), *values['_display_states'].items()):
         if place.startswith('slice/'):
             display['y_typed'] = values['cut_type'] if place == typed and not display.get('y_auto', True) else ''
             display['y_auto'] = False
+
+
+def forget_default_heights(values):
+    """Earlier versions showed and saved PL maps from 0 to 1 V, which nobody chose. Other limits were typed."""
+    for place, display in ((values['view'] + '/', values), *values['_display_states'].items()):
+        if not place.startswith('slice/') and not display.get('y_typed'):
+            chosen = display.get('y_auto', True) or (display.get('ymin'), display.get('ymax')) != (0., 1.)
+            display['y_typed'] = '' if chosen else WHOLE
 
 
 def restore_export_resolution(values):
@@ -71,5 +85,5 @@ def new_state(mode):
     if mode == 'Transport': values['view'] = 'transport_map'
     if mode == 'Reflection': values.update(view='rc_p2p', auto_energy_window=True, auto_energy_target=True, last_map_view='rc_p2p', save_both_maps=True)
     # A PL scan opens with its map, a cut and a spectrum together.
-    if mode == 'PL': values.update(view='slice', last_map_view='intensity', cmap='turbo', second_cmap='turbo', y_auto=False, pl_background='dark_spectrum')
+    if mode == 'PL': values.update(view='slice', last_map_view='intensity', cmap='turbo', second_cmap='turbo', y_auto=False, y_typed=WHOLE, pl_background='dark_spectrum')
     return dict(values=values, opens_cut=mode == 'PL', source='', backgrounds=[], background_groups={role: [] for role in ('custom', 'p', 'n', 'bn')}, picker_folder='', experiment_root='', recent_source='', background_folder='', background_folders={role: '' for role in ('custom', 'p', 'n', 'bn')})

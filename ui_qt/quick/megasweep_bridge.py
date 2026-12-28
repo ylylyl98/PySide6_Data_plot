@@ -8,7 +8,7 @@ from time import perf_counter
 from PySide6.QtCore import QObject, Property, QStandardPaths, QTimer, QUrl, Signal, Slot
 from core.megasweep import display_axis_name
 from core.megasweep.axis_names import axis_decimals, axis_text, classify_axis_role
-from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, change_view, display_places, forget_automatic_heights, has_whole_heights, new_state, restore_display,
+from ui_qt.quick.megasweep_state import (COLOR_KEYS, DISPLAY_KEYS as _DISPLAY_KEYS, PAGE_KEYS, TYPED, WHOLE, change_view, display_places, forget_automatic_heights, forget_default_heights, has_whole_heights, new_state, restore_display,
                                          restore_export_resolution, store_display)
 from ui_qt.quick.megasweep_peaks import RANGE_VIEWS, MegasweepPeaksMixin, pl_point, place_decimals, rc_point, scan_points, take_frame, use_known_range
 from ui_qt.quick.megasweep_plot import NO_VALUE, MegasweepPlotMixin, auto_map_limits, maps_of, shown_limits, undrawn_limits
@@ -135,7 +135,10 @@ def _forget_transformed_limits(values):
 def effective_values(chosen, background_groups):
     """What an analysis or an export gets from the choices of the page."""
     values = {key: deepcopy(value) for key, value in chosen.items() if key not in PAGE_KEYS}
-    for display in values['_display_states'].values(): display.pop('y_typed', None)
+    # The whole range of a map is found where it is drawn.
+    if chosen['view'] != 'slice' and has_whole_heights(chosen): values['y_auto'] = True
+    for place, display in values['_display_states'].items():
+        if display.pop('y_typed', None) == WHOLE and not place.startswith('slice/'): display['y_auto'] = True
     if not values['pl_background']: del values['pl_background']  # Only PL has it, and only since it subtracts a dark spectrum.
     values['background_groups'] = deepcopy(background_groups)
     values.update(color_min=None if values['color_auto'] else values['vmin'], color_max=None if values['color_auto'] else values['vmax'], x_limits=None if values['x_auto'] else (values['xmin'], values['xmax']), y_limits=None if values['y_auto'] else (values['ymin'], values['ymax']))
@@ -484,6 +487,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
             name_fixed_axis(state['values'], self._mode)
             restore_export_resolution(state['values'])
             if saved and 'y_typed' not in saved and self._mode != 'Transport': forget_automatic_heights(state['values'])
+            if saved and self._mode == 'PL': forget_default_heights(state['values'])
             for display in (state['values'], *state['values']['_display_states'].values()):
                 for key in ('cmap', 'second_cmap'):
                     # Earlier sessions of PL hold the colors of reflection, which nobody chose.
@@ -541,7 +545,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
     def _other_coordinates(self, values):
         """The export parameters of the shown map after a change of its coordinates."""
         other = dict(values, transformed=not values['transformed'])
-        defaults = new_state(self._mode)['values']
+        defaults = dict(new_state(self._mode)['values'], y_auto=True)  # The whole map.
         saved = values['_display_states'].get(display_places(other)[0], {})
         for name in _DISPLAY_KEYS:
             if name[0] in 'xy' and name in other:  # Both maps show the same colors.
@@ -634,7 +638,8 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
         if values.get('last_map_view') == 'rc_both': values['last_map_view'] = 'rc_p2p'
         from core.megasweep.workflow import name_fixed_axis
         name_fixed_axis(values, mode)
-        if values['view'] == 'slice': values['y_typed'] = values['cut_type']
+        values['y_typed'] = values['cut_type'] if values['view'] == 'slice' else TYPED
+        if mode == 'PL': forget_default_heights(values)  # Those of the other pictures. This one stays as it was saved.
         if values['view'] == 'slice' and mode != 'Transport':
             values['transformed'] = values['cut_type'] in ('doping', 'efield')  # The map follows the saved cut.
         restore_export_resolution(values)
@@ -893,7 +898,7 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                 if info.get('windows') and has_legacy_scale_windows(values['background_scale_windows']):
                     values['background_scale_windows'] = list(info['windows'])
             values[key] = value
-            if key in ('ymin', 'ymax') and values['view'] == 'slice': values['y_typed'] = values['cut_type']
+            if key in ('ymin', 'ymax'): values['y_typed'] = values['cut_type'] if values['view'] == 'slice' else TYPED
             if key == 'view': self._state['opens_cut'] = False  # Somebody chose.
             if key == 'derivative' and self._mode == 'PL' and values['cmap'] == ('turbo' if old == 'spectrum' else 'RdBu_r'):
                 values['cmap'] = 'turbo' if value == 'spectrum' else 'RdBu_r'  # A derivative has two signs.
@@ -1510,9 +1515,12 @@ class MegasweepBridge(MegasweepPlotMixin, MegasweepPeaksMixin, QObject):
                     changes.update({low: left, high: right})
         except (ValueError, TypeError, KeyError):
             return 'Enter two finite numbers with Min below Max.'
-        if 'y_auto' in changes and self._result.get('kind') == 'slice':
-            typed = changes.get('ymin'), changes.get('ymax')
-            drawn = tuple(sorted(map(float, self._canvas.figure.axes[0].get_ylim())))
+        typed = changes.get('ymin'), changes.get('ymax')
+        drawn = tuple(sorted(map(float, self._canvas.figure.axes[0].get_ylim())))
+        if 'y_auto' in changes and self._result.get('kind') != 'slice':
+            whole = drawn if self._canvas.figure.axes[0].get_autoscaley_on() else (values['ymin'], values['ymax']) if has_whole_heights(values) else None
+            changes['y_typed'] = '' if changes['y_auto'] else WHOLE if typed == whole else TYPED
+        elif 'y_auto' in changes:
             # Without Auto each cut has the heights of all, until others are typed.
             left = whole if (whole := self._whole_heights()) and typed == drawn and (values['y_auto'] or has_whole_heights(values)) else None
             if left: changes.update(ymin=left[0], ymax=left[1])
