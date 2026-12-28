@@ -394,7 +394,7 @@ class Report:
         from .averages import merge_averages
         from . import backgrounds
         figures = {f["id"]: f for f in self.data["figures"]}
-        imported = {key: f["png_sha256"] for key, f in figures.items()}
+        imported = {key: f.get("png_sha256") for key, f in figures.items()}
         expected = self.data.get("sample_id", self.device).casefold()
         eligible = [dict(f) for f in entries if not f.get("mixed_device")
                     and (not f["device"] or f["device"].casefold() == expected)]

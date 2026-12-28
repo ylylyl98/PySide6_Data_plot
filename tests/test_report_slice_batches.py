@@ -72,6 +72,16 @@ class SliceBatchReportTests(unittest.TestCase):
         report.ingest(self.root, collect(self.root))
         self.assertEqual({f["title"]: f["slice_count"] for f in public_report(report)["figures"]}, {"fixed_BG_DRR_N": 4, "fixed_TG_DRR_N": 3})
 
+    def test_a_figure_without_an_image_checksum_stops_no_update(self):
+        export_slices(self.data, settings(), self.background, self.out)
+        report = self.report()
+        old = dict(id="old", position="", workflow="DRR", product="DR/R", dat="old.dat", dat_sha256="b" * 64, versions=[dict(src="images/old.png", when="1")])
+        report.data["figures"] = [dict(old)]
+        for _ in range(2):  # The second time, the series is known as well.
+            report.ingest(self.root, collect(self.root))
+            self.assertEqual(report.data["figures"][0], old)
+            self.assertEqual({f["title"] for f in report.data["figures"][1:]}, {"fixed_BG_DRR_N", "fixed_TG_DRR_N"})
+
     def test_a_series_is_one_entry(self):
         paths, _ = export_slices(self.data, settings(), self.background, self.out)
         report = self.report()
