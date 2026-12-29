@@ -121,8 +121,11 @@ def main(temp, mode):
         references[name] = temp / f"YZ900_pa_760nm_0.1sx20_Nback_{name}.csv"
         with references[name].open("w", encoding="utf-8", newline="") as stream: csv.writer(stream).writerows([table[0][2:], [v or "1000" for v in table[1][2:]]])
 
+    pages = []   # As in the program, a page stays until the end. A dropped one may be deleted by a worker, which crashes Qt.
+
     def page_of(name):
         page = MegasweepBridge(settings=settings, session_directory=temp / name)
+        pages.append(page)
         page.setParameter("mode", mode)
         page.setExperimentFolder(str(temp / "YZ900"))
         return page
@@ -159,7 +162,7 @@ def main(temp, mode):
 
     if maps:
         check_maps(page_of, open_scan, settle, export, limits, row, near, files["PIXIS"], wide, mode)
-        os._exit(0)
+        return finish(app, pages)
 
     # Each table has its own energies, whether it is opened first or after the one of the other detector.
     for order in (("PIXIS", "Andor_InGaAs", "PIXIS"), ("Andor_InGaAs",)):
@@ -236,7 +239,12 @@ def main(temp, mode):
     # The other coordinates and another scan begin with their own.
     page.setCoordinates(False); settle(page); is_whole(*((-3.5, 3.5) if page.snapshot["values"]["cut_type"] == "y" else (-2.5, 2.5)))
     open_scan(page, wide); page.setParameter("cut_type", "y"); settle(page); is_whole(-7., 7.)
-    os._exit(0)
+    finish(app, pages)
+
+
+def finish(app, pages):
+    for page in pages: page.close()
+    app.processEvents()
 
 
 def check_maps(page_of, open_scan, settle, export, limits, row, near, path, wide, mode):

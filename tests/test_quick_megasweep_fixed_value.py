@@ -81,11 +81,13 @@ def main(temp):
     root = temp / "data" / "YZ900"
     table = write_scan(root)["PIXIS"]
     settings = QSettings(str(temp / "s.ini"), QSettings.Format.IniFormat)
+    pages = []   # As in the program, a page stays until the end. A dropped one may be deleted by a worker, which crashes Qt.
 
     def opened(name, path, mode="PL", **saved):
         if saved:
             save_session(temp / name, str(path), mode, {**new_state(mode)["values"], **saved}, [], str(root), "", background_groups={})
         bridge = MegasweepBridge(settings=settings, session_directory=temp / name)
+        pages.append(bridge)
         bridge.setParameter("mode", mode)
         bridge.setExperimentFolder(str(root))
         bridge.selectFiles([str(path)])

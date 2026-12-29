@@ -256,6 +256,45 @@ jobs:
           tests.test_numeric_inputs
           tests.test_compact_spinbox
 
+  # Only for candidates of main, beside the required quick-checks. The lab PCs use Python 3.12.
+  auto-save-checks:
+    name: Auto Save and Megasweep pages (Python ${{ matrix.python }})
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/main-check/')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      # The default folder contains a short name (RUNNER~1) that resolves to another path.
+      - name: Use a temporary folder without a short path name
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install runtime dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+      - name: Run each file in its own process
+        run: >-
+          python scripts/run_parallel_tests.py
+          --group tests.test_megasweep_auto_export
+          --group tests.test_quick_megasweep_ranges
+          --group tests.test_quick_megasweep_fixed_value
+          --group tests.test_optical_auto_save
+          --group tests.test_measurement_review
+          --group tests.test_report_slice_batches
+
   quick-checks:
     name: quick-checks
     runs-on: windows-latest
