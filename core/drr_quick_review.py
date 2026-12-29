@@ -62,6 +62,10 @@ class _Proof:
     evidence: tuple = ()             # (path, size, mtime_ns) of every record relied on
 
 
+class LogChanged(ValueError):
+    """The acquisition wrote to its log while it was read. The next look reads it again."""
+
+
 class NoCompleteGroup(ValueError):
     """The folder may still be receiving its first complete measurement."""
 
@@ -190,7 +194,7 @@ def _read_log(path, size, mtime):
                            context.get('repetition_total', 1), rows, settings, not end and key not in interrupted, problem)
         result.append((target, capture))
     if _stamp(path) != (size, mtime):
-        raise ValueError('Capture log changed')
+        raise LogChanged('Capture log changed')
     return tuple(result)
 
 
@@ -488,7 +492,7 @@ def review_catalog(folder, inventory=None) -> CatalogReview:
         try:
             entries = _read_log(*log)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
-            raise ValueError(f'Cannot verify capture log {log[0].name}. Retry after acquisition.') from exc
+            raise (LogChanged if isinstance(exc, LogChanged) else ValueError)(f'Cannot verify capture log {log[0].name}. Retry after acquisition.') from exc
         if entries:
             listing.add(log[0].parent)
         for path, entry in entries:

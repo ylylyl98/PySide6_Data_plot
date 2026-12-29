@@ -137,6 +137,18 @@ def inventory(root, since):
     return tuple(found)
 
 
+def record_stamps(root, listed):
+    """(path, size, mtime_ns) of the experiment records beside these tables. A record can change after the last row of its scan."""
+    found = set()
+    for folder in {f for path, *_ in listed for f in (path.parent, path.parent.parent) if f == root or root in f.parents}:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.lower().endswith(RUN_SUFFIX):
+                    info = os.stat(entry.path)
+                    found.add((entry.path, info.st_size, info.st_mtime_ns))
+    return tuple(sorted(found))
+
+
 def survey(root, *, since, postponed=None, unfit=None, listed=None):
     """(Survey, files it judged) of the PL scans of one sample, oldest first.
 
@@ -168,6 +180,8 @@ def survey(root, *, since, postponed=None, unfit=None, listed=None):
             if why is None:
                 continue
             ended, text, points, finished, again = _state(path, mtime, records, now)
+            if text == IN_PROGRESS:
+                why = ""   # Its record names the laser and the files only at the end.
         except (OSError, ValueError):
             # It or its record is open elsewhere, or half written.
             skipped.append((item.name, "It cannot be opened now, trying again.", "PL"))
@@ -205,13 +219,26 @@ def _folder(item, places=RESULTS):
     return item.root.joinpath(*places, item.path.stem)
 
 
+def _places(item):
+    """The folders whose results count for this scan."""
+    yield item.root
+    beside = item.path.parent   # A person can open a scan without its sample folder.
+    if beside != item.root:
+        try:
+            unattended = item.path.name in read(beside)
+        except (OSError, ValueError):
+            unattended = False
+        # An earlier version saved beside the scan if its folder was open. No report finds these files.
+        if not unattended: yield beside
+
+
 def missing(item):
     """What of ``SLICES`` and ``MAP`` nobody has saved since this scan was measured."""
     from .axis_names import report_axis
     from .slice_export import SETTINGS, series_settings
     from .workflow import FULL_SPECTRUM
     axes, wanted = set(), {SLICES, MAP}
-    for parent in dict.fromkeys((item.root, item.path.parent)):   # A scan can be opened without its sample folder.
+    for parent in _places(item):
         folder = parent.joinpath(*RESULTS, item.path.stem)
         try:
             entries = list(folder.iterdir())

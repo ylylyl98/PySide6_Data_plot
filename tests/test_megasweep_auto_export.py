@@ -322,5 +322,159 @@ class SavingTests(Case):
         self.assertFalse(self.results(path).exists())
 
 
+class LongScanTests(SavingTests):
+    """A scan of two detectors that takes a night, in the order in which its files change. One record serves both."""
+    RUN = "a0000000-0000-4000-8000-000000000001"
+
+    def begin(self, *, laser=660.):
+        folder = self.root / "megasweep"
+        names = [f"YZ900~tg-2to+1x3_bg-3to+2x4~a~{x}" for x in ("760nm_0.5sx1~pa_PIXIS", "1100nm_2sx1~pa_Andor_InGaAs")]
+        self.paths = [write_scan(self.root, name, points=8, record=False, hours_ago=0.) for name in names]
+        self.log = folder / f"{self.RUN}.experiment.events.jsonl"
+        self.log.write_text(json.dumps(dict(event="plan_requested", utc=datetime.now(timezone.utc).isoformat())) + "\n", encoding="utf-8")
+        self.laser, self.begun = laser, datetime.now(timezone.utc) - timedelta(hours=15)
+        self.record("running")
+
+    def record(self, status):
+        """Written after the last row. Only then it lists the files."""
+        now, running = datetime.now(timezone.utc), status == "running"
+        (self.root / "megasweep" / f"{self.RUN}.experiment.metadata.json").write_text(json.dumps(dict(
+            run_id=self.RUN, experiment_id=self.RUN, experiment_type="gate_map_2d", status=status, files=[] if running else [dict(path=p.name) for p in self.paths],
+            started_utc=self.begun.isoformat(), completed_utc=None if running else now.isoformat(), summary=dict(completed_points=8 if running else 12),
+            settings=dict(requested=dict(sample="YZ900", measurement_mode="PL", laser_nm=self.laser, ratio=.8)))), encoding="utf-8")
+
+    def rows(self):
+        self.paths = [write_scan(self.root, path.stem, record=False, hours_ago=20 / 3600) for path in self.paths]
+
+    def look(self, bridge):
+        """The next look, when it is due. What is known stays."""
+        from dataclasses import replace
+        for key, state in list(bridge._optical_states.items()):
+            if isinstance(key, tuple): bridge._optical_states[key] = replace(state, look=0.)
+        bridge._optical_tick()
+        self.wait(lambda: bridge._optical_job is None)
+
+    def growing(self):
+        """The log is written to during every read."""
+        from core import drr_quick_review as review
+        real = review._stamp
+        return patch.object(review, "_stamp", lambda path: (real(path)[0] + (path == self.log), real(path)[1]))
+
+    def saved(self, root=None):
+        base = (root or self.root) / "Processed Data" / "Megasweep"
+        return {p.stem: len(list((base / p.stem).glob("fixed_*/*.png"))) + len(list((base / p.stem).glob("pl_intensity_full_spectrum.png"))) for p in self.paths}
+
+    def every(self):
+        return {p.stem: len(BG) + len(TG) + 1 for p in self.paths}
+
+    def test_skipped_while_measured_and_saved_once_at_the_end(self):
+        for folder in ("", "megasweep"):   # The page of a scan that is open points to the folder of the scan.
+            with self.subTest(folder=folder):
+                shutil.rmtree(self.root); self.root.mkdir()
+                self.begin()
+                bridge = self.bridge()
+                bridge._folder = str(self.root / folder)
+                with self.growing(), self.assertNoLogs("dptk", "WARNING"):   # No reason to give up.
+                    self.look(bridge); self.look(bridge)
+                self.assertTrue(bridge.plAutoSaveDetails() and all(r["waiting"] for r in bridge.plAutoSaveDetails()))
+                self.assertFalse((self.root / "Processed Data").exists())
+                self.rows()
+                with self.growing(): self.look(bridge)
+                self.record("completed")   # No table changes any more.
+                with self.assertLogs("dptk", "INFO") as logs:
+                    for _ in range(4): self.look(bridge)
+                self.assertEqual(self.saved(), self.every())
+                self.assertFalse((self.root / "megasweep" / "Processed Data").exists())
+                text = "\n".join(logs.output)
+                for path in self.paths:
+                    self.assertEqual((text.count(f"starts with megasweep/{path.name}"), text.count(f"files of megasweep/{path.name}")), (1, 1))
+                bridge.close()
+
+    def test_the_end_of_the_record_alone_is_noticed(self):
+        for laser in (660., None):
+            with self.subTest(laser=laser):
+                shutil.rmtree(self.root); self.root.mkdir()
+                self.begin(laser=laser)
+                self.rows()
+                bridge = self.bridge()
+                self.look(bridge)
+                self.assertTrue(all(r["waiting"] for r in bridge.plAutoSaveDetails()))
+                self.record("completed")
+                for _ in range(4): self.look(bridge)
+                if laser: self.assertEqual(self.saved(), self.every())
+                else: self.assertIn("No laser wavelength", bridge.plAutoSave["first"])
+
+    def test_one_detector_that_fails_does_not_stop_the_other_and_says_why(self):
+        from ui_qt.quick import megasweep_auto
+        self.begin(); self.rows(); self.record("completed")
+        bridge, real = self.bridge(), megasweep_auto.run
+        def run(item, **options):
+            if "PIXIS" in item.name: raise RuntimeError("disk full")
+            return real(item, **options)
+        with patch.object(megasweep_auto, "run", run), self.assertLogs("dptk", "WARNING") as logs:
+            for _ in range(4): self.look(bridge)
+        self.assertEqual(list(self.saved().values()), [0, len(BG) + len(TG) + 1])
+        self.assertTrue(any("PIXIS.csv. Saving failed: disk full" in line for line in logs.output))
+        bridge._optical_postponed.clear()   # Its pause is over.
+        for _ in range(3): self.settle(bridge)
+        self.assertEqual(self.saved(), self.every())
+
+    def test_another_sample_or_a_new_start_does_not_lose_it(self):
+        other = self.root.parent / "YZ901"
+        other.mkdir()
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                shutil.rmtree(self.root); self.root.mkdir()
+                self.begin()
+                bridge = self.bridge(**{"data/recent_folders": [str(other), str(self.root / "megasweep")]})
+                self.look(bridge)
+                if restart: bridge.close()
+                self.rows(); self.record("completed")
+                if restart: bridge = self.bridge()
+                bridge._folder = str(other)
+                for _ in range(4): self.look(bridge)
+                self.assertEqual(self.saved(), self.every())
+                bridge.close()
+
+    def test_earlier_samples_get_only_recent_scans_of_this_pc(self):
+        old = write_scan(self.root, hours_ago=8 * 24)
+        settings = {"data/recent_folders": [str(self.root), str(self.root.parent)]}
+        bridge = self.bridge(**settings)
+        bridge._folder = ""
+        self.assertEqual(bridge._optical_earlier(()), (str(self.root),))   # Not the folder of all samples.
+        self.look(bridge)
+        self.assertFalse(self.results(old).exists())
+        new = write_scan(self.root, NAME.format("b"))
+        with patch("ui_qt.quick.optical_auto_process._on_this_pc", return_value=False): self.look(bridge)
+        self.assertFalse(self.results(new).exists())
+        for _ in range(3): self.look(bridge)
+        self.assertTrue(self.results(new).exists() and not self.results(old).exists())
+        from ui_qt.quick.optical_auto_process import _on_this_pc
+        self.assertFalse(_on_this_pc(r"\\server\share\YZ900"))
+
+    def test_results_beside_the_scan_are_made_again_in_the_sample_and_those_of_a_person_stay(self):
+        """What an earlier version did with the folder of the scan, and a map that a person saved."""
+        self.begin(); self.rows(); self.record("completed")
+        beside = self.root / "megasweep"
+        with patch("ui_qt.quick.optical_auto_process._sample", str):
+            bridge = self.bridge()
+            bridge._folder = str(beside)
+            for _ in range(3): self.look(bridge)
+            bridge.close()
+        self.assertEqual(self.saved(beside), self.every())
+        manual = self.results(self.paths[1]) / "pl_intensity_1.62-1.66eV.png"
+        manual.parent.mkdir(parents=True)
+        manual.write_bytes(b"by hand")
+        before = self.files(beside)
+        bridge = self.bridge()
+        for _ in range(4): self.look(bridge)
+        self.assertEqual(self.saved(), self.every())
+        self.assertEqual((self.files(beside), manual.read_bytes()), (before, b"by hand"))
+
+
+for _name in dir(SavingTests):   # Those of the other class run there.
+    if _name.startswith("test_"): setattr(LongScanTests, _name, None)
+
+
 if __name__ == "__main__":
     unittest.main()

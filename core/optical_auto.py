@@ -184,6 +184,9 @@ def survey(folder, *, since, postponed=None, listed=None) -> Survey:
     fresh = any(now - x.finished < SETTLE_SECONDS for x in candidates)
     opened = open_folder(folder, listed)
     skipped, ready, recheck = [(root.name, text, "") for text in opened.problems], [], opened.recheck
+    if opened.growing:   # No problem of this sample. What was measured is judged when the log rests.
+        skipped.append((root.name, IN_PROGRESS, ""))
+        recheck = min(now + 30, recheck or now + 30)
     for item in candidates:
         check_load_cancelled()
         path = item.path

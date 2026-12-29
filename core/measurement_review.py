@@ -46,6 +46,7 @@ class Folder:
     items: dict = field(default_factory=dict)     # complete captures of the DR/R catalog
     reasons: dict = field(default_factory=dict)
     problems: list = field(default_factory=list)
+    growing: bool = False                         # a log was written to while it was read
     recheck: float | None = None                  # when an unchanged file may count as complete
 
 
@@ -77,7 +78,7 @@ def list_folder(folder) -> tuple:
 
 def open_folder(folder, listed=None) -> Folder:
     """Read the records of one sample once. ``listed`` is what :func:`list_folder` just returned."""
-    from core.drr_quick_review import _read_log, review_catalog
+    from core.drr_quick_review import LogChanged, _read_log, review_catalog
     root, csvs, logs, records = listed or list_folder(folder)
     found = Folder(root, csvs)
     latest = {}
@@ -91,12 +92,16 @@ def open_folder(folder, listed=None) -> Folder:
                     found.logged.add(str(capture.run[1]))
                     if capture.start >= latest.get(path, 0.):
                         latest[path], found.runs[path] = capture.start, str(capture.run[1])
+        except LogChanged:
+            found.growing = True
         except (OSError, TypeError, AttributeError, *ERRORS) as exc:
             found.problems.append(f"{item[0].name} cannot be read: {exc}")
     try:
         review = review_catalog(str(root), (csvs, logs))
         found.items, found.recheck = review.snapshot[1], review.recheck
         found.reasons = {root / name: text for name, text in review.skipped}
+    except LogChanged:
+        found.growing = True
     except (OSError, ValueError) as exc:
         found.problems.append(f"The acquisition logs cannot be used: {exc}")
     return found
@@ -233,6 +238,8 @@ def report(folder, since=0.):
     yield f"Folder: {opened.root}"
     for problem in opened.problems:
         yield f"  Problem: {problem}"
+    if opened.growing:
+        yield "  A measurement is writing to its log now. Look again when it has ended."
     try:
         existing = _existing(opened)
     except (OSError, *ERRORS) as exc:
